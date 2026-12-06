@@ -143,6 +143,8 @@ export function resumePendingSelection(params: {
   const adults = Number(s.adults ?? s.partialAdults ?? s.guestCount ?? 0) || 0;
   const children = Number(s.children ?? s.partialChildren ?? 0) || 0;
   if (adults <= 0) return null;
+  // Sama dengan decideRoomSelection: di atas 8, start_booking memotong jumlah tamu.
+  if (adults + children > 8) return null;
   const msg = params.message.trim();
   if (NEG_RE.test(msg)) return null;
   const checkOut = typeof s.checkOut === "string" && s.checkOut > checkIn ? s.checkOut : null;

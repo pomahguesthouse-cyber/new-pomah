@@ -10,6 +10,10 @@
 
 import { isDateString, todayWIB } from "@/lib/date";
 import { protectStatedGuestCount } from "@/lib/guest-count";
+import {
+  LARGE_GROUP_STAFF_HANDOFF_LINE,
+  largeGroupBlocksAutoBooking,
+} from "@/services/wa-autoreply/large-group-availability";
 import { formatRoomQuantityLabel, formatStayConfirmQuestion } from "@/ai/state-machine/booking-stay-guard";
 import {
   buildBookingSummaryAsync,
@@ -114,6 +118,19 @@ export const startBookingDetails: ToolHandler = async (
     storedGuests = { ...(existing.context ?? {}), ...(existing.slots ?? {}) };
   } catch (e) {
     console.warn("[startBookingDetails] gagal membaca slot tamu (non-fatal):", e);
+  }
+  // Alur chat memotong jumlah tamu di 8. Rombongan yang lebih besar jangan
+  // dicatat sebagai 8 orang — tawarkan sudah dikirim, staf yang membuat booking.
+  if (largeGroupBlocksAutoBooking({ adults: args.adults, children: args.children }, storedGuests)) {
+    return JSON.stringify({
+      ok: false,
+      booking_not_created: true,
+      relay_verbatim: true,
+      reply_to_guest:
+        "Pemesanan untuk rombongan ini belum saya buat otomatis. " + LARGE_GROUP_STAFF_HANDOFF_LINE,
+      instruction_to_agent:
+        "JANGAN membuat booking dan JANGAN ulangi start_booking_details. Jumlah tamu melebihi batas alur chat.",
+    });
   }
   const resolvedGuests = resolveStartBookingGuests(
     { adults: args.adults, children: args.children },

@@ -23,7 +23,7 @@ import {
 import { todayWIB, fmtDateID } from "@/lib/date";
 import { nowForStayParsing, resolveIdDate, resolveRelativeDayRange } from "@/lib/id-date";
 import { extractRequestedExtraBeds } from "./extra-bed-parser";
-import { readGuestCount, stripBotExampleText } from "@/lib/guest-party";
+import { MAX_STATED_PARTY, readGuestCount, stripBotExampleText } from "@/lib/guest-party";
 import { formatGuestNameForSummary, guestNameSafeForThreadDisplay } from "./booking-summary-text";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -514,7 +514,7 @@ export function extractAllSlots(
     const genericPeople = text.match(/(\d+)\s*orang\b/i);
     if (genericPeople) {
       const n = Number(genericPeople[1]);
-      if (n >= 1 && n <= 20) result.adults = n;
+      if (n >= 1 && n <= MAX_STATED_PARTY) result.adults = n;
     }
   }
 

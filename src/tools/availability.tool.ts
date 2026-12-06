@@ -32,6 +32,13 @@ import {
 } from "@/services/pricing/daily-rate.service";
 import type { ToolContext, ToolHandler } from "./types";
 import { formatOptionalExtraBedOffer } from "@/ai/state-machine/extra-bed-parser";
+import { MAX_STATED_PARTY } from "@/lib/guest-party";
+import { formatAvailabilityForGuestCount } from "@/services/wa-autoreply/availability-formatters";
+import {
+  partyExceedsBookingFlow,
+  partyExceedsLargestRoom,
+  withLargeGroupHandoff,
+} from "@/services/wa-autoreply/large-group-availability";
 
 interface AvailabilityRow {
   room_type_id: string;
@@ -353,8 +360,8 @@ export const checkRoomAvailability: ToolHandler = async (
     return n;
   })();
 
-  const adults = Math.max(0, Math.min(20, Math.floor(Number(args.adults) || 0)));
-  const children = Math.max(0, Math.min(20, Math.floor(Number(args.children) || 0)));
+  const adults = Math.max(0, Math.min(MAX_STATED_PARTY, Math.floor(Number(args.adults) || 0)));
+  const children = Math.max(0, Math.min(MAX_STATED_PARTY, Math.floor(Number(args.children) || 0)));
   const guestCount = adults + children;
 
   const kamarBase = ctx.rooms.map((r) => {
@@ -596,9 +603,13 @@ export const checkRoomAvailability: ToolHandler = async (
         );
       })
       .join("\n");
+    const largeGroup = partyExceedsLargestRoom(guestCount, ctx.rooms);
+    const capacityLine = largeGroup
+      ? `Saat ini tersedia ${totalKamarTersedia} unit dengan kapasitas maksimal ${totalKapasitasTersedia} orang, termasuk extra bed.`
+      : `Stok saat ini hanya dapat menampung maksimal ${totalKapasitasTersedia} orang, termasuk extra bed.`;
     replyToGuest =
       `Maaf Kak, untuk tanggal ${periode} kamar yang tersedia belum cukup untuk menampung ${guestCount} orang.\n` +
-      `Stok saat ini hanya dapat menampung maksimal ${totalKapasitasTersedia} orang, termasuk extra bed.\n\n` +
+      `${capacityLine}\n\n` +
       `Rinciannya:\n${daftar}\n\n` +
       "Saran saya, cek tanggal alternatif agar tersedia kamar Family atau jumlah kamar yang lebih banyak. " +
       "Kalau tanggalnya fleksibel, kirim 1–2 pilihan tanggal dan saya cek langsung.";
@@ -607,7 +618,38 @@ export const checkRoomAvailability: ToolHandler = async (
       "Kirim `reply_to_guest` VERBATIM. Jangan menawarkan tipe, kombinasi, atau extra bed yang tidak ada di hasil tool. " +
       "Balasan ini boleh mengajak tamu mengirim tanggal alternatif, tetapi JANGAN mengarang tanggal yang tersedia. " +
       "Jika tamu mengirim tanggal baru pada turn berikutnya, panggil ulang check_room_availability.";
+  } else if (
+    availabilityStatus === "available" &&
+    partyExceedsLargestRoom(guestCount, ctx.rooms) &&
+    partyExceedsBookingFlow(guestCount) &&
+    kombinasiKamar.length > 0
+  ) {
+    // Alur booking chat memotong jumlah tamu di 8. Jangan minta LLM menyusun
+    // ulang (itu yang timeout 6 Des 2026) dan jangan mulai booking.
+    const preview = formatAvailabilityForGuestCount(
+      JSON.stringify({
+        periode,
+        availability_status: "available",
+        rekomendasi_kombinasi_kamar: kombinasiKamar,
+        kamar,
+      }),
+      { adults, children, total: guestCount },
+    );
+    if (preview?.reply) {
+      replyToGuest = withLargeGroupHandoff(preview.reply, guestCount);
+      instructionToAgent =
+        "HASIL FINAL ROMBONGAN BESAR. Kirim `reply_to_guest` VERBATIM. " +
+        "JANGAN panggil start_booking_details atau create_booking — pemesanan belum dibuat. " +
+        "Kombinasi dan total sudah dihitung dari stok serta kalender harga. Staf yang mencatat.";
+    }
   }
+
+  const largeGroup = partyExceedsLargestRoom(guestCount, ctx.rooms);
+  const handoffLargeGroup =
+    availabilityStatus === "available" &&
+    largeGroup &&
+    partyExceedsBookingFlow(guestCount) &&
+    !!replyToGuest;
 
   return JSON.stringify({
     check_in:  checkIn,
@@ -632,6 +674,11 @@ export const checkRoomAvailability: ToolHandler = async (
           ? false
           : undefined,
     relay_verbatim: replyToGuest ? true : undefined,
+    large_group_handoff: handoffLargeGroup ? true : undefined,
+    booking_not_created: handoffLargeGroup ? true : undefined,
+    rombongan_besar: largeGroup ? true : undefined,
+    maks_unit: largeGroup ? totalKamarTersedia : undefined,
+    maks_kapasitas: largeGroup ? totalKapasitasTersedia : undefined,
     reply_to_guest: replyToGuest,
     instruction_to_agent: instructionToAgent,
     rekomendasi_tipe_kamar: rekomendasiTipeKamar,
