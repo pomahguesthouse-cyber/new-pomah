@@ -19,16 +19,20 @@ import { fmtDateID } from "@/lib/date";
 import { formatPaymentProofSummary } from "./payment-proof-match";
 import type { PaymentProofResult } from "./payment-proof.service";
 import { findNotificationThreadId } from "./notification-thread-resolver";
+import { metaCustomerWindowClosed } from "./wa-outbound-attachment";
 import { isMetaConfigured, sendMetaTemplateMessage } from "./whatsapp-meta.service";
 import { sendWhatsAppMessage } from "./whatsapp.service";
 import {
   STAFF_ALERT_MAX_ATTEMPTS,
   STAFF_BOOKING_ALERT_TIMEOUT_MS,
   buildStaffBookingAlert,
+  deliverStaffAlertWithTemplateFallback,
   deliverStaffBookingMessage,
   isCutOffPendingLog,
+  resolveStaffAlertTemplate,
   resolveStaffBookingTemplate,
   staffAlertDedupeKey,
+  type StaffAlertAttemptNote,
 } from "./staff-booking-alert";
 
 type Db = SupabaseClient<any, any, any>;
@@ -132,9 +136,22 @@ interface SendOptions {
     languageCode: string;
     bodyParams: string[];
   };
+  /**
+   * Dipanggil setelah tiap kiriman Meta (teks bebas, lalu template bila ada)
+   * supaya `notification_logs` mencatat kedua percobaan.
+   */
+  onAttempt?: (note: StaffAlertAttemptNote) => Promise<void> | void;
 }
 
-type WaDeliverResult = { ok: boolean; error?: string; messageId?: string | null };
+type WaDeliverResult = {
+  ok: boolean;
+  error?: string;
+  messageId?: string | null;
+  /** Jumlah kiriman Meta di dalam panggilan ini (teks dan/atau template). */
+  attempts?: number;
+  /** Fallback template sudah selesai; jangan ulangi pasangan yang sama. */
+  stopRetry?: boolean;
+};
 
 type WaDeliver = (opts: SendOptions, waToken: string | null) => Promise<WaDeliverResult>;
 
@@ -218,13 +235,34 @@ export async function sendWithRetry(
   }
 
   let lastError = "";
+  let totalAttempts = 0;
+
+  const recordAttempt = async (note: StaffAlertAttemptNote) => {
+    await db
+      .from("notification_logs")
+      .update({
+        attempts: note.attempt,
+        error: note.ok ? null : note.error,
+        ...(note.ok && note.messageId
+          ? {
+              status: "sent",
+              sent_at: new Date().toISOString(),
+              provider_message_id: note.messageId,
+              error: null,
+            }
+          : {}),
+      })
+      .eq("id", logId);
+  };
 
   for (let attempt = 1; attempt <= STAFF_ALERT_MAX_ATTEMPTS; attempt++) {
     const delay = STAFF_NOTIFY_RETRY_DELAYS_MS[attempt - 1] ?? 0;
     if (delay > 0) {
       await new Promise((r) => setTimeout(r, delay));
     }
-    const result = await deliver(opts, waToken);
+    const result = await deliver({ ...opts, onAttempt: recordAttempt }, waToken);
+    const step = result.attempts && result.attempts > 0 ? result.attempts : 1;
+    totalAttempts += step;
     const wamid = result.messageId?.trim() ?? "";
 
     if (result.ok && wamid) {
@@ -232,26 +270,33 @@ export async function sendWithRetry(
         .from("notification_logs")
         .update({
           status: "sent",
-          attempts: attempt,
+          attempts: totalAttempts,
           sent_at: new Date().toISOString(),
           error: null,
           provider_message_id: wamid,
         })
         .eq("id", logId);
-      console.info(`[ManagerNotifier] Terkirim ke ${opts.recipient.name} via ${opts.channel} (attempt ${attempt})`);
+      console.info(
+        `[ManagerNotifier] Terkirim ke ${opts.recipient.name} via ${opts.channel} (attempt ${totalAttempts})`,
+      );
       return true;
     }
     lastError = result.ok
       ? result.error?.trim() || "Meta tidak mengembalikan id pesan"
       : result.error ?? "unknown error";
     console.warn(
-      `[ManagerNotifier] Gagal kirim ke ${opts.recipient.name} via ${opts.channel} (attempt ${attempt}): ${lastError}`,
+      `[ManagerNotifier] Gagal kirim ke ${opts.recipient.name} via ${opts.channel} (attempt ${totalAttempts}): ${lastError}`,
     );
+    if (result.stopRetry) break;
   }
 
   await db
     .from("notification_logs")
-    .update({ status: "failed", attempts: STAFF_ALERT_MAX_ATTEMPTS, error: lastError })
+    .update({
+      status: "failed",
+      attempts: totalAttempts || STAFF_ALERT_MAX_ATTEMPTS,
+      error: lastError,
+    })
     .eq("id", logId);
   return false;
 }
@@ -260,31 +305,81 @@ function acceptedMetaResult(result: {
   ok: boolean;
   error?: string | null;
   messageId?: string | null;
+  attempts?: number;
+  stopRetry?: boolean;
 }): WaDeliverResult {
-  if (!result.ok) return { ok: false, error: result.error ?? undefined, messageId: result.messageId ?? null };
+  const extra = { attempts: result.attempts, stopRetry: result.stopRetry };
+  if (!result.ok) return { ok: false, error: result.error ?? undefined, messageId: result.messageId ?? null, ...extra };
   const messageId = result.messageId?.trim() ?? "";
-  if (!messageId) return { ok: false, error: "Meta tidak mengembalikan id pesan" };
-  return { ok: true, messageId };
+  if (!messageId) return { ok: false, error: "Meta tidak mengembalikan id pesan", ...extra };
+  return { ok: true, messageId, ...extra };
+}
+
+/**
+ * Jendela 24 jam diketahui tertutup hanya bila ada pesan masuk staf dan
+ * usianya sudah lewat. Tidak ada thread atau lookup gagal → belum diketahui,
+ * jadi teks bebas tetap dicoba dulu.
+ */
+async function isStaffCustomerWindowClosed(phone: string): Promise<boolean> {
+  try {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const threadId = await findNotificationThreadId(supabaseAdmin as never, phone);
+    if (!threadId) return false;
+    const { data, error } = await supabaseAdmin
+      .from("whatsapp_messages")
+      .select("sent_at")
+      .eq("thread_id", threadId)
+      .eq("direction", "in")
+      .order("sent_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error || !data?.sent_at) return false;
+    return metaCustomerWindowClosed(String(data.sent_at));
+  } catch (error) {
+    console.warn(
+      "[ManagerNotifier] cek jendela 24 jam gagal:",
+      error instanceof Error ? error.message : error,
+    );
+    return false;
+  }
 }
 
 async function dispatchByChannel(opts: SendOptions, _waToken: string | null): Promise<WaDeliverResult> {
   if (!isMetaConfigured()) return { ok: false, error: "WhatsApp Business belum terhubung" };
-  const sent = await deliverStaffBookingMessage(
+  if (opts.staffTemplate) {
+    const sent = await deliverStaffBookingMessage(
+      {
+        phone: opts.recipient.phone,
+        message: opts.message,
+        fileUrl: opts.fileUrl,
+        template: {
+          name: opts.staffTemplate.name,
+          lang: opts.staffTemplate.languageCode,
+          bodyParams: opts.staffTemplate.bodyParams,
+        },
+      },
+      {
+        sendTemplate: sendMetaTemplateMessage,
+        sendText: (phone, message, fileUrl) => sendWhatsAppMessage("", phone, message, fileUrl),
+      },
+    );
+    return acceptedMetaResult(sent);
+  }
+
+  const template = resolveStaffAlertTemplate();
+  const windowClosed = await isStaffCustomerWindowClosed(opts.recipient.phone);
+  const sent = await deliverStaffAlertWithTemplateFallback(
     {
       phone: opts.recipient.phone,
       message: opts.message,
       fileUrl: opts.fileUrl,
-      template: opts.staffTemplate
-        ? {
-            name: opts.staffTemplate.name,
-            lang: opts.staffTemplate.languageCode,
-            bodyParams: opts.staffTemplate.bodyParams,
-          }
-        : null,
+      windowClosed,
+      template,
     },
     {
       sendTemplate: sendMetaTemplateMessage,
       sendText: (phone, message, fileUrl) => sendWhatsAppMessage("", phone, message, fileUrl),
+      onAttempt: opts.onAttempt,
     },
   );
   return acceptedMetaResult(sent);

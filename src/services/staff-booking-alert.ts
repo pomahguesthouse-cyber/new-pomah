@@ -86,6 +86,98 @@ export function selectStaffBookingSendMode(env: EnvLike = process.env): StaffBoo
   return resolveStaffBookingTemplate(env) ? "template" : "text";
 }
 
+/**
+ * Template Utility generik untuk alert staf di luar jendela 24 jam.
+ * Satu variabel body {{1}} memuat teks alert yang sudah dibersihkan.
+ * Nama hanya dipakai bila `WHATSAPP_STAFF_ALERT_TEMPLATE_NAME` di-set.
+ *
+ * Teks yang harus dibuat di WhatsApp Manager (bahasa id, kategori Utility):
+ *   Pemberitahuan staf Pomah: {{1}}. Mohon ditindaklanjuti di dasbor.
+ */
+export const STAFF_ALERT_TEMPLATE_LANG_DEFAULT = "id";
+export const STAFF_ALERT_TEMPLATE_PARAM_MAX = 1000;
+export const STAFF_ALERT_TEMPLATE_BODY =
+  "Pemberitahuan staf Pomah: {{1}}. Mohon ditindaklanjuti di dasbor.";
+
+/**
+ * Parameter {{1}}. Meta menolak baris baru, tab, dan lebih dari 4 spasi
+ * berurutan. Baris baru digabung menjadi " | ", lalu dipotong 1000 karakter.
+ */
+export function sanitizeStaffAlertTemplateParam(value: string): string {
+  const cleaned = String(value ?? "")
+    .replace(/[\r\n]+/g, " | ")
+    .replace(/\t/g, " ")
+    .replace(/ {5,}/g, "    ")
+    .trim()
+    .slice(0, STAFF_ALERT_TEMPLATE_PARAM_MAX)
+    .trim();
+  if (!cleaned || !/[^\s|]/.test(cleaned)) return "-";
+  return cleaned;
+}
+
+/**
+ * Template generik hanya bila namanya di-set dan tidak kosong.
+ * Bahasa default `id` hanya berlaku kalau namanya di-set.
+ */
+export function resolveStaffAlertTemplate(env: EnvLike = process.env): StaffBookingTemplateConfig | null {
+  const rawName = env.WHATSAPP_STAFF_ALERT_TEMPLATE_NAME;
+  if (rawName === undefined) return null;
+  const name = rawName.trim();
+  if (!name) return null;
+  const rawLang = env.WHATSAPP_STAFF_ALERT_TEMPLATE_LANG;
+  const lang = (rawLang === undefined || rawLang.trim() === "" ? STAFF_ALERT_TEMPLATE_LANG_DEFAULT : rawLang).trim();
+  return { name, lang: lang || STAFF_ALERT_TEMPLATE_LANG_DEFAULT };
+}
+
+export type StaffAlertSendStep =
+  | { step: "text" }
+  | { step: "template"; reason: "reengagement" | "window_closed" }
+  | {
+      step: "stop";
+      reason: "text_ok" | "text_failed_other" | "template_unconfigured" | "template_attempted";
+    };
+
+/**
+ * Teks bebas dulu. Template sekali bila Meta menolak karena jendela 24 jam
+ * (131047 / 131026 / 470) atau jendela itu sudah diketahui tertutup.
+ * Tanpa template yang dikonfigurasi, tetap teks bebas.
+ */
+export function decideStaffAlertSend(input: {
+  windowClosed: boolean;
+  templateConfigured: boolean;
+  textResult?: { ok: boolean; reengagement: boolean } | null;
+  templateAttempted: boolean;
+}): StaffAlertSendStep {
+  if (input.templateAttempted) return { step: "stop", reason: "template_attempted" };
+  if (!input.textResult) {
+    if (input.windowClosed && input.templateConfigured) return { step: "template", reason: "window_closed" };
+    return { step: "text" };
+  }
+  if (input.textResult.ok) return { step: "stop", reason: "text_ok" };
+  if (input.textResult.reengagement) {
+    if (!input.templateConfigured) return { step: "stop", reason: "template_unconfigured" };
+    return { step: "template", reason: "reengagement" };
+  }
+  return { step: "stop", reason: "text_failed_other" };
+}
+
+export function formatStaffAlertUnconfigured(code: number, textError?: string | null): string {
+  const detail = textError?.trim();
+  const base = `Meta ${code}: di luar jendela 24 jam; template staf belum dikonfigurasi (WHATSAPP_STAFF_ALERT_TEMPLATE_NAME)`;
+  if (!detail || detail.includes("belum dikonfigurasi")) return base;
+  return `${base}; teks bebas: ${detail}`.slice(0, 500);
+}
+
+export function formatStaffAlertTemplateSendFailure(
+  reengagementCode: number | null,
+  templateName: string,
+  templateError: string,
+): string {
+  const head =
+    reengagementCode != null ? `Meta ${reengagementCode}: di luar jendela 24 jam` : "Jendela 24 jam tertutup";
+  return `${head}; template ${templateName} gagal: ${templateError}`.slice(0, 500);
+}
+
 const TEMPLATE_CONFIG_LABEL: Record<(typeof STAFF_TEMPLATE_CONFIG_ERROR_CODES)[number], string> = {
   132000: "jumlah parameter tidak cocok",
   132001: "template tidak ada",
@@ -199,6 +291,135 @@ export async function deliverStaffBookingMessage(
   if (textResult.ok) return textResult;
   const textError = textResult.error?.trim() || "teks bebas gagal";
   return { ...textResult, ok: false, error: `${reason}; teks bebas: ${textError}` };
+}
+
+export interface StaffAlertAttemptNote {
+  attempt: number;
+  via: "text" | "template";
+  ok: boolean;
+  error: string | null;
+  messageId: string | null;
+}
+
+export interface StaffAlertFallbackResult extends StaffChannelSendResult {
+  attempts: number;
+  /** Template sudah dicoba sekali; jangan ulangi pasangan teks+template. */
+  stopRetry: boolean;
+}
+
+/**
+ * Alert staf tanpa template terstruktur: teks bebas dulu, lalu sekali
+ * template generik bila jendela 24 jam menolak kiriman (131047).
+ * Template tidak di-set atau pengiriman template gagal → hasil teks bebas
+ * tetap dikembalikan, dengan alasan yang eksplisit.
+ */
+export async function deliverStaffAlertWithTemplateFallback(
+  input: {
+    phone: string;
+    message: string;
+    fileUrl?: string;
+    windowClosed: boolean;
+    template: StaffBookingTemplateConfig | null;
+  },
+  deps: {
+    sendText: (phone: string, message: string, fileUrl?: string) => Promise<StaffChannelSendResult>;
+    sendTemplate: (
+      phone: string,
+      name: string,
+      languageCode: string,
+      bodyParams: string[],
+      logBody?: string,
+    ) => Promise<StaffChannelSendResult>;
+    warn?: (message: string) => void;
+    onAttempt?: (note: StaffAlertAttemptNote) => Promise<void> | void;
+  },
+): Promise<StaffAlertFallbackResult> {
+  const warn = deps.warn ?? ((message: string) => console.warn(message));
+  const templateConfigured = Boolean(input.template?.name.trim());
+  let textResult: StaffChannelSendResult | null = null;
+  let attempts = 0;
+
+  const note = async (via: StaffAlertAttemptNote["via"], result: StaffChannelSendResult) => {
+    attempts += 1;
+    await deps.onAttempt?.({
+      attempt: attempts,
+      via,
+      ok: result.ok,
+      error: result.error ?? null,
+      messageId: result.messageId?.trim() || null,
+    });
+  };
+
+  const opening = decideStaffAlertSend({
+    windowClosed: input.windowClosed,
+    templateConfigured,
+    textResult: null,
+    templateAttempted: false,
+  });
+  if (opening.step === "text") {
+    textResult = await deps.sendText(input.phone, input.message, input.fileUrl);
+    await note("text", textResult);
+  }
+
+  const textReengagement = textResult != null && !textResult.ok && findReengagementCode(textResult) != null;
+  const next = decideStaffAlertSend({
+    windowClosed: input.windowClosed,
+    templateConfigured,
+    textResult: textResult ? { ok: textResult.ok, reengagement: textReengagement } : null,
+    templateAttempted: false,
+  });
+
+  if (next.step === "stop") {
+    const current = textResult ?? { ok: false, error: "Teks bebas tidak dikirim" };
+    if (next.reason === "template_unconfigured") {
+      const code = findReengagementCode(textResult) ?? 131047;
+      const error = formatStaffAlertUnconfigured(code, current.error);
+      warn(`[ManagerNotifier] ${error} (${input.phone})`);
+      return { ...current, ok: false, error, attempts, stopRetry: false };
+    }
+    return { ...current, attempts, stopRetry: false };
+  }
+
+  const template = input.template;
+  if (next.step !== "template" || !template) {
+    const current = textResult ?? { ok: false, error: "Template staf belum dikonfigurasi" };
+    const error = formatStaffAlertUnconfigured(findReengagementCode(textResult) ?? 131047, current.error);
+    warn(`[ManagerNotifier] ${error} (${input.phone})`);
+    return { ...current, ok: false, error, attempts, stopRetry: false };
+  }
+
+  const why =
+    next.reason === "window_closed"
+      ? "jendela 24 jam sudah tertutup"
+      : "teks bebas ditolak di luar jendela 24 jam";
+  warn(`[ManagerNotifier] ${why}; kirim template ${template.name} (${template.lang}) ke ${input.phone}`);
+  const templateResult = await deps.sendTemplate(
+    input.phone,
+    template.name,
+    template.lang,
+    [sanitizeStaffAlertTemplateParam(input.message)],
+    input.message,
+  );
+  await note("template", templateResult);
+  if (templateResult.ok) return { ...templateResult, attempts, stopRetry: true };
+
+  if (!textResult) {
+    textResult = await deps.sendText(input.phone, input.message, input.fileUrl);
+    await note("text", textResult);
+    if (textResult.ok) return { ...textResult, attempts, stopRetry: true };
+  }
+
+  const code = findReengagementCode(textResult);
+  const templateError = templateResult.error?.trim() || "template gagal";
+  const textError = textResult && !textResult.ok ? textResult.error?.trim() : "";
+  const error = formatStaffAlertTemplateSendFailure(
+    next.reason === "window_closed" ? null : code,
+    template.name,
+    templateError,
+  );
+  const combined = textError ? `${error}; teks bebas: ${textError}`.slice(0, 500) : error;
+  warn(`[ManagerNotifier] ${combined} (${input.phone})`);
+  return { ...templateResult, ok: false, error: combined, attempts, stopRetry: true };
 }
 
 export function staffAlertDedupeKey(bookingId: string, managerId: string): string {

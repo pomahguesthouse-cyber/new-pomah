@@ -16,9 +16,15 @@ import {
   formatStaffRoomLabel,
   formatStaffRooms,
   isCutOffPendingLog,
+  STAFF_ALERT_TEMPLATE_BODY,
+  STAFF_ALERT_TEMPLATE_PARAM_MAX,
+  decideStaffAlertSend,
+  deliverStaffAlertWithTemplateFallback,
   deliverStaffBookingMessage,
   findStaffTemplateConfigError,
+  resolveStaffAlertTemplate,
   resolveStaffBookingTemplate,
+  sanitizeStaffAlertTemplateParam,
   selectStaffAlertRecoveryTargets,
   selectStaffBookingSendMode,
   staffAlertDedupeKey,
@@ -322,6 +328,272 @@ assert.equal(findStaffTemplateConfigError({ raw: { error: { code: 131047 } } }),
   assert.match(String(failed.error), /132012/);
   assert.match(String(failed.error), /di luar jendela/);
 }
+
+assert.equal(STAFF_ALERT_TEMPLATE_BODY.includes("{{1}}"), true);
+assert.equal(sanitizeStaffAlertTemplateParam("A\nB\r\nC\tD"), "A | B | C D");
+assert.equal(sanitizeStaffAlertTemplateParam("A\n\n\nB"), "A | B");
+assert.equal(sanitizeStaffAlertTemplateParam("Baris\n     lanjut"), "Baris |    lanjut");
+assert.equal(sanitizeStaffAlertTemplateParam("A     B"), "A    B");
+assert.equal(sanitizeStaffAlertTemplateParam("\n\n\t"), "-");
+assert.equal(sanitizeStaffAlertTemplateParam(""), "-");
+{
+  const long = `x${"y".repeat(STAFF_ALERT_TEMPLATE_PARAM_MAX + 50)}`;
+  const sanitized = sanitizeStaffAlertTemplateParam(long);
+  assert.equal(sanitized.length, STAFF_ALERT_TEMPLATE_PARAM_MAX);
+  assert.doesNotMatch(sanitized, /[\r\n\t]/);
+  assert.doesNotMatch(sanitized, / {5}/);
+}
+{
+  const alert = buildStaffBookingAlert(baseInput);
+  const param = sanitizeStaffAlertTemplateParam(alert.message);
+  assert.match(param, /NEW BOOKING ALERT/);
+  assert.match(param, /PG-2211/);
+  assert.doesNotMatch(param, /[\r\n\t]/);
+  assert.doesNotMatch(param, / {5}/);
+  assert.equal(param.length <= STAFF_ALERT_TEMPLATE_PARAM_MAX, true);
+  assert.match(param, / \| /);
+}
+
+assert.equal(resolveStaffAlertTemplate({}), null);
+assert.equal(resolveStaffAlertTemplate({ WHATSAPP_STAFF_ALERT_TEMPLATE_NAME: "  " }), null);
+assert.deepEqual(
+  resolveStaffAlertTemplate({ WHATSAPP_STAFF_ALERT_TEMPLATE_NAME: " staff_alert " }),
+  { name: "staff_alert", lang: "id" },
+);
+assert.deepEqual(
+  resolveStaffAlertTemplate({
+    WHATSAPP_STAFF_ALERT_TEMPLATE_NAME: "staff_alert",
+    WHATSAPP_STAFF_ALERT_TEMPLATE_LANG: " en ",
+  }),
+  { name: "staff_alert", lang: "en" },
+);
+
+assert.deepEqual(
+  decideStaffAlertSend({ windowClosed: false, templateConfigured: true, textResult: null, templateAttempted: false }),
+  { step: "text" },
+);
+assert.deepEqual(
+  decideStaffAlertSend({ windowClosed: true, templateConfigured: false, textResult: null, templateAttempted: false }),
+  { step: "text" },
+);
+assert.deepEqual(
+  decideStaffAlertSend({ windowClosed: true, templateConfigured: true, textResult: null, templateAttempted: false }),
+  { step: "template", reason: "window_closed" },
+);
+assert.deepEqual(
+  decideStaffAlertSend({
+    windowClosed: false,
+    templateConfigured: true,
+    textResult: { ok: true, reengagement: false },
+    templateAttempted: false,
+  }),
+  { step: "stop", reason: "text_ok" },
+);
+assert.deepEqual(
+  decideStaffAlertSend({
+    windowClosed: false,
+    templateConfigured: true,
+    textResult: { ok: false, reengagement: true },
+    templateAttempted: false,
+  }),
+  { step: "template", reason: "reengagement" },
+);
+assert.deepEqual(
+  decideStaffAlertSend({
+    windowClosed: false,
+    templateConfigured: false,
+    textResult: { ok: false, reengagement: true },
+    templateAttempted: false,
+  }),
+  { step: "stop", reason: "template_unconfigured" },
+);
+assert.deepEqual(
+  decideStaffAlertSend({
+    windowClosed: false,
+    templateConfigured: true,
+    textResult: { ok: false, reengagement: false },
+    templateAttempted: false,
+  }),
+  { step: "stop", reason: "text_failed_other" },
+);
+assert.deepEqual(
+  decideStaffAlertSend({
+    windowClosed: false,
+    templateConfigured: true,
+    textResult: { ok: false, reengagement: true },
+    templateAttempted: true,
+  }),
+  { step: "stop", reason: "template_attempted" },
+);
+
+{
+  const calls: string[] = [];
+  const sent = await deliverStaffAlertWithTemplateFallback(
+    {
+      phone: "628111",
+      message: "🏨 NEW BOOKING ALERT\n\nGuest: Sari",
+      windowClosed: false,
+      template: { name: "staff_alert", lang: "id" },
+    },
+    {
+      sendText: async () => {
+        calls.push("text");
+        return { ok: true, messageId: "wamid.text" };
+      },
+      sendTemplate: async () => {
+        calls.push("template");
+        return { ok: true, messageId: "wamid.tpl" };
+      },
+    },
+  );
+  assert.deepEqual(calls, ["text"]);
+  assert.equal(sent.messageId, "wamid.text");
+  assert.equal(sent.attempts, 1);
+  assert.equal(sent.stopRetry, false);
+}
+
+{
+  const params: string[][] = [];
+  const notes: string[] = [];
+  const sent = await deliverStaffAlertWithTemplateFallback(
+    {
+      phone: "628111",
+      message: "🏨 NEW BOOKING ALERT\n\nKode: PG-3M4JJ",
+      windowClosed: false,
+      template: { name: "staff_alert", lang: "id" },
+    },
+    {
+      sendText: async () => ({ ok: false, error: "HTTP 400", raw: { error: { code: 131047 } } }),
+      sendTemplate: async (_phone, name, lang, bodyParams) => {
+        params.push([name, lang, ...bodyParams]);
+        return { ok: true, messageId: "wamid.tpl" };
+      },
+      onAttempt: (note) => {
+        notes.push(`${note.attempt}:${note.via}:${note.ok}`);
+      },
+    },
+  );
+  assert.deepEqual(params, [["staff_alert", "id", "🏨 NEW BOOKING ALERT | Kode: PG-3M4JJ"]]);
+  assert.deepEqual(notes, ["1:text:false", "2:template:true"]);
+  assert.equal(sent.ok, true);
+  assert.equal(sent.messageId, "wamid.tpl");
+  assert.equal(sent.attempts, 2);
+  assert.equal(sent.stopRetry, true);
+}
+
+{
+  const calls: string[] = [];
+  const warnings: string[] = [];
+  const missed = await deliverStaffAlertWithTemplateFallback(
+    {
+      phone: "628111",
+      message: "alert",
+      windowClosed: false,
+      template: null,
+    },
+    {
+      sendText: async () => {
+        calls.push("text");
+        return { ok: false, error: "HTTP 400", raw: { error: { code: 131047 } } };
+      },
+      sendTemplate: async () => {
+        calls.push("template");
+        return { ok: true, messageId: "wamid.tpl" };
+      },
+      warn: (message) => warnings.push(message),
+    },
+  );
+  assert.deepEqual(calls, ["text"]);
+  assert.equal(missed.ok, false);
+  assert.match(String(missed.error), /131047/);
+  assert.match(String(missed.error), /WHATSAPP_STAFF_ALERT_TEMPLATE_NAME/);
+  assert.equal(missed.stopRetry, false);
+  assert.equal(warnings.length, 1);
+}
+
+{
+  const calls: string[] = [];
+  let body = "";
+  const sent = await deliverStaffAlertWithTemplateFallback(
+    {
+      phone: "628111",
+      message: "Alert\nbaru",
+      windowClosed: true,
+      template: { name: "staff_alert", lang: "id" },
+    },
+    {
+      sendText: async () => {
+        calls.push("text");
+        return { ok: true, messageId: "wamid.text" };
+      },
+      sendTemplate: async (_phone, _name, _lang, bodyParams) => {
+        calls.push("template");
+        body = bodyParams[0] ?? "";
+        return { ok: true, messageId: "wamid.tpl" };
+      },
+    },
+  );
+  assert.deepEqual(calls, ["template"]);
+  assert.equal(body, "Alert | baru");
+  assert.equal(sent.messageId, "wamid.tpl");
+  assert.equal(sent.attempts, 1);
+}
+
+{
+  const calls: string[] = [];
+  const kept = await deliverStaffAlertWithTemplateFallback(
+    {
+      phone: "628111",
+      message: "alert",
+      windowClosed: false,
+      template: { name: "staff_alert", lang: "id" },
+    },
+    {
+      sendText: async () => {
+        calls.push("text");
+        return { ok: false, error: "HTTP 500" };
+      },
+      sendTemplate: async () => {
+        calls.push("template");
+        return { ok: true, messageId: "wamid.tpl" };
+      },
+    },
+  );
+  assert.deepEqual(calls, ["text"]);
+  assert.equal(kept.ok, false);
+  assert.match(String(kept.error), /HTTP 500/);
+  assert.equal(kept.stopRetry, false);
+}
+
+{
+  const calls: string[] = [];
+  const failed = await deliverStaffAlertWithTemplateFallback(
+    {
+      phone: "628111",
+      message: "alert",
+      windowClosed: false,
+      template: { name: "staff_alert", lang: "id" },
+    },
+    {
+      sendText: async () => {
+        calls.push("text");
+        return { ok: false, error: "HTTP 400", raw: { error: { code: 131047 } } };
+      },
+      sendTemplate: async () => {
+        calls.push("template");
+        return { ok: false, error: "HTTP 400", raw: { error: { code: 132001, message: "template name does not exist" } } };
+      },
+    },
+  );
+  assert.deepEqual(calls, ["text", "template"]);
+  assert.equal(failed.ok, false);
+  assert.equal(failed.stopRetry, true);
+  assert.equal(failed.attempts, 2);
+  assert.match(String(failed.error), /131047/);
+  assert.match(String(failed.error), /staff_alert/);
+  assert.match(String(failed.error), /132001|template name does not exist|template gagal|HTTP 400/);
+}
+
 assert.equal(STAFF_BOOKING_TEMPLATE_BODY.includes("{{9}}"), true);
 assert.doesNotMatch(STAFF_BOOKING_TEMPLATE_BODY, /sumber|Sumber|source/i);
 
@@ -581,6 +853,44 @@ function makeLogDb(seed: Array<Record<string, unknown>>) {
   assert.equal(db.logs[0].status, "failed");
   assert.match(String(db.logs[0].error), /id pesan/);
   assert.equal(db.logs[0].provider_message_id, undefined);
+}
+
+{
+  const db = makeLogDb([]);
+  const sent = await sendWithRetry(
+    db as never,
+    null,
+    {
+      eventType: "new_booking",
+      recipient: { id: "m", name: "Bu Titik", phone: "628111", role: "booking_manager" },
+      message: "🏨 NEW BOOKING ALERT\n\nKode: PG-3M4JJ",
+      dedupeKey: "new_booking:pg-3m4jj:m",
+      channel: "wa",
+    },
+    async (opts) => {
+      await opts.onAttempt?.({
+        attempt: 1,
+        via: "text",
+        ok: false,
+        error: "HTTP 400",
+        messageId: null,
+      });
+      await opts.onAttempt?.({
+        attempt: 2,
+        via: "template",
+        ok: true,
+        error: null,
+        messageId: "wamid.tpl",
+      });
+      return { ok: true, messageId: "wamid.tpl", attempts: 2, stopRetry: true };
+    },
+  );
+  assert.equal(sent, true);
+  assert.equal(db.logs.length, 1);
+  assert.equal(db.logs[0].status, "sent");
+  assert.equal(db.logs[0].attempts, 2);
+  assert.equal(db.logs[0].provider_message_id, "wamid.tpl");
+  assert.equal(db.logs[0].error, null);
 }
 
 {
