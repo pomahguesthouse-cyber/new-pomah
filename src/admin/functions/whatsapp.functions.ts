@@ -13,7 +13,15 @@ import {
   getLovableAiConfig,
   resolvePropertyAiConfig,
 } from "@/services/ai-client.service";
-import { sendWhatsAppMessage } from "@/services/whatsapp.service";
+import { sendWhatsAppLocation, sendWhatsAppMessage } from "@/services/whatsapp.service";
+import {
+  locationSendFailureMessage,
+  locationShareBody,
+  locationShareMetadata,
+  resolvePomahShareLocation,
+  type PropertyAddressFields,
+  type WaLocationPin,
+} from "@/services/wa-location";
 import { isMetaReengagementError } from "@/services/guest-whatsapp.service";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import {
@@ -498,6 +506,133 @@ export const sendBrochure = createServerFn({ method: "POST" })
       } as any)
       .eq("id", data.threadId);
     return { ok: true as const, delivery };
+  });
+
+/** Izin yang sama dengan kiriman staf lain: admin, staff, atau manager (`is_staff`). */
+async function requireWhatsAppStaff(
+  supabase: { from: (table: string) => any },
+  userId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { data, error } = await supabase.from("user_roles").select("role").eq("user_id", userId);
+  if (error) return { ok: false, error: "Gagal memeriksa izin. Coba lagi." };
+  const roles = ((data ?? []) as { role?: string }[]).map((row) => row.role);
+  const allowed = roles.includes("admin") || roles.includes("staff") || roles.includes("manager");
+  if (!allowed) {
+    return { ok: false, error: "Anda tidak memiliki izin untuk mengirim lokasi ke tamu." };
+  }
+  return { ok: true };
+}
+
+/** Alamat settings bila ada; koordinat tetap POMAH_GEO. Gagal baca → konstanta. */
+async function loadShareLocationPin(): Promise<WaLocationPin> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("properties")
+      .select("address, city, country")
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      console.warn("[Admin WhatsApp] baca alamat properti:", error.message);
+      return resolvePomahShareLocation(null);
+    }
+    return resolvePomahShareLocation((data ?? null) as PropertyAddressFields | null);
+  } catch (error) {
+    console.warn("[Admin WhatsApp] baca alamat properti:", error);
+    return resolvePomahShareLocation(null);
+  }
+}
+
+/** Pratinjau alamat di dialog konfirmasi. Tidak mengirim apa pun ke tamu. */
+export const previewShareLocation = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const gate = await requireWhatsAppStaff(context.supabase, context.userId);
+    if (!gate.ok) return { ok: false as const, error: gate.error };
+    return { ok: true as const, location: await loadShareLocationPin() };
+  });
+
+/**
+ * Tombol "Bagikan lokasi": pin WhatsApp native (Meta type location) ke nomor thread.
+ * Dicatat seperti balasan staf lain supaya bot diam (staff silence + jeda handoff).
+ */
+export const sendShareLocation = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
+  .handler(async ({ data, context }) => {
+    const gate = await requireWhatsAppStaff(context.supabase, context.userId);
+    if (!gate.ok) return { ok: false as const, error: gate.error };
+
+    const { data: thread } = await context.supabase
+      .from("whatsapp_threads")
+      .select("phone")
+      .eq("id", data.threadId)
+      .single();
+    if (!thread) throw new Error("Thread not found");
+
+    const pin = await loadShareLocationPin();
+    const body = locationShareBody(pin);
+    const insert = async (
+      sendStatus: "sent" | "failed" | "local_only",
+      wppId: string | null,
+      errorText?: string,
+    ) => {
+      const { error } = await context.supabase.from("whatsapp_messages").insert({
+        thread_id: data.threadId,
+        direction: "out",
+        from_me: true,
+        body,
+        wpp_id: wppId,
+        metadata: {
+          ...locationShareMetadata(pin),
+          send_status: sendStatus,
+          ...(errorText ? { error: errorText.slice(0, 500) } : {}),
+        },
+      } as any);
+      if (error) throw error;
+    };
+
+    const { isMetaConfigured } = await import("@/services/whatsapp-meta.service");
+    if (isMetaConfigured()) {
+      const sendResult = await sendWhatsAppLocation("", thread.phone, pin);
+      if (!sendResult.ok) {
+        const message = locationSendFailureMessage(
+          isMetaReengagementError(sendResult),
+          sendResult.error,
+        );
+        console.error("[Admin WhatsApp] location send failed:", sendResult.error);
+        await insert("failed", null, message);
+        return { ok: false as const, error: message };
+      }
+      const messageId = sendResult.messageId;
+      const wppId = typeof messageId === "string" && messageId.trim() ? messageId.trim() : null;
+      await insert("sent", wppId);
+    } else {
+      await insert("local_only", null);
+    }
+
+    const pauseMs = await resolveHumanTakeoverMs(context.supabase);
+    let existingPause: string | null = null;
+    try {
+      const { data: th } = await (context.supabase as any)
+        .from("whatsapp_threads")
+        .select("ai_paused_until")
+        .eq("id", data.threadId)
+        .maybeSingle();
+      existingPause = (th as { ai_paused_until?: string | null } | null)?.ai_paused_until ?? null;
+    } catch {
+      existingPause = null;
+    }
+    const staffPause = pauseMs > 0 ? new Date(Date.now() + pauseMs).toISOString() : null;
+    await context.supabase
+      .from("whatsapp_threads")
+      .update({
+        last_message_preview: threadPreview(body),
+        last_message_at: new Date().toISOString(),
+        unread_count: 0,
+        ai_paused_until: laterPause(existingPause, staffPause),
+      } as any)
+      .eq("id", data.threadId);
+    return { ok: true as const };
   });
 
 export const markRead = createServerFn({ method: "POST" })

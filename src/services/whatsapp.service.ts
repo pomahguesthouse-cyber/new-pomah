@@ -6,7 +6,8 @@
  * WHATSAPP_API_KEY inside `sendMetaMessage`. Presence indicators are not
  * available on this connector, so seen/typing helpers are no-ops.
  */
-import { sendMetaMessage, type MetaSendResult } from "./whatsapp-meta.service";
+import { sendMetaLocationMessage, sendMetaMessage, type MetaSendResult } from "./whatsapp-meta.service";
+import type { WaLocationPin } from "./wa-location";
 
 export interface SendResult {
   ok: boolean;
@@ -45,6 +46,15 @@ export async function sendWhatsAppMessage(
   hint?: { mediaType?: "image" | "document"; mimetype?: string },
 ): Promise<SendResult> {
   return asSendResult(await sendMetaMessage(phone, message, fileUrl, filename, hint?.mediaType));
+}
+
+/** Pin lokasi native (Meta type `location`). `_token` tidak dipakai, sama seperti teks. */
+export async function sendWhatsAppLocation(
+  _token: string,
+  phone: string,
+  pin: WaLocationPin,
+): Promise<SendResult> {
+  return asSendResult(await sendMetaLocationMessage(phone, pin));
 }
 
 /** Meta connector has no read-receipt API here. Best-effort no-op. */

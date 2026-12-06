@@ -7,6 +7,11 @@
 import { runDeferred } from "@/lib/cf-context";
 import { isUnsupportedMetaImage, prepareMetaImageForSend } from "@/services/meta-media";
 import { bytesToDataUri, classifyMetaMediaLookupFailure } from "@/services/wa-inbound-media";
+import {
+  buildMetaLocationPayload,
+  locationShareBody,
+  type WaLocationPin,
+} from "@/services/wa-location";
 
 const GATEWAY_URL = "https://connector-gateway.lovable.dev/whatsapp";
 /** Batas unduh media masuk. Selaras dengan bucket `wa-inbound` (~16 MB). */
@@ -211,6 +216,24 @@ export async function sendMetaMessage(
   }
 
   return deliverMetaPayload(to, payload, outboundBody);
+}
+
+/** Kirim pin lokasi (type `location`) dan catat baris whatsapp_meta_outbound. */
+export async function sendMetaLocationMessage(
+  phone: string,
+  pin: WaLocationPin,
+): Promise<MetaSendResult> {
+  const headers = gatewayHeaders();
+  if (!headers) return { ok: false, error: "WhatsApp Business belum terhubung" };
+  const to = toMetaRecipient(phone);
+  if (!/^\d{8,15}$/.test(to)) return { ok: false, error: `Nomor tidak valid: ${phone}` };
+  let payload: Record<string, unknown>;
+  try {
+    payload = buildMetaLocationPayload(to, pin);
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "Lokasi tidak valid." };
+  }
+  return deliverMetaPayload(to, payload, locationShareBody(pin));
 }
 
 /**

@@ -33,6 +33,7 @@ import {
   RefreshCw,
   RotateCcw,
   FileText,
+  MapPin,
   Download,
   Bell,
   AlertOctagon,
@@ -47,6 +48,8 @@ import {
 import {
   sendMessage,
   sendBrochure,
+  previewShareLocation,
+  sendShareLocation,
   markRead,
   togglePinned,
   setAiMode,
@@ -99,6 +102,13 @@ import {
 } from "@/services/wa-outbound-attachment";
 import { ReplyComposer } from "@/admin/modules/whatsapp/wa-reply-composer";
 import { canSendBrochure } from "@/admin/modules/whatsapp/wa-brochure-send";
+import {
+  displayMessagePreview,
+  readLocationBubble,
+  resolvePomahShareLocation,
+  shouldHideLocationPlaceholder,
+  type LocationBubble,
+} from "@/services/wa-location";
 import { canSendThreadInvoice } from "@/admin/modules/whatsapp/wa-invoice-message";
 import { SendInvoiceDialog } from "@/admin/modules/whatsapp/wa-send-invoice-dialog";
 import {
@@ -319,7 +329,7 @@ const ThreadRow = memo(function ThreadRow({
                   : "text-muted-foreground",
               )}
             >
-              {t.last_message_preview}
+              {displayMessagePreview(t.last_message_preview)}
             </p>
             <div className="mt-1.5 flex items-center gap-1.5">
               {t.intent && t.intent !== "other" && (
@@ -389,8 +399,13 @@ export function WhatsAppPage({
 }) {
   const sendFn = useServerFn(sendMessage);
   const sendBrochureFn = useServerFn(sendBrochure);
+  const previewLocationFn = useServerFn(previewShareLocation);
+  const sendLocationFn = useServerFn(sendShareLocation);
   const [brochureSending, setBrochureSending] = useState(false);
   const brochureInflight = useRef(false);
+  const [locationSending, setLocationSending] = useState(false);
+  const locationInflight = useRef(false);
+  const [shareLocation, setShareLocation] = useState(() => resolvePomahShareLocation(null));
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const markReadFn = useServerFn(markRead);
   const pinFn = useServerFn(togglePinned);
@@ -887,6 +902,50 @@ export function WhatsAppPage({
     [current, metaWindowClosed, sendFn, qc],
   );
 
+  useEffect(() => {
+    if (isWaChatFixtureRequest()) return;
+    let cancelled = false;
+    void previewLocationFn()
+      .then((res) => {
+        if (!cancelled && res.ok) setShareLocation(res.location);
+      })
+      .catch(() => {
+        /* Dialog tetap memakai konstanta NAP bila pratinjau gagal. */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewLocationFn]);
+
+  const onShareLocation = useCallback(() => {
+    if (
+      locationInflight.current ||
+      !current ||
+      metaWindowClosed ||
+      locationSending
+    ) {
+      return;
+    }
+    const threadId = current;
+    locationInflight.current = true;
+    setLocationSending(true);
+    stickRef.current = true;
+    void sendLocationFn({ data: { threadId } })
+      .then((res) => {
+        if (res.ok) toast.success("Lokasi terkirim");
+        else toast.error(res.error);
+      })
+      .catch((e: unknown) => {
+        toast.error(e instanceof Error ? e.message : "Lokasi gagal dikirim.");
+      })
+      .finally(() => {
+        locationInflight.current = false;
+        setLocationSending(false);
+        void qc.invalidateQueries({ queryKey: ["wa-thread", threadId] });
+        void qc.invalidateQueries({ queryKey: ["wa-threads"] });
+      });
+  }, [current, metaWindowClosed, locationSending, sendLocationFn, qc]);
+
   const onSendBrochure = useCallback(() => {
     if (
       brochureInflight.current ||
@@ -1374,6 +1433,9 @@ export function WhatsAppPage({
               brochureSending={brochureSending}
               onSendInvoice={() => setInvoiceOpen(true)}
               invoiceDisabled={!canSendThreadInvoice({ hasThread: !!current, metaWindowClosed, sending: false })}
+              onShareLocation={onShareLocation}
+              locationSending={locationSending}
+              shareLocation={shareLocation}
             />
             {current && (
               <SendInvoiceDialog
@@ -2041,6 +2103,31 @@ function ThreadListSkeleton() {
   );
 }
 
+function LocationCard({ pin }: { pin: LocationBubble }) {
+  const inner = (
+    <>
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#008069]/10 text-[#008069] dark:bg-emerald-400/15 dark:text-emerald-300">
+        <MapPin className="h-4 w-4" aria-hidden />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] font-medium">Lokasi</span>
+        {pin.caption && <span className="block break-words text-[11px] leading-snug opacity-70">{pin.caption}</span>}
+        {pin.href && (
+          <span className="block text-[11px] text-[#008069] underline dark:text-emerald-300">Google Maps</span>
+        )}
+      </span>
+    </>
+  );
+  const className =
+    "mb-1 flex max-w-full items-center gap-2 rounded-md bg-black/[0.06] px-2.5 py-2 dark:bg-white/10";
+  if (!pin.href) return <div className={className}>{inner}</div>;
+  return (
+    <a href={pin.href} target="_blank" rel="noopener noreferrer" className={className}>
+      {inner}
+    </a>
+  );
+}
+
 function MessageListSkeleton() {
   const rows = [
     ["items-start", "w-44"],
@@ -2078,6 +2165,8 @@ const MessageBubble = memo(function MessageBubble({
   const failed = meta?.send_status === "failed";
   const sending = meta?.send_status === "sending";
   const localFile = meta?.local_outbox && !meta.media_url && meta.file_name ? meta.file_name : null;
+  const location = readLocationBubble(m);
+  const hideLocationPlaceholder = !!location && shouldHideLocationPlaceholder(m.body);
 
   return (
     <div
@@ -2108,8 +2197,9 @@ const MessageBubble = memo(function MessageBubble({
           }}
         />
         <MessageAttachment m={m} />
+        {location && <LocationCard pin={location} />}
         {localFile && <span className="mb-0.5 block text-[12px] font-medium">📎 {localFile}</span>}
-        {m.body && <span className="leading-[17px]">{m.body}</span>}
+        {m.body && !hideLocationPlaceholder && <span className="leading-[17px]">{m.body}</span>}
         <div className="mt-px flex items-center gap-1 self-end font-sans text-[9px] text-[#667781] dark:text-[#8596a0]">
           {formatTimeID(m.sent_at)}
           {sending && <span className="font-medium">Mengirim</span>}
