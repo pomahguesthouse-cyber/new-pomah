@@ -12,6 +12,13 @@
  * - Bila jumlah anak belum diketahui, jumlah anak = banyaknya usia yang disebut.
  */
 
+/**
+ * Plafon "N orang" yang benar-benar disebut tamu.
+ * Kapasitas penuh Pomah (standar + extra bed) 29 orang; 40 masih di bawah
+ * angka tahun dan di atas batas usia anak (usia tetap ditolak di atas 20).
+ */
+export const MAX_STATED_PARTY = 40;
+
 export type GuestCountReading = {
   /** Jumlah dewasa yang benar-benar disebut. Tidak diisi bila tidak ada. */
   adults?: number;
@@ -150,7 +157,7 @@ function readExplicitCounts(text: string): CountHit | null {
 
   if (!adultFound && !childHit.found) return null;
   if (!Number.isFinite(adults) || !Number.isFinite(children)) return null;
-  if (adults < 0 || adults > 20 || children < 0 || children > 20) return null;
+  if (adults < 0 || adults > MAX_STATED_PARTY || children < 0 || children > MAX_STATED_PARTY) return null;
 
   return { adults, children, adultFound, childFound: childHit.found };
 }
@@ -174,7 +181,7 @@ export function readParentheticalParty(text: string): { adults: number; children
     const total = Number(match[1]);
     const children = Number(match[2]);
     if (!Number.isInteger(total) || !Number.isInteger(children)) continue;
-    if (total < 1 || total > 20 || children < 0 || children > total) continue;
+    if (total < 1 || total > MAX_STATED_PARTY || children < 0 || children > total) continue;
     return { adults: total - children, children };
   }
   return null;

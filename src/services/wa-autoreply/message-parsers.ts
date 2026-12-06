@@ -14,7 +14,7 @@ import {
   isRoomLookAsk,
   normalizeGuestMediaText,
 } from "@/lib/guest-media-request";
-import { readGuestCount } from "@/lib/guest-party";
+import { MAX_STATED_PARTY, readGuestCount } from "@/lib/guest-party";
 
 export { mentionsExplicitDateSignal, resolveMonthName };
 
@@ -181,9 +181,9 @@ export function parseGuestCountFollowup(message: string): ParsedGuestCount | nul
         : 0;
 
   if (!Number.isFinite(adults) || !Number.isFinite(children)) return null;
-  if (adults < 0 || adults > 20 || children < 0 || children > 20) return null;
+  if (adults < 0 || adults > MAX_STATED_PARTY || children < 0 || children > MAX_STATED_PARTY) return null;
   const total = adults + children;
-  if (total < 1 || total > 20) return null;
+  if (total < 1 || total > MAX_STATED_PARTY) return null;
 
   return { adults, children, total };
 }
@@ -212,7 +212,7 @@ export function guestsFromStoredSlots(
   if (!slots) return null;
   const read = (value: unknown): number | undefined => {
     const n = Number(value);
-    if (!Number.isInteger(n) || n < 0 || n > 20) return undefined;
+    if (!Number.isInteger(n) || n < 0 || n > MAX_STATED_PARTY) return undefined;
     return n;
   };
   const adults = read(slots.partialAdults) ?? read(slots.adults);
@@ -220,7 +220,7 @@ export function guestsFromStoredSlots(
   if (adults === undefined && children < 1) return null;
   const adultCount = adults ?? 0;
   const total = adultCount + children;
-  if (total < 1 || total > 20) return null;
+  if (total < 1 || total > MAX_STATED_PARTY) return null;
   return { adults: adultCount, children, total };
 }
 

@@ -138,6 +138,7 @@ import {
   buildRecentAvailabilityNeedDatesReply,
   formatTonightAvailabilityReply,
 } from "@/services/wa-autoreply/availability-context";
+import { resolveLargeGroupStay, withLargeGroupHandoff } from "@/services/wa-autoreply/large-group-availability";
 import {
   isConfiguredAdminPhone,
   isManagerInGuestMode,
@@ -589,6 +590,72 @@ async function buildGuestCountAfterAvailabilityReply(params: {
     // Checkout belum disebut tamu → sebutkan asumsinya agar bisa dikoreksi.
     if (checkoutAssumed) result.reply = appendCheckoutAssumedNote(result.reply, checkOut);
   }
+  return result;
+}
+
+/**
+ * Tanggal + rombongan yang tidak muat di satu kamar: susun penawaran dari
+ * tool ketersediaan, tanpa loop LLM. Di atas 8 tamu, booking tidak dibuat
+ * dan kalimat penutup menyerahkan ke staf.
+ */
+async function buildLargeGroupAvailabilityReply(params: {
+  message: string;
+  messages: Array<{ direction: string; body?: string }>;
+  rooms: any[];
+  property: any;
+  origin: string;
+  bookingSlots?: Record<string, unknown> | null;
+  chatSummary?: { check_in?: unknown; check_out?: unknown } | null;
+}): Promise<FastFaqResult | null> {
+  const today = todayWIB();
+  const plan = resolveLargeGroupStay({
+    message: params.message,
+    today,
+    messages: params.messages,
+    slots: params.bookingSlots,
+    summary: params.chatSummary,
+    rooms: (params.rooms ?? []).map((room) => ({
+      name: room?.name,
+      capacity: room?.capacity ?? room?.max_occupancy,
+      extrabed_capacity: room?.extrabed_capacity,
+    })),
+  });
+  if (!plan) return null;
+
+  let raw: string;
+  try {
+    raw = await checkRoomAvailability(
+      {
+        check_in: plan.checkIn,
+        check_out: plan.checkOut,
+        adults: plan.guests.adults,
+        children: plan.guests.children,
+      },
+      {
+        supabasePublic: supabasePublic as any,
+        supabaseAdmin: supabaseAdmin as any,
+        rooms: params.rooms,
+        property: params.property,
+        today,
+        origin: params.origin,
+      } as any,
+    );
+  } catch (e) {
+    console.warn("[Autoreply] large-group availability failed:", e);
+    return null;
+  }
+
+  const result = formatAvailabilityForGuestCount(raw, plan.guests);
+  if (!result) return null;
+  result.reply = withLargeGroupHandoff(result.reply, plan.guests.total);
+  result.guests = plan.guests;
+  result.dates = {
+    checkIn: plan.checkIn,
+    checkOut: plan.checkOut,
+    checkoutAssumed: plan.checkoutAssumed,
+  };
+  if (plan.checkoutAssumed) result.reply = appendCheckoutAssumedNote(result.reply, plan.checkOut);
+  result.intent = "deterministic_large_group_availability";
   return result;
 }
 
@@ -1980,6 +2047,48 @@ export async function executeAutoreplyForPhone(
       }
     } catch (e) {
       console.warn("[Autoreply] deterministic guest-count availability failed (falling back to AI):", e);
+    }
+  }
+
+  if (!reply && !isManager && !availabilityBlocked && !multiPendingInbound && !wantsMedia && lastMessage) {
+    try {
+      const largeGroupReply = await buildLargeGroupAvailabilityReply({
+        message: lastMessage,
+        messages: rollingMessages,
+        rooms: rooms ?? [],
+        property: p,
+        origin,
+        bookingSlots: ((bookingState as { slots?: Record<string, unknown> } | null)?.slots ?? null),
+        chatSummary: chatSummaryJson as { check_in?: unknown; check_out?: unknown } | null,
+      });
+      if (largeGroupReply && repeatsLastBotReply(largeGroupReply.reply, rollingMessages)) {
+        console.info(`[Autoreply] large-group fast-path would repeat last reply for ${phone.slice(-6)} — handing to AI`);
+      } else if (largeGroupReply) {
+        adoptReply(largeGroupReply.reply);
+        orchResult = {
+          agentKey: "front-office",
+          intent: largeGroupReply.intent,
+          routingConfidence: 1,
+          escalated: false,
+          toolsUsed: ["deterministic-large-group"],
+          fastPath: true,
+        };
+        console.info(`[Autoreply] Large-group availability fast-path for ${phone.slice(-6)}`);
+        const largeGroupSlots = availabilitySlotPatch(largeGroupReply);
+        if (largeGroupSlots) {
+          void runDeferred("Autoreply.persist-large-group-dates", async () => {
+            const { error } = await (supabaseAdmin as any).rpc("update_conversation_topic", {
+              p_phone: phone,
+              p_last_topic: "availability",
+              p_last_entity: null,
+              p_slots: largeGroupSlots,
+            });
+            if (error) console.warn("[Autoreply] persist large-group dates failed:", error.message);
+          });
+        }
+      }
+    } catch (e) {
+      console.warn("[Autoreply] large-group availability failed (falling back to AI):", e);
     }
   }
 

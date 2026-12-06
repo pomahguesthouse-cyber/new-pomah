@@ -234,6 +234,16 @@ function selectRecoveryClassifierQuery(lastUserMsg: string, unansweredMessages?:
  *     hasil + mengirim WhatsApp.
  *   - Retry hanya dijalankan bila sisa waktu memang cukup untuk satu
  *     panggilan penuh lagi (lihat `callLlm`).
+ *
+ * Timeout per panggilan TIDAK dinaikkan dari 10 detik. Worst case satu
+ * `callLlm` adalah 10s + 0,5s backoff + 10s retry = 20,5s, sementara
+ * `AI_TIMEOUT_MS` 22s dan `HANDLE_ONE_DEADLINE_MS` 26s. Menaikkan plafon
+ * ke 12s membuat worst case 24,5s — melewati anggaran AI dan mudah
+ * dipotong AbortController luar (gejala `ai_no_reply` yang sama). Insiden
+ * 6 Des 2026 (latensi 14320ms, "LLM gateway error") selesai di jalur
+ * deterministik rombongan, bukan dengan menunggu LLM lebih lama. Bila
+ * panggilan lanjutan gagal setelah tool sudah menghasilkan draf, draf
+ * itulah yang dikirim.
  */
 const LLM_CALL_TIMEOUT_MAX_MS = 10_000;
 /** Lantai timeout — di bawah ini panggilan hampir pasti sia-sia. */
@@ -243,10 +253,25 @@ const LLM_BUDGET_RESERVE_MS = 1_500;
 /** Berapa kali mencoba ulang saat timeout/HTTP 5xx sebelum menyerah. */
 const LLM_MAX_RETRIES = 1;
 
+/** True bila sisa anggaran tidak cukup untuk satu panggilan LLM lagi. */
+export function shouldAbandonLlmRound(deadlineAt?: number): boolean {
+  return resolveCallTimeoutMs(deadlineAt) === null;
+}
+
 /**
- * Timeout efektif untuk satu panggilan LLM berdasarkan sisa anggaran.
- * `null` berarti sisa waktu sudah tidak cukup untuk memanggil sama sekali.
+ * Panggilan LLM gagal. Kalau tool sudah menyusun balasan tamu, kirim itu
+ * — jangan buang jadi `ai_no_reply` / "LLM gateway error".
  */
+export function recoverReplyAfterLlmFailure(draft: string | null): {
+  reply: string | null;
+  error?: string;
+} {
+  const text = draft?.trim() ?? "";
+  if (text) return { reply: text };
+  return { reply: null, error: "LLM gateway error" };
+}
+
+/** Timeout efektif satu panggilan. `null` = sisa waktu tidak cukup untuk memanggil. */
 function resolveCallTimeoutMs(deadlineAt?: number): number | null {
   if (!deadlineAt) return LLM_CALL_TIMEOUT_MAX_MS;
   const remaining = deadlineAt - Date.now() - LLM_BUDGET_RESERVE_MS;
@@ -631,6 +656,22 @@ async function runAgent(
 
 
   for (let turn = 0; turn < maxTurns; turn++) {
+    // Setelah tool sudah punya draf, jangan mulai panggilan yang tidak muat
+    // di sisa anggaran. Itu yang memotong balasan rombongan jadi ai_no_reply.
+    if (turn > 0 && lastToolDraftReply && shouldAbandonLlmRound(deadlineAt)) {
+      console.warn(
+        `[MultiAgent][${agent.key}] anggaran habis setelah tool — pakai draf, tanpa panggilan LLM lagi`,
+      );
+      const recovered = recoverReplyAfterLlmFailure(lastToolDraftReply);
+      return {
+        reply: recovered.reply,
+        toolsUsed: Array.from(toolsUsed),
+        mediaDelivery,
+        ...(recovered.error ? { error: recovered.error } : {}),
+        ...(allRetries.length ? { retries: allRetries } : {}),
+      };
+    }
+
     const { response: json, retries } = await callLlm(
       llmConfig,
       messages,
@@ -644,11 +685,17 @@ async function runAgent(
     logTokenUsage(agent.key, turn, json);
 
     if (!json) {
+      const recovered = recoverReplyAfterLlmFailure(lastToolDraftReply);
+      if (recovered.reply) {
+        console.warn(
+          `[MultiAgent][${agent.key}] LLM gagal — mengirim draf tool, bukan fallback gateway`,
+        );
+      }
       return {
-        reply: null,
+        reply: recovered.reply,
         toolsUsed: Array.from(toolsUsed),
         mediaDelivery,
-        error: "LLM gateway error",
+        ...(recovered.error ? { error: recovered.error } : {}),
         ...(allRetries.length ? { retries: allRetries } : {}),
       };
     }
