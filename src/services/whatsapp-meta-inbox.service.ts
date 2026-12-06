@@ -33,6 +33,7 @@ import {
 } from "@/services/wa-inbound-enqueue";
 
 import { handleInboundReaction, isReactionMessage, type MetaReactionPayload } from "@/services/wa-reactions";
+import { inboundLocationMetadata } from "@/services/wa-location";
 
 type Admin = { from: (t: string) => any; rpc: (fn: string, args?: Record<string, unknown>) => any };
 
@@ -46,6 +47,12 @@ interface MetaMessage {
   video?: { id?: string; caption?: string };
   audio?: { id?: string };
   sticker?: { id?: string };
+  location?: {
+    latitude?: number | string;
+    longitude?: number | string;
+    name?: string;
+    address?: string;
+  };
   button?: { text?: string };
   interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
   reaction?: MetaReactionPayload;
@@ -207,6 +214,7 @@ async function persistInboundMetadata(
         fileName: media?.fileName ?? null,
       }),
       ...(markPending ? { media_download_status: "pending" } : {}),
+      ...inboundLocationMetadata(m),
       ...(skipReason
         ? { inbound_skip_reason: skipReason, inbound_skip_at: new Date().toISOString() }
         : {}),
