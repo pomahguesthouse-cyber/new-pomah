@@ -71,10 +71,10 @@ import { Route as ApiCronBookingFormFollowupRouteImport } from './routes/api.cro
 import { Route as ApiCronBookingStuckMonitorRouteImport } from './routes/api.cron.booking-stuck-monitor'
 import { Route as ApiCronExpireBookingsRouteImport } from './routes/api.cron.expire-bookings'
 import { Route as ApiCronGuestRetentionRouteImport } from './routes/api.cron.guest-retention'
+import { Route as ApiCronReviewRequestsRouteImport } from './routes/api.cron.review-requests'
 import { Route as ApiCronProcessWaQueueRouteImport } from './routes/api.cron.process-wa-queue'
 import { Route as ApiCronRecoverMissingInvoicesRouteImport } from './routes/api.cron.recover-missing-invoices'
 import { Route as ApiCronRecoverStaffBookingAlertsRouteImport } from './routes/api.cron.recover-staff-booking-alerts'
-import { Route as ApiCronRunArticleSchedulesRouteImport } from './routes/api.cron.run-article-schedules'
 import { Route as ApiCronWaQueueSafetyNetRouteImport } from './routes/api.cron.wa-queue-safety-net'
 import { Route as ApiCronWaSummaryRefreshRouteImport } from './routes/api.cron.wa-summary-refresh'
 import { Route as ApiPublicHealthCheckRouteImport } from './routes/api.public.health-check'
@@ -403,6 +403,11 @@ const ApiCronGuestRetentionRoute = ApiCronGuestRetentionRouteImport.update({
   path: '/api/cron/guest-retention',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiCronReviewRequestsRoute = ApiCronReviewRequestsRouteImport.update({
+  id: '/api/cron/review-requests',
+  path: '/api/cron/review-requests',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiCronProcessWaQueueRoute = ApiCronProcessWaQueueRouteImport.update({
   id: '/api/cron/process-wa-queue',
   path: '/api/cron/process-wa-queue',
@@ -418,12 +423,6 @@ const ApiCronRecoverStaffBookingAlertsRoute =
   ApiCronRecoverStaffBookingAlertsRouteImport.update({
     id: '/api/cron/recover-staff-booking-alerts',
     path: '/api/cron/recover-staff-booking-alerts',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const ApiCronRunArticleSchedulesRoute =
-  ApiCronRunArticleSchedulesRouteImport.update({
-    id: '/api/cron/run-article-schedules',
-    path: '/api/cron/run-article-schedules',
     getParentRoute: () => rootRouteImport,
   } as any)
 const ApiCronWaQueueSafetyNetRoute = ApiCronWaQueueSafetyNetRouteImport.update({
@@ -537,10 +536,10 @@ export interface FileRoutesByFullPath {
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
   '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
+  '/api/cron/review-requests': typeof ApiCronReviewRequestsRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
   '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
   '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
-  '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
@@ -612,10 +611,10 @@ export interface FileRoutesByTo {
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
   '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
+  '/api/cron/review-requests': typeof ApiCronReviewRequestsRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
   '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
   '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
-  '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
@@ -690,10 +689,10 @@ export interface FileRoutesById {
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
   '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
+  '/api/cron/review-requests': typeof ApiCronReviewRequestsRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
   '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
   '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
-  '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
@@ -769,10 +768,10 @@ export interface FileRouteTypes {
     | '/api/cron/booking-stuck-monitor'
     | '/api/cron/expire-bookings'
     | '/api/cron/guest-retention'
+    | '/api/cron/review-requests'
     | '/api/cron/process-wa-queue'
     | '/api/cron/recover-missing-invoices'
     | '/api/cron/recover-staff-booking-alerts'
-    | '/api/cron/run-article-schedules'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
@@ -844,10 +843,10 @@ export interface FileRouteTypes {
     | '/api/cron/booking-stuck-monitor'
     | '/api/cron/expire-bookings'
     | '/api/cron/guest-retention'
+    | '/api/cron/review-requests'
     | '/api/cron/process-wa-queue'
     | '/api/cron/recover-missing-invoices'
     | '/api/cron/recover-staff-booking-alerts'
-    | '/api/cron/run-article-schedules'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
@@ -921,10 +920,10 @@ export interface FileRouteTypes {
     | '/api/cron/booking-stuck-monitor'
     | '/api/cron/expire-bookings'
     | '/api/cron/guest-retention'
+    | '/api/cron/review-requests'
     | '/api/cron/process-wa-queue'
     | '/api/cron/recover-missing-invoices'
     | '/api/cron/recover-staff-booking-alerts'
-    | '/api/cron/run-article-schedules'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
@@ -967,10 +966,10 @@ export interface RootRouteChildren {
   ApiCronBookingStuckMonitorRoute: typeof ApiCronBookingStuckMonitorRoute
   ApiCronExpireBookingsRoute: typeof ApiCronExpireBookingsRoute
   ApiCronGuestRetentionRoute: typeof ApiCronGuestRetentionRoute
+  ApiCronReviewRequestsRoute: typeof ApiCronReviewRequestsRoute
   ApiCronProcessWaQueueRoute: typeof ApiCronProcessWaQueueRoute
   ApiCronRecoverMissingInvoicesRoute: typeof ApiCronRecoverMissingInvoicesRoute
   ApiCronRecoverStaffBookingAlertsRoute: typeof ApiCronRecoverStaffBookingAlertsRoute
-  ApiCronRunArticleSchedulesRoute: typeof ApiCronRunArticleSchedulesRoute
   ApiCronWaQueueSafetyNetRoute: typeof ApiCronWaQueueSafetyNetRoute
   ApiCronWaSummaryRefreshRoute: typeof ApiCronWaSummaryRefreshRoute
   ApiPublicHealthCheckRoute: typeof ApiPublicHealthCheckRoute
@@ -1416,6 +1415,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronGuestRetentionRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/cron/review-requests': {
+      id: '/api/cron/review-requests'
+      path: '/api/cron/review-requests'
+      fullPath: '/api/cron/review-requests'
+      preLoaderRoute: typeof ApiCronReviewRequestsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/cron/process-wa-queue': {
       id: '/api/cron/process-wa-queue'
       path: '/api/cron/process-wa-queue'
@@ -1435,13 +1441,6 @@ declare module '@tanstack/react-router' {
       path: '/api/cron/recover-staff-booking-alerts'
       fullPath: '/api/cron/recover-staff-booking-alerts'
       preLoaderRoute: typeof ApiCronRecoverStaffBookingAlertsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/cron/run-article-schedules': {
-      id: '/api/cron/run-article-schedules'
-      path: '/api/cron/run-article-schedules'
-      fullPath: '/api/cron/run-article-schedules'
-      preLoaderRoute: typeof ApiCronRunArticleSchedulesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/cron/wa-queue-safety-net': {
@@ -1646,10 +1645,10 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCronBookingStuckMonitorRoute: ApiCronBookingStuckMonitorRoute,
   ApiCronExpireBookingsRoute: ApiCronExpireBookingsRoute,
   ApiCronGuestRetentionRoute: ApiCronGuestRetentionRoute,
+  ApiCronReviewRequestsRoute: ApiCronReviewRequestsRoute,
   ApiCronProcessWaQueueRoute: ApiCronProcessWaQueueRoute,
   ApiCronRecoverMissingInvoicesRoute: ApiCronRecoverMissingInvoicesRoute,
   ApiCronRecoverStaffBookingAlertsRoute: ApiCronRecoverStaffBookingAlertsRoute,
-  ApiCronRunArticleSchedulesRoute: ApiCronRunArticleSchedulesRoute,
   ApiCronWaQueueSafetyNetRoute: ApiCronWaQueueSafetyNetRoute,
   ApiCronWaSummaryRefreshRoute: ApiCronWaSummaryRefreshRoute,
   ApiPublicHealthCheckRoute: ApiPublicHealthCheckRoute,

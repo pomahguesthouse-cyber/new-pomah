@@ -202,6 +202,9 @@ export default {
   // sehingga recovery + zombie-alarm + drain berjalan lewat SATU jalur kode.
   // Berbeda dari pg_net (fire-and-forget, putus ~5s), di sini `waitUntil`
   // tersedia sehingga pemrosesan AI tidak terpotong saat respons dikirim.
+  // CATATAN 7 Des 2026: di hosting Lovable trigger ini TIDAK berjalan
+  // (ringkasan 17/17 thread tertunggak). Drain digerakkan pg_cron
+  // `drain-wa-queue`, ringkasan oleh pg_cron `wa-summary-refresh`.
   async scheduled(_controller: unknown, env: unknown, ctx: unknown) {
     try {
       const handler = await getServerEntry();

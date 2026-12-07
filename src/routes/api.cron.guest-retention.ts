@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { guestWhatsAppAvailable, sendGuestWhatsApp } from "@/services/guest-whatsapp.service";
-import { saveOutboundMessage } from "@/repositories/message.repository";
+import { guestWhatsAppAvailable } from "@/services/guest-whatsapp.service";
+import { recordThenSendGuest } from "@/services/guest-outreach";
 import { notifyStaffAction } from "@/services/manager-notifier.service";
 import { fmtDateID, todayWIB } from "@/lib/date";
 import { formatStayEcho } from "@/lib/id-date";
@@ -73,50 +73,14 @@ function threadPhone(t: ThreadRow): string {
   return String(t.canonical_phone || t.phone || "");
 }
 
-/**
- * Simpan outbound dulu (penanda "sudah dicoba" + muncul di inbox admin), lalu
- * kirim. Gagal kirim tidak diulang otomatis: lebih baik satu pesan hilang
- * daripada tamu menerima pesan yang sama berkali-kali.
- */
-async function recordThenSend(params: {
+/** Lihat `recordThenSendGuest`: simpan outbound dulu, lalu kirim; gagal tidak diulang. */
+function recordThenSend(params: {
   threadId: string;
   phone: string;
   body: string;
   metadata: Record<string, unknown>;
 }): Promise<boolean> {
-  const rowId = await saveOutboundMessage(db, {
-    threadId: params.threadId,
-    body: params.body,
-    metadata: { ...params.metadata, send_status: "pending" } as any,
-  });
-  if (!rowId) {
-    console.warn(
-      `[guest-retention] gagal simpan outbound — tidak dikirim (${params.phone.slice(-6)})`,
-    );
-    return false;
-  }
-  const result = await sendGuestWhatsApp(params.phone, params.body);
-  const { data: row } = await db
-    .from("whatsapp_messages")
-    .select("metadata")
-    .eq("id", rowId)
-    .maybeSingle();
-  await db
-    .from("whatsapp_messages")
-    .update({
-      metadata: {
-        ...((row?.metadata ?? {}) as Record<string, unknown>),
-        send_status: result.ok ? "sent" : "failed",
-        send_error: result.ok ? null : result.error,
-      },
-    })
-    .eq("id", rowId);
-  if (!result.ok) {
-    console.warn(
-      `[guest-retention] kirim gagal ke ${params.phone.slice(-6)}: ${result.error ?? "unknown"}`,
-    );
-  }
-  return result.ok;
+  return recordThenSendGuest(db, { ...params, label: "guest-retention" });
 }
 
 async function blockedPhones(phones: string[]): Promise<Set<string>> {
