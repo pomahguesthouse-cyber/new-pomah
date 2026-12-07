@@ -1,0 +1,53 @@
+DROP VIEW IF EXISTS public.wa_queue_stats_today;
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.proname IN ('claim_queue_winner','is_still_winner','mark_queue_done','enqueue_processing_job','is_newest_pending_for_phone','wa_queue_claim','wa_queue_claim_retry','wa_queue_get_retrying','room_type_availability','match_wa_correction_session_examples','test_context_summary')
+  LOOP EXECUTE format('DROP FUNCTION IF EXISTS %s', r.sig); END LOOP;
+END $$;
+DROP TABLE IF EXISTS public.wa_message_queue;
+DROP TABLE IF EXISTS public.wa_processing_queue;
+DROP TABLE IF EXISTS public.landing_page_versions;
+DROP TABLE IF EXISTS public.landing_pages;
+DROP TABLE IF EXISTS public.seasonal_rates;
+DROP TABLE IF EXISTS public.seo_content_tasks;
+DROP TABLE IF EXISTS public.booking_events;
+DROP TABLE IF EXISTS public.ai_suggestions;
+DROP TABLE IF EXISTS public._bak_ailab_20261014_properties;
+DROP TABLE IF EXISTS public._bak_azairul_20261016_booking_rooms;
+DROP TABLE IF EXISTS public._bak_azairul_20261016_bookings;
+DROP TABLE IF EXISTS public._bak_azairul_20261016_wa_booking_states;
+DROP TABLE IF EXISTS public._bak_bayartempat_20261031_sop_chunks;
+DROP TABLE IF EXISTS public._bak_bayartempat_20261031_sop_documents;
+DROP TABLE IF EXISTS public._bak_bayartempat_20261031_training;
+DROP TABLE IF EXISTS public._bak_booking_payment_20261108;
+DROP TABLE IF EXISTS public._bak_bsh8p_bookings_20261122;
+DROP TABLE IF EXISTS public._bak_bsh8p_guest_20261122;
+DROP TABLE IF EXISTS public._bak_bsh8p_rooms_20261122;
+DROP TABLE IF EXISTS public._bak_facility_kb_20261020;
+DROP TABLE IF EXISTS public._bak_facility_kb_20261020b;
+DROP TABLE IF EXISTS public._bak_frome_20261019_whatsapp_messages;
+DROP TABLE IF EXISTS public._bak_frome_20261019_whatsapp_threads;
+DROP TABLE IF EXISTS public._bak_invoice_payment_20261108;
+DROP TABLE IF EXISTS public._bak_lunas_20261016_sop_chunks;
+DROP TABLE IF EXISTS public._bak_lunas_20261016_sop_documents;
+DROP TABLE IF EXISTS public._bak_lunas_20261016_training;
+DROP TABLE IF EXISTS public._bak_persona_20261019_properties;
+DROP TABLE IF EXISTS public._bak_qaharga_20261020;
+DROP TABLE IF EXISTS public._bak_qaharga_20261020_chunks;
+DROP TABLE IF EXISTS public._bak_reviews_20261014_properties;
+DROP TABLE IF EXISTS public._bak_seo_20261019_properties;
+DROP TABLE IF EXISTS public._bak_seo_20261019_room_types;
+DROP TABLE IF EXISTS public._bak_seo_20261019_seo_landing_pages;
+DROP TABLE IF EXISTS public._bak_sopdapur_20261020_sop_chunks;
+DROP TABLE IF EXISTS public._bak_sopdapur_20261020_sop_documents;
+DROP TABLE IF EXISTS public._bak_sopdapur_20261020_training;
+DROP TABLE IF EXISTS public._bak_training_20261011_ai_conversation_logs;
+DROP TABLE IF EXISTS public._bak_training_20261011_chatbot_training_examples;
+DROP TABLE IF EXISTS public._bak_training_20261011_wa_correction_dataset;
+DROP TABLE IF EXISTS public._bak_training_20261011_wa_correction_sessions;
+DROP TABLE IF EXISTS public._bak_training_20261011b_ai_conversation_logs;
+DROP TABLE IF EXISTS public._bak_training_20261011b_seo_landmarks;
+DROP TABLE IF EXISTS public._bak_training_20261011b_sop_documents;
+DROP TABLE IF EXISTS public._bak_wa_state_susilo_20261122;

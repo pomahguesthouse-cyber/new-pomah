@@ -50,6 +50,13 @@
       "when": 1795563645966,
       "tag": "0006_lock_nov22_backup_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796655997322,
+      "tag": "0007_drop_unused_objects",
+      "breakpoints": true
     }
   ]
 }
