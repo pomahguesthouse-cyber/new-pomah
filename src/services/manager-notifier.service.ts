@@ -24,7 +24,9 @@ import { sendWhatsAppMessage } from "./whatsapp.service";
 import {
   STAFF_ALERT_MAX_ATTEMPTS,
   STAFF_BOOKING_ALERT_TIMEOUT_MS,
+  buildGenericStaffTemplateParams,
   buildStaffBookingAlert,
+  buildStaffPushFromMessage,
   deliverStaffBookingMessage,
   isCutOffPendingLog,
   resolveStaffBookingTemplate,
@@ -267,20 +269,37 @@ function acceptedMetaResult(result: {
   return { ok: true, messageId };
 }
 
+/**
+ * Template untuk satu kiriman staf: template khusus event bila ada, kalau
+ * tidak template handoff generik (`WHATSAPP_STAFF_HANDOFF_TEMPLATE_NAME`).
+ * Teks bebas ke staf ditolak Meta di luar jendela 24 jam (131047/131026):
+ * 32 dari 32 alert WA staf gagal karena itu (Nov–Des 2026).
+ */
+export function resolveDeliveryTemplate(
+  opts: Pick<SendOptions, "message" | "staffTemplate">,
+  env: Record<string, string | undefined> = process.env,
+): { name: string; lang: string; bodyParams: string[] } | null {
+  if (opts.staffTemplate) {
+    return {
+      name: opts.staffTemplate.name,
+      lang: opts.staffTemplate.languageCode,
+      bodyParams: opts.staffTemplate.bodyParams,
+    };
+  }
+  const generic = resolveStaffHandoffTemplate(env);
+  if (!generic) return null;
+  return { name: generic.name, lang: generic.lang, bodyParams: buildGenericStaffTemplateParams(opts.message) };
+}
+
 async function dispatchByChannel(opts: SendOptions, _waToken: string | null): Promise<WaDeliverResult> {
   if (!isMetaConfigured()) return { ok: false, error: "WhatsApp Business belum terhubung" };
+  const template = resolveDeliveryTemplate(opts);
   const sent = await deliverStaffBookingMessage(
     {
       phone: opts.recipient.phone,
       message: opts.message,
-      fileUrl: opts.fileUrl,
-      template: opts.staffTemplate
-        ? {
-            name: opts.staffTemplate.name,
-            lang: opts.staffTemplate.languageCode,
-            bodyParams: opts.staffTemplate.bodyParams,
-          }
-        : null,
+      fileUrl: template ? undefined : opts.fileUrl,
+      template,
     },
     {
       sendTemplate: sendMetaTemplateMessage,
@@ -300,8 +319,24 @@ async function fanOut(
   managers: ManagerContact[],
   base: Omit<SendOptions, "channel" | "recipient" | "dedupeKey"> & {
     dedupeKeyFor: (m: ManagerContact) => string;
+    /**
+     * Push aplikasi staf, sekali per event (bukan per manager). Push tidak
+     * terikat jendela 24 jam Meta — saluran yang tetap sampai saat WA gagal.
+     * Kosongkan untuk event yang sudah mengirim push sendiri.
+     */
+    push?: { dedupeKey: string; url?: string | null };
   },
 ): Promise<void> {
+  if (base.push) {
+    await enqueueStaffPushOnce(db, {
+      eventType: base.eventType,
+      dedupeKey: base.push.dedupeKey,
+      message: base.message,
+      url: base.push.url ?? null,
+      relatedId: base.relatedId ?? null,
+    });
+  }
+
   const tasks: Promise<boolean>[] = [];
   for (const m of managers) {
     if (!m.phone) continue;
@@ -319,6 +354,60 @@ async function fanOut(
     );
   }
   await Promise.all(tasks);
+}
+
+const RELATED_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Push staf sekali per `dedupeKey` (klaim lewat indeks unik
+ * notification_logs(channel, dedupe_key)). Tidak pernah throw.
+ */
+async function enqueueStaffPushOnce(
+  db: Db,
+  input: {
+    eventType: SendOptions["eventType"];
+    dedupeKey: string;
+    message: string;
+    url: string | null;
+    relatedId: string | null;
+  },
+): Promise<void> {
+  try {
+    const dedupeKey = `push:${input.dedupeKey}`;
+    const claim = await db
+      .from("notification_logs")
+      .insert({
+        event_type: input.eventType,
+        recipient_phone: "staff-push",
+        recipient_role: "staff",
+        message: input.message,
+        status: "sent",
+        attempts: 1,
+        dedupe_key: dedupeKey,
+        related_id: input.relatedId && RELATED_UUID_RE.test(input.relatedId) ? input.relatedId : null,
+        channel: "push",
+        sent_at: new Date().toISOString(),
+      })
+      .select("id")
+      .single();
+    if (claim.error) {
+      const msg = String((claim.error as { message?: string }).message ?? claim.error);
+      if (/duplicate|unique|23505/i.test(msg)) return; // sudah dipush
+      console.warn("[ManagerNotifier] log push staf gagal (push tetap dicoba):", msg);
+    }
+    const push = buildStaffPushFromMessage(input.message);
+    const { error } = await db.rpc("enqueue_staff_push", {
+      p_payload: {
+        kind: input.eventType,
+        title: push.title,
+        body: push.body,
+        url: input.url ?? "/admin/notifications",
+      },
+    });
+    if (error) console.warn(`[ManagerNotifier] enqueue_staff_push ${input.eventType}:`, error.message ?? error);
+  } catch (e) {
+    console.warn("[ManagerNotifier] push staf error (non-fatal):", e);
+  }
 }
 
 function formatRupiah(value: number | string | null | undefined): string {
@@ -413,6 +502,7 @@ export async function notifyNewBooking(db: Db, bookingId: string): Promise<void>
         ? { name: template.name, languageCode: template.lang, bodyParams: alert.params }
         : undefined,
       dedupeKeyFor: (m) => staffAlertDedupeKey(b.id, m.id),
+      push: { dedupeKey: `new_booking:${b.id}`, url: "/admin/bookings" },
     });
   } catch (e) {
     console.error("[ManagerNotifier] notifyNewBooking error:", e);
@@ -503,6 +593,7 @@ export async function notifyBookingExpired(db: Db, bookingId: string): Promise<v
         message,
         relatedId: b.id,
         dedupeKeyFor: (m) => `booking_expired:${b.id}:${m.id}`,
+        push: { dedupeKey: `booking_expired:${b.id}`, url: "/admin/bookings" },
       });
     }
   } catch (e) {
@@ -630,6 +721,7 @@ export async function notifyBookingUpdated(
       message,
       relatedId: b.id,
       dedupeKeyFor: (m) => `booking_updated:${b.id}:${changeHash}:${m.id}`,
+      push: { dedupeKey: `booking_updated:${b.id}:${changeHash}`, url: "/admin/bookings" },
     });
   } catch (e) {
     console.error("[ManagerNotifier] notifyBookingUpdated error:", e);
@@ -840,6 +932,7 @@ export async function notifyComplaint(db: Db, complaintId: string): Promise<void
       message,
       relatedId: c.id,
       dedupeKeyFor: (m) => `complaint:${c.id}:${m.id}`,
+      push: { dedupeKey: `complaint:${c.id}`, url: "/admin/complaints" },
     });
   } catch (e) {
     console.error("[ManagerNotifier] notifyComplaint error:", e);
@@ -1043,6 +1136,14 @@ export async function notifyBookingStuck(
     // otomatis tanpa perlu timer atau window. Episode baru = key baru.
     const episodeKey = Date.parse(opts.episodeStartAt) || 0;
     const dedupeBase = `booking_stuck:${opts.phone}:${opts.state}:${episodeKey}`;
+
+    await enqueueStaffPushOnce(db, {
+      eventType: "booking_stuck",
+      dedupeKey: dedupeBase,
+      message,
+      url: opts.threadId ? `/admin/whatsapp?thread=${opts.threadId}` : "/admin/whatsapp",
+      relatedId: opts.threadId,
+    });
 
     const results = await Promise.all(
       targets.map((admin) =>

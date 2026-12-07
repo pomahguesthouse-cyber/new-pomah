@@ -175,4 +175,16 @@ assert.ok(calendar.includes("Hari ini Kamis, 8 Oktober 2026 (WIB)"));
 assert.ok(calendar.includes("Jumat 9 Okt"));
 assert.ok(calendar.includes("Sabtu 10 Okt"));
 
+// Log 8 Nov 2026: label check-in + check-out tanpa bulan jatuh ke LLM (timeout).
+assert.deepEqual(parseAvailabilityDateRange("chek-in nya tanggal 11 cek-out nya tgl 12 kk", "2026-11-08"), {
+  checkIn: "2026-11-11",
+  checkOut: "2026-11-12",
+});
+assert.deepEqual(parseAvailabilityDateRange("checkin tanggal 11 checkout tanggal 12", "2026-11-08"), {
+  checkIn: "2026-11-11",
+  checkOut: "2026-11-12",
+});
+assert.equal(parseAvailabilityDateRange("check in jam 14 check out jam 12", "2026-11-08"), null, "jam bukan tanggal");
+assert.equal(parseAvailabilityDateRange("check in 2 malam", "2026-11-08"), null, "durasi bukan tanggal");
+
 console.log("✓ Date parsing consistency regressions (B6) passed");

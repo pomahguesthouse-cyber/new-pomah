@@ -653,3 +653,73 @@ export async function applyNotificationLogDeliveryStatus(
   }
   return { updated };
 }
+
+/* ------------------------------------------------------------------ */
+/* Saluran cadangan staf: template Utility generik + push aplikasi     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Parameter template Meta tidak boleh memuat baris baru, tab, atau lebih dari
+ * empat spasi berturut-turut (ditolak 132018). Ratakan dan potong.
+ */
+export function flattenStaffParam(value: string | null | undefined, maxLen: number): string {
+  const flat = String(value ?? "")
+    .replace(/[\r\n\t]+/g, " · ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/(?:\s*·\s*){2,}/g, " · ")
+    .replace(/^\s*·\s*|\s*·\s*$/g, "")
+    .trim();
+  const text = flat || "-";
+  return text.length > maxLen ? `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : text;
+}
+
+function firstLineTitle(message: string): string {
+  const line = (message ?? "").split(/\r?\n/).find((l) => l.trim()) ?? "";
+  // Buang emoji / simbol di depan ("🏨 NEW BOOKING ALERT" → "NEW BOOKING ALERT").
+  return line.replace(/^[^\p{L}\p{N}]+/u, "").trim();
+}
+
+function labeledLine(message: string, labels: string[]): string | null {
+  for (const raw of (message ?? "").split(/\r?\n/)) {
+    const m = raw.match(/^[^\p{L}]*([\p{L} ]+?)\s*:\s*(.+)$/u);
+    if (m && labels.includes(m[1].trim().toLowerCase())) return m[2].trim();
+  }
+  return null;
+}
+
+/**
+ * Isi template handoff generik ({{1}} alasan, {{2}} nama tamu, {{3}} nomor,
+ * {{4}} pesan) dari teks alert apa pun. Dipakai untuk event staf yang tidak
+ * punya template khusus, supaya tetap terkirim di luar jendela 24 jam
+ * (insiden: 32 dari 32 alert WA staf gagal 131047/131026, Nov–Des 2026).
+ */
+export function buildGenericStaffTemplateParams(
+  message: string,
+  hints: { reason?: string | null; guestName?: string | null; phone?: string | null } = {},
+): string[] {
+  const reason = hints.reason ?? firstLineTitle(message);
+  const guestName = hints.guestName ?? labeledLine(message, ["guest", "tamu", "nama"]);
+  const phone = hints.phone ?? labeledLine(message, ["phone", "telepon", "nomor", "no hp", "wa"]);
+  const lines = (message ?? "").split(/\r?\n/);
+  const firstIdx = lines.findIndex((l) => l.trim());
+  const body = lines.slice(firstIdx + 1).join("\n");
+  return [
+    flattenStaffParam(reason, 80),
+    flattenStaffParam(guestName, 60),
+    flattenStaffParam(phone, 30),
+    flattenStaffParam(body, 600),
+  ];
+}
+
+/** Judul + isi push dari teks alert WA yang sama. */
+export function buildStaffPushFromMessage(message: string): { title: string; body: string } {
+  const title = firstLineTitle(message) || "Notifikasi Pomah";
+  const lines = (message ?? "").split(/\r?\n/);
+  const firstIdx = lines.findIndex((l) => l.trim());
+  const rest = lines
+    .slice(firstIdx + 1)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join(" · ");
+  return { title: title.slice(0, 80), body: (rest || title).slice(0, 240) };
+}

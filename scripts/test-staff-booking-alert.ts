@@ -4,13 +4,20 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { STAFF_NOTIFY_RETRY_DELAYS_MS, sendWithRetry, awaitNotifyNewBooking } from "../src/services/manager-notifier.service";
+import {
+  STAFF_NOTIFY_RETRY_DELAYS_MS,
+  sendWithRetry,
+  awaitNotifyNewBooking,
+  resolveDeliveryTemplate,
+} from "../src/services/manager-notifier.service";
 import {
   STAFF_ALERT_RECOVERY_LOOKBACK_MS,
   STAFF_ALERT_RECOVERY_MIN_AGE_MS,
   STAFF_BOOKING_TEMPLATE_BODY,
   applyNotificationLogDeliveryStatus,
+  buildGenericStaffTemplateParams,
   buildStaffBookingAlert,
+  buildStaffPushFromMessage,
   decideNotificationLogStatusUpdate,
   findReengagementCode,
   formatStaffRoomLabel,
@@ -672,6 +679,41 @@ assert.match(routeTree, /\/api\/cron\/recover-staff-booking-alerts/);
 
 const pkg = JSON.parse(read("../package.json")) as { scripts: Record<string, string> };
 assert.match(pkg.scripts["test:wa-refactor"], /test:staff-booking-alert/);
+
+// ── Saluran cadangan: template handoff generik + push (32/32 WA staf gagal 131047) ──
+{
+  const stuck =
+    "🛑 BOOKING FLOW MACET\n\n📱 Tamu: 6281234 (Andi)\n📍 State: AWAITING_NAME\n\n📥 Pesan terakhir tamu:\n\"halo\"";
+  const params = buildGenericStaffTemplateParams(stuck);
+  assert.equal(params.length, 4);
+  assert.equal(params[0], "BOOKING FLOW MACET");
+  assert.equal(params[1], "6281234 (Andi)");
+  for (const p of params) {
+    assert.ok(!/[\r\n\t]/.test(p), `param template tidak boleh multi-baris: ${p}`);
+    assert.ok(!/\s{5,}/.test(p));
+    assert.ok(p.length > 0);
+  }
+  const booking = "🏨 NEW BOOKING ALERT\n\nGuest: Berlian Triatma\nRoom: 1x Single";
+  assert.equal(buildGenericStaffTemplateParams(booking)[1], "Berlian Triatma");
+  assert.ok(buildGenericStaffTemplateParams("x\n" + "a".repeat(2000))[3].length <= 600);
+
+  // Tanpa env: teks bebas seperti dulu. Dengan env: semua event staf pakai template.
+  assert.equal(resolveDeliveryTemplate({ message: stuck }, {}), null);
+  const generic = resolveDeliveryTemplate({ message: stuck }, { WHATSAPP_STAFF_HANDOFF_TEMPLATE_NAME: "staff_alert" });
+  assert.equal(generic?.name, "staff_alert");
+  assert.equal(generic?.lang, "id");
+  assert.equal(generic?.bodyParams.length, 4);
+  // Template khusus event (booking baru) tetap menang.
+  const specific = resolveDeliveryTemplate(
+    { message: booking, staffTemplate: { name: "new_booking_alert", languageCode: "id", bodyParams: ["a"] } },
+    { WHATSAPP_STAFF_HANDOFF_TEMPLATE_NAME: "staff_alert" },
+  );
+  assert.equal(specific?.name, "new_booking_alert");
+
+  const push = buildStaffPushFromMessage(booking);
+  assert.equal(push.title, "NEW BOOKING ALERT");
+  assert.match(push.body, /Berlian Triatma/);
+}
 
 restoreDelays();
 console.log("staff booking alert tests passed");
