@@ -30,8 +30,7 @@ import {
   deliverStaffBookingMessage,
   isCutOffPendingLog,
   resolveStaffBookingTemplate,
-  staffAlertDedupeKey,
-} from "./staff-booking-alert";
+  staffAlertDedupeKey, staffAlertWhatsAppEnabled } from "./staff-booking-alert";
 
 type Db = SupabaseClient<any, any, any>;
 
@@ -309,6 +308,52 @@ async function dispatchByChannel(opts: SendOptions, _waToken: string | null): Pr
   return acceptedMetaResult(sent);
 }
 
+export { staffAlertWhatsAppEnabled };
+
+/**
+ * Alert kesehatan bot ke super admin: push sekali per `dedupeBase` saat WA
+ * mati, atau WA per admin (dedupe `waKeyFor`) saat WA hidup.
+ * True bila ada yang benar-benar dikirim kali ini.
+ */
+async function alertSuperAdmins(
+  db: Db,
+  waToken: string | null,
+  superAdmins: ManagerContact[],
+  opts: {
+    eventType: SendOptions["eventType"];
+    message: string;
+    relatedId?: string | null;
+    dedupeBase: string;
+    waKeyFor: (admin: ManagerContact) => string;
+    url?: string | null;
+  },
+): Promise<boolean> {
+  if (!staffAlertWhatsAppEnabled()) {
+    return enqueueStaffPushOnce(db, {
+      eventType: opts.eventType,
+      dedupeKey: opts.dedupeBase,
+      message: opts.message,
+      url: opts.url ?? null,
+      relatedId: opts.relatedId ?? null,
+    });
+  }
+  const results = await Promise.all(
+    superAdmins
+      .filter((admin) => !!admin.phone)
+      .map((admin) =>
+        sendWithRetry(db, waToken, {
+          eventType: opts.eventType,
+          message: opts.message,
+          relatedId: opts.relatedId ?? null,
+          recipient: admin,
+          channel: "wa",
+          dedupeKey: opts.waKeyFor(admin),
+        }),
+      ),
+  );
+  return results.some(Boolean);
+}
+
 /**
  * Fan-out WhatsApp ke setiap manager yang punya nomor.
  * `dedupeKey` unik per (event, manager).
@@ -336,6 +381,8 @@ async function fanOut(
       relatedId: base.relatedId ?? null,
     });
   }
+  // Alert WA staf mati: push di atas (atau push milik pemanggil) satu-satunya saluran.
+  if (!staffAlertWhatsAppEnabled()) return;
 
   const tasks: Promise<boolean>[] = [];
   for (const m of managers) {
@@ -371,7 +418,7 @@ async function enqueueStaffPushOnce(
     url: string | null;
     relatedId: string | null;
   },
-): Promise<void> {
+): Promise<boolean> {
   try {
     const dedupeKey = `push:${input.dedupeKey}`;
     const claim = await db
@@ -392,7 +439,7 @@ async function enqueueStaffPushOnce(
       .single();
     if (claim.error) {
       const msg = String((claim.error as { message?: string }).message ?? claim.error);
-      if (/duplicate|unique|23505/i.test(msg)) return; // sudah dipush
+      if (/duplicate|unique|23505/i.test(msg)) return false; // sudah dipush
       console.warn("[ManagerNotifier] log push staf gagal (push tetap dicoba):", msg);
     }
     const push = buildStaffPushFromMessage(input.message);
@@ -404,9 +451,14 @@ async function enqueueStaffPushOnce(
         url: input.url ?? "/admin/notifications",
       },
     });
-    if (error) console.warn(`[ManagerNotifier] enqueue_staff_push ${input.eventType}:`, error.message ?? error);
+    if (error) {
+      console.warn(`[ManagerNotifier] enqueue_staff_push ${input.eventType}:`, error.message ?? error);
+      return false;
+    }
+    return true;
   } catch (e) {
     console.warn("[ManagerNotifier] push staf error (non-fatal):", e);
+    return false;
   }
 }
 
@@ -489,7 +541,7 @@ export async function notifyNewBooking(db: Db, bookingId: string): Promise<void>
 
     const waToken = await getWaToken(db);
     const managers = (await getActiveManagers(db)).filter((m) => !!m.phone);
-    if (managers.length === 0) {
+    if (managers.length === 0 && staffAlertWhatsAppEnabled()) {
       console.info("[ManagerNotifier] Belum ada nomor WA pengelola aktif untuk notifikasi booking baru");
       return;
     }
@@ -587,7 +639,7 @@ export async function notifyBookingExpired(db: Db, bookingId: string): Promise<v
 
     const waToken = await getWaToken(db);
     const managers = (await getActiveManagers(db)).filter((m) => !!m.phone);
-    if (managers.length > 0) {
+    if (managers.length > 0 || !staffAlertWhatsAppEnabled()) {
       await fanOut(db, waToken, managers, {
         eventType: "booking_expired",
         message,
@@ -712,7 +764,7 @@ export async function notifyBookingUpdated(
 
     const waToken = await getWaToken(db);
     const managers = await getActiveManagers(db);
-    if (managers.length === 0) return;
+    if (managers.length === 0 && staffAlertWhatsAppEnabled()) return;
 
     const changeHash = shortHash(lines.join("|"));
 
@@ -862,6 +914,24 @@ export async function notifyPaymentProof(db: Db, input: PaymentProofInput): Prom
         (input.chatUrl ? `\n\nChat: ${input.chatUrl}` : "");
     }
 
+    // Jalur inbound sudah push sendiri (`payment_proof:<id>:inbound`). Jalur
+    // lain (tool CC bukti transfer) belum — push di sini, sekali per pesan.
+    const { data: inboundPush } = await db
+      .from("notification_logs")
+      .select("id")
+      .eq("dedupe_key", `payment_proof:${input.messageId}:inbound`)
+      .eq("channel", "push")
+      .maybeSingle();
+    if (!(inboundPush as { id?: string } | null)?.id) {
+      await enqueueStaffPushOnce(db, {
+        eventType: "payment_proof",
+        dedupeKey: `payment_proof:${input.messageId}`,
+        message,
+        url: input.chatUrl ?? "/admin/notifications",
+        relatedId: bookingId,
+      });
+    }
+
     const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
     if (superAdmins.length === 0) {
@@ -925,7 +995,7 @@ export async function notifyComplaint(db: Db, complaintId: string): Promise<void
 
     const waToken = await getWaToken(db);
     const managers = await getActiveManagers(db);
-    if (managers.length === 0) return;
+    if (managers.length === 0 && staffAlertWhatsAppEnabled()) return;
 
     await fanOut(db, waToken, managers, {
       eventType: "complaint",
@@ -962,8 +1032,6 @@ export async function notifyBotLoop(
   try {
     const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    const targets = superAdmins.filter((m) => !!m.phone);
-    if (targets.length === 0) return;
 
     const wibTime = new Date().toLocaleString("id-ID", {
       timeZone: "Asia/Jakarta",
@@ -985,18 +1053,14 @@ export async function notifyBotLoop(
     const window = Math.floor(Date.now() / (10 * 60 * 1000));
     const dedupeKey = `bot_loop:${opts.threadId ?? opts.phone}:${opts.toolName}:${window}`;
 
-    await Promise.all(
-      targets.map((admin) =>
-        sendWithRetry(db, waToken, {
-          eventType: "bot_loop",
-          message,
-          relatedId: opts.threadId,
-          recipient: admin,
-          channel: "wa",
-          dedupeKey: `${dedupeKey}:${admin.id}`,
-        }),
-      ),
-    );
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "bot_loop",
+      message,
+      relatedId: opts.threadId,
+      dedupeBase: dedupeKey,
+      waKeyFor: (admin) => `${dedupeKey}:${admin.id}`,
+      url: opts.threadId ? `/admin/whatsapp?thread=${opts.threadId}` : "/admin/whatsapp",
+    });
   } catch (e) {
     console.warn("[ManagerNotifier] notifyBotLoop error (non-fatal):", e);
   }
@@ -1018,8 +1082,6 @@ export async function notifyZombieTimeout(
     if (opts.count <= 0) return;
     const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    const targets = superAdmins.filter((m) => !!m.phone);
-    if (targets.length === 0) return;
 
     const wibTime = new Date().toLocaleString("id-ID", {
       timeZone: "Asia/Jakarta",
@@ -1057,18 +1119,14 @@ export async function notifyZombieTimeout(
       ? `zombie_timeout:entries:${shortHash(sampleKey)}`
       : `zombie_timeout:aggregate:${fallbackWindow}`;
 
-    await Promise.all(
-      targets.map((admin) =>
-        sendWithRetry(db, waToken, {
-          eventType: "zombie_timeout",
-          message,
-          relatedId: null,
-          recipient: admin,
-          channel: "wa",
-          dedupeKey: `${dedupeKey}:${admin.id}`,
-        }),
-      ),
-    );
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "zombie_timeout",
+      message,
+      relatedId: null,
+      dedupeBase: dedupeKey,
+      waKeyFor: (admin) => `${dedupeKey}:${admin.id}`,
+      url: "/admin/whatsapp",
+    });
   } catch (e) {
     console.warn("[ManagerNotifier] notifyZombieTimeout error (non-fatal):", e);
   }
@@ -1108,7 +1166,6 @@ export async function notifyBookingStuck(
     const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
     const targets = superAdmins.filter((m) => !!m.phone);
-    if (targets.length === 0) return false;
 
     const wibTime = new Date().toLocaleString("id-ID", {
       timeZone: "Asia/Jakarta",
@@ -1137,13 +1194,14 @@ export async function notifyBookingStuck(
     const episodeKey = Date.parse(opts.episodeStartAt) || 0;
     const dedupeBase = `booking_stuck:${opts.phone}:${opts.state}:${episodeKey}`;
 
-    await enqueueStaffPushOnce(db, {
+    const pushed = await enqueueStaffPushOnce(db, {
       eventType: "booking_stuck",
       dedupeKey: dedupeBase,
       message,
       url: opts.threadId ? `/admin/whatsapp?thread=${opts.threadId}` : "/admin/whatsapp",
       relatedId: opts.threadId,
     });
+    if (!staffAlertWhatsAppEnabled()) return pushed;
 
     const results = await Promise.all(
       targets.map((admin) =>
@@ -1191,8 +1249,6 @@ export async function notifyIncomingMessage(
   try {
     const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    const targets = superAdmins.filter((m) => !!m.phone);
-    if (targets.length === 0) return;
 
     const wibTime = new Date().toLocaleString("id-ID", {
       timeZone: "Asia/Jakarta",
@@ -1212,18 +1268,14 @@ export async function notifyIncomingMessage(
 
     const dedupeKey = `new_message:${opts.messageId}`;
 
-    await Promise.all(
-      targets.map((admin) =>
-        sendWithRetry(db, waToken, {
-          eventType: "new_message",
-          message,
-          relatedId: opts.threadId,
-          recipient: admin,
-          channel: "wa",
-          dedupeKey: `${dedupeKey}:${admin.id}`,
-        }),
-      ),
-    );
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "new_message",
+      message,
+      relatedId: opts.threadId,
+      dedupeBase: dedupeKey,
+      waKeyFor: (admin) => `${dedupeKey}:${admin.id}`,
+      url: opts.threadId ? `/admin/whatsapp?thread=${opts.threadId}` : "/admin/whatsapp",
+    });
   } catch (e) {
     console.warn("[ManagerNotifier] notifyIncomingMessage error (non-fatal):", e);
   }
@@ -1273,7 +1325,7 @@ export async function notifyRpcFailure(
     // 3. Resolve target super_admin.
     const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    if (superAdmins.length === 0) {
+    if (superAdmins.length === 0 && staffAlertWhatsAppEnabled()) {
       console.info("[ManagerNotifier] notifyRpcFailure: no super_admin configured");
       return;
     }
@@ -1300,21 +1352,13 @@ export async function notifyRpcFailure(
     const hourWindow = Math.floor(Date.now() / (60 * 60 * 1000));
     const dedupeBase = `rpc_failure:${opts.rpcName}:${hourWindow}`;
 
-    const jobs: Promise<unknown>[] = [];
-    for (const admin of superAdmins) {
-      if (admin.phone) {
-        jobs.push(
-          sendWithRetry(db, waToken, {
-            eventType: "rpc_failure",
-            message,
-            recipient: admin,
-            channel: "wa",
-            dedupeKey: `${dedupeBase}:wa:${admin.id}`,
-          }),
-        );
-      }
-    }
-    await Promise.all(jobs);
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "rpc_failure",
+      message,
+      dedupeBase,
+      waKeyFor: (admin) => `${dedupeBase}:wa:${admin.id}`,
+      url: "/admin/notifications",
+    });
 
     console.warn(`[ManagerNotifier] RPC failure logged: ${opts.rpcName} (${total}× / 1h)`);
   } catch (e) {
@@ -1353,7 +1397,7 @@ export async function notifyAiCreditLow(
   try {
     const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    if (superAdmins.length === 0) {
+    if (superAdmins.length === 0 && staffAlertWhatsAppEnabled()) {
       console.info("[ManagerNotifier] notifyAiCreditLow: no super_admin configured");
       return;
     }
@@ -1379,21 +1423,13 @@ export async function notifyAiCreditLow(
     const window6h = Math.floor(Date.now() / (6 * 60 * 60 * 1000));
     const dedupeBase = `ai_credit:${opts.kind}:${window6h}`;
 
-    const jobs: Promise<unknown>[] = [];
-    for (const admin of superAdmins) {
-      if (admin.phone) {
-        jobs.push(
-          sendWithRetry(db, waToken, {
-            eventType: "ai_credit_low",
-            message,
-            recipient: admin,
-            channel: "wa",
-            dedupeKey: `${dedupeBase}:wa:${admin.id}`,
-          }),
-        );
-      }
-    }
-    await Promise.all(jobs);
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "ai_credit_low",
+      message,
+      dedupeBase,
+      waKeyFor: (admin) => `${dedupeBase}:wa:${admin.id}`,
+      url: "/admin/notifications",
+    });
     console.warn(`[ManagerNotifier] AI credit alert terkirim: ${opts.kind} (status ${opts.status})`);
   } catch (e) {
     console.warn("[ManagerNotifier] notifyAiCreditLow error (non-fatal):", e);

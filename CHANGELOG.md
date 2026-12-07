@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-07 — Staff alerts: app push only
+
+Staff alerts no longer go to WhatsApp by default; they go to the staff app as push notifications. The owner chose app-only over setting up Meta Utility templates.
+
+- Covered: new booking, booking expired, booking updated, payment proof, complaint, admin handoff, booking write failed, booking change request, booking stuck, bot loop, zombie worker, RPC failure, AI credit. Each event sends one push.
+- Alerts that only went to WhatsApp before (bot loop, zombie worker, RPC failure, AI credit, payment proof from the CC tool) now send a push. Payment proof from an inbound image is not pushed twice.
+- Push still goes out when no manager or super admin has a WhatsApp number.
+- The new-booking recovery cron checks for a push log (`push:new_booking:<booking>`) instead of WhatsApp logs.
+- To send WhatsApp to staff again, set `STAFF_ALERT_WHATSAPP=on`. It needs approved Utility templates (see the entry below); push keeps going either way.
+- Guest WhatsApp messages are unchanged.
+
 ## 2026-12-07 — WhatsApp bot: staff alerts, LLM retry, training examples
 
 From the WhatsApp log review (2 Nov – 7 Dec 2026).
