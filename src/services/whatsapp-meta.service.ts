@@ -163,6 +163,50 @@ async function deliverMetaPayload(
   }
 }
 
+/**
+ * Payload "sedang mengetik…" + tanda dibaca (centang biru) untuk satu pesan
+ * masuk. Dokumentasi Meta: indikator hilang saat balasan terkirim atau setelah
+ * 25 detik; `message_id` harus wamid dari webhook pesan masuk.
+ */
+export function buildTypingIndicatorPayload(wamid: string): Record<string, unknown> {
+  return {
+    messaging_product: "whatsapp",
+    status: "read",
+    message_id: wamid,
+    typing_indicator: { type: "text" },
+  };
+}
+
+/**
+ * Tampilkan "sedang mengetik…" ke tamu. Best-effort: tidak mencatat outbound,
+ * tidak melempar, batas waktu pendek supaya tidak menahan balasan.
+ * True hanya bila Meta menjawab sukses.
+ */
+export async function sendMetaTypingIndicator(wamid: string, timeoutMs = 4_000): Promise<boolean> {
+  const headers = gatewayHeaders();
+  if (!headers || !/^wamid\./.test(String(wamid ?? ""))) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${GATEWAY_URL}/messages`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(buildTypingIndicatorPayload(wamid)),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      console.warn(`[WhatsAppMeta] typing indicator ditolak [${res.status}]: ${(await res.text()).slice(0, 200)}`);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.warn("[WhatsAppMeta] typing indicator gagal (non-fatal):", e instanceof Error ? e.message : e);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Kirim teks/media lewat Meta dan catat id pesan untuk pelacakan status. */
 export async function sendMetaMessage(
   phone: string,
