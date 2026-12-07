@@ -201,6 +201,19 @@ export async function deliverStaffBookingMessage(
   return { ...textResult, ok: false, error: `${reason}; teks bebas: ${textError}` };
 }
 
+/**
+ * Saluran alert staf. Bawaan: push aplikasi saja.
+ *
+ * Kanal WhatsApp resmi (Meta) menolak teks bebas ke staf di luar jendela 24
+ * jam (131047/131026) — 32 dari 32 alert WA staf gagal, Nov–Des 2026 — dan
+ * template Utility belum disetujui. Pemilik memutuskan alert cukup lewat
+ * aplikasi (7 Des 2026). `STAFF_ALERT_WHATSAPP=on` menghidupkan WA lagi,
+ * di samping push.
+ */
+export function staffAlertWhatsAppEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return /^(1|true|on|yes|ya)$/i.test((env.STAFF_ALERT_WHATSAPP ?? "").trim());
+}
+
 export function staffAlertDedupeKey(bookingId: string, managerId: string): string {
   return `new_booking:${bookingId}:${managerId}`;
 }
@@ -512,6 +525,32 @@ export function selectStaffAlertRecoveryTargets(input: {
     }
   }
   return targets;
+}
+
+/** Kunci log push alert booking baru (lihat `enqueueStaffPushOnce`). */
+export function staffPushDedupeKey(bookingId: string): string {
+  return `push:new_booking:${bookingId}`;
+}
+
+/**
+ * Mode push saja: booking non-batal, 2 menit–24 jam, yang belum punya log
+ * push `push:new_booking:<booking>`. Satu push per booking, bukan per pengelola.
+ */
+export function selectStaffPushRecoveryBookings(input: {
+  bookings: StaffAlertRecoveryBooking[];
+  logs: StaffAlertRecoveryLog[];
+  now?: number;
+}): string[] {
+  const now = input.now ?? Date.now();
+  const ids: string[] = [];
+  for (const booking of input.bookings) {
+    if (String(booking.status ?? "") === "cancelled") continue;
+    if (!inRecoveryWindow(booking.created_at, now)) continue;
+    const key = staffPushDedupeKey(booking.id);
+    if (input.logs.some((row) => row.dedupe_key === key && row.channel === "push")) continue;
+    ids.push(booking.id);
+  }
+  return ids;
 }
 
 function asCode(value: unknown): number | null {
