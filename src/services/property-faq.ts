@@ -33,12 +33,19 @@ import { buildRoomSharingReply } from "@/services/room-sharing-policy";
 import { detectFacilityTopic } from "@/services/room-facility-kb";
 import { findNearbyCategory, formatNearbyReply } from "./nearby-places";
 import { buildRoomComparisonReply, isRoomComparisonQuestion } from "./room-comparison";
+import {
+  planGuestArrivalTurn,
+  type ArrivalStaffAlert,
+  type PendingStaffCheck,
+} from "./wa-autoreply/arrival-time-request";
 
 export interface PropertyFaqReply {
   reply: string;
   intent: string;
   /** Pertanyaan fasilitas umum: kirim brosur bersama teks ini. */
   sendBrochure?: boolean;
+  /** Diisi bila balasan menjanjikan konfirmasi tim dan alert belum terkirim. */
+  staffAlert?: ArrivalStaffAlert | null;
 }
 
 export interface PropertyFaqInput {
@@ -51,6 +58,17 @@ export interface PropertyFaqInput {
   /** Nama tamu lama terverifikasi dari tabel guests (bukan display name mentah). */
   guestName?: string;
   mode: "early" | "late";
+  /** Konfirmasi staf yang masih terbuka. Terima kasih tidak boleh menutupnya. */
+  pendingStaffCheck?: PendingStaffCheck | null;
+  /** Kamar yang sudah ditawarkan di turn sebelumnya. */
+  offeredRoom?: string | null;
+  /** Jam acuan untuk uji regresi. Default: sekarang. */
+  now?: Date;
+  /**
+   * true bila jalur ketersediaan sudah dapat kesempatan. Pesan "kamar ready
+   * + jam" baru dijawab di sini kalau ketersediaan tidak menghasilkan balasan.
+   */
+  availabilityAttempted?: boolean;
 }
 
 // ─── Guard patterns ──────────────────────────────────────────────────────────
@@ -69,7 +87,10 @@ const DATE_SIGNAL_RE =
 
 /** Tanggal angka, kata relatif, atau nama hari — termasuk yang hanya resolver yang kenali (malam minggu). */
 function hasStayDateSignal(raw: string): boolean {
-  return DATE_SIGNAL_RE.test(raw) || mentionsExplicitDateSignal(raw);
+  // "04.00 - 05.00" bukan rentang tanggal. Angka jam dilepas dulu supaya
+  // "00 - 05" tidak kena pola tanggal `\d{1,2}-\d{1,2}`.
+  const withoutClocks = raw.replace(/\b\d{1,2}[.:]\d{2}\b/g, " ");
+  return DATE_SIGNAL_RE.test(withoutClocks) || mentionsExplicitDateSignal(raw);
 }
 
 /** Pertanyaan kamar mandi harus dijawab deterministik karena ini fakta bisnis tetap. */
@@ -372,6 +393,26 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
         ? "Betul Kak, kamar Single juga sudah memiliki kamar mandi di dalam kamar. Semua tipe kamar Pomah Guesthouse menggunakan kamar mandi dalam."
         : "Betul Kak, semua kamar di Pomah Guesthouse sudah dilengkapi kamar mandi dalam (termasuk kamar Single).",
       intent: "faq_private_bathroom",
+    };
+  }
+
+  // Jam datang / early check-in operasional (cekin pukul 04.00, check-in pagi
+  // ini, datang jam …). Sebelum blocklist "check-in"/"kamar" dan sebelum
+  // cabang tarif per jam, supaya permintaan hari ini tidak dijanjikan bisa
+  // atau dikenai biaya yang tidak diminta.
+  const arrivalPlan = planGuestArrivalTurn({
+    message: input.message,
+    property: input.property,
+    now: input.now,
+    pending: input.pendingStaffCheck ?? null,
+    offeredRoom: input.offeredRoom ?? input.pendingStaffCheck?.room ?? null,
+    availabilityAttempted: input.availabilityAttempted === true,
+  });
+  if (arrivalPlan.applies && arrivalPlan.reply && arrivalPlan.intent) {
+    return {
+      reply: arrivalPlan.reply,
+      intent: arrivalPlan.intent,
+      staffAlert: arrivalPlan.alert,
     };
   }
 
