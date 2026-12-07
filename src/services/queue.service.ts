@@ -248,6 +248,61 @@ export async function queueComplete(
 
   if (error) {
     console.error("[Queue] complete error:", error.message, "| entry:", entryId);
+    return;
+  }
+  await queueReleaseFollowers(supabase, entryId);
+}
+
+/**
+ * Jeda pesan susulan setelah worker selesai. Masih memberi ruang untuk pesan
+ * beruntun, setara `shortMs` di smart delay.
+ */
+export const FOLLOWER_RELEASE_DELAY_MS = 1_500;
+
+/**
+ * Majukan antrian berikutnya untuk nomor yang sama begitu worker selesai.
+ *
+ * `wa_queue_upsert` menjadwalkan pesan yang masuk SAAT worker menyusun balasan
+ * ke `lock_expires_at + 2 detik` (dibatasi `max_wait_until` 45 detik), dan
+ * heartbeat terus memperpanjang lock. Tanpa pelepasan ini, pesan itu menunggu
+ * ±45 detik walaupun worker sudah selesai dalam beberapa detik — 10 antrian
+ * dalam 35 hari (mis. "bisa pake CC ga kak?" dibalas setelah 46 detik).
+ * Tidak pernah memundurkan jadwal; tidak melempar.
+ */
+export async function queueReleaseFollowers(
+  supabase: AnySupabase,
+  entryId: string,
+  nowMs: number = Date.now(),
+): Promise<number> {
+  try {
+    const { data: self } = await supabase
+      .from("wa_conversation_queue")
+      .select("phone")
+      .eq("id", entryId)
+      .maybeSingle();
+    const phone = (self as { phone?: string } | null)?.phone;
+    if (!phone) return 0;
+
+    const releaseAt = new Date(nowMs + FOLLOWER_RELEASE_DELAY_MS).toISOString();
+    const { data, error } = await supabase
+      .from("wa_conversation_queue")
+      .update({ process_after: releaseAt, updated_at: new Date(nowMs).toISOString() })
+      .eq("phone", phone)
+      .in("status", ["pending", "waiting"])
+      .gt("process_after", releaseAt)
+      .select("id");
+    if (error) {
+      console.warn("[Queue] release followers error:", error.message, "| entry:", entryId);
+      return 0;
+    }
+    const released = Array.isArray(data) ? data.length : 0;
+    if (released > 0) {
+      console.info(`[Queue] ${phone.slice(-6)}: ${released} antrian susulan dimajukan`);
+    }
+    return released;
+  } catch (e) {
+    console.warn("[Queue] release followers failed (non-fatal):", e);
+    return 0;
   }
 }
 
@@ -274,6 +329,8 @@ export async function queueFail(
     console.error("[Queue] fail error:", error.message, "| entry:", entryId);
     return "failed";
   }
+  // Lock sudah lepas: pesan yang masuk selama percobaan ini jangan menunggu 45 detik.
+  await queueReleaseFollowers(supabase, entryId);
   return (data as QueueStatus) ?? "failed";
 }
 

@@ -9,8 +9,8 @@ import { stripEchoedGuestQuestions, stripUnrequestedPriceList, trimHistoryAtGap 
 import { supabasePublic, supabaseAdmin } from "@/integrations/supabase/client.server";
 import { loadPublicBrochure } from "@/services/wa-autoreply/brochure-loader";
 import { saveOutboundMessage, updateThreadAutoReplyMeta } from "@/repositories/message.repository";
-import { sendWhatsAppMessage, markWaSeen, setWaTyping } from "@/services/whatsapp.service";
-import { isMetaConfigured } from "@/services/whatsapp-meta.service";
+import { sendWhatsAppMessage, setWaTyping } from "@/services/whatsapp.service";
+import { isMetaConfigured, sendMetaTypingIndicator } from "@/services/whatsapp-meta.service";
 import { sendRoomPhotos } from "@/tools/send-room-photos.tool";
 import { runMultiAgentOrchestration, deriveAgentLabelFromKey } from "@/ai/multi-agent-orchestrator";
 import { fmtDateID, nextDay, todayWIB } from "@/lib/date";
@@ -1073,6 +1073,8 @@ export async function executeAutoreplyForPhone(
       // ignore
     }
   };
+  // Diisi setelah gerbang handoff: true bila "sedang mengetik…" tampil di WhatsApp tamu.
+  let typingIndicatorShown = false;
   quickAck = createQuickAckGate({
     enabled:
       QUICK_ACK_ENABLED &&
@@ -1084,6 +1086,8 @@ export async function executeAutoreplyForPhone(
     delayMs: quickAckDelayMs(Date.now() - metrics.workerStartedAt),
     prepare: async (stillPending) => {
       if (!stillPending()) return null;
+      // Tamu sudah melihat "sedang mengetik…": teks "Kami cek terlebih dahulu" tidak perlu.
+      if (typingIndicatorShown) return null;
       try {
         const { data: existingAck } = await (supabaseAdmin as any)
           .from("whatsapp_messages")
@@ -1198,8 +1202,6 @@ export async function executeAutoreplyForPhone(
 
   // Rasa manusiawi: tandai dibaca + tampilkan "sedang mengetik" sebelum
   // orchestration. Best-effort, tidak boleh memblokir alur balasan.
-  try { void markWaSeen(c.wpp_token, sendTarget); } catch { /* non-fatal */ }
-  try { void setWaTyping(c.wpp_token, sendTarget, true); } catch { /* non-fatal */ }
 
   let bookingState: { state?: string | null; context?: unknown } | null = null;
   if (!isManager) {
@@ -1303,6 +1305,23 @@ export async function executeAutoreplyForPhone(
     } catch (e) {
       console.warn("[Autoreply] handoff guard failed (continuing):", e);
     }
+  }
+
+  // Centang biru + "sedang mengetik…" setelah gerbang handoff (bot memang akan
+  // membalas, sesuai saran Meta). Tidak ditunggu: jalan paralel dengan balasan.
+  if (!isManager && c.thread_id && isMetaConfigured()) {
+    void (async () => {
+      const { data: lastIn } = await (supabaseAdmin as any)
+        .from("whatsapp_messages")
+        .select("wpp_id")
+        .eq("thread_id", c.thread_id)
+        .eq("direction", "in")
+        .order("sent_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const wamid = (lastIn as { wpp_id?: string | null } | null)?.wpp_id ?? "";
+      typingIndicatorShown = await sendMetaTypingIndicator(wamid);
+    })().catch(() => {});
   }
 
   // ── Zombie rescue: kirim ulang pesan outbound yang tersangkut 'pending' ──
@@ -3240,6 +3259,8 @@ export async function executeAutoreplyForPhone(
     training_examples_used: orchResult?.trainingExamplesUsed ?? 0,
     training_example_ids: orchResult?.trainingExampleIds ?? [],
     queue_entry_id: queueEntryId ?? null,
+    // Bukti apakah gateway meneruskan indikator mengetik ke Meta.
+    typing_indicator: typingIndicatorShown,
     ...buildLatencyMetadata(),
   };
 

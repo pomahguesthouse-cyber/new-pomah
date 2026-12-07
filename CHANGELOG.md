@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-07 — WhatsApp reply speed: queued follow-ups, typing indicator
+
+From the speed review (35 days): AI replies took a median of 11.9 s (90% within 27 s), fast-path replies 7.0 s; 7% of queue entries took over 30 s.
+
+- **Messages sent while the bot is replying no longer wait ~45 s.** `wa_queue_upsert` schedules them after the worker lock (120 s, kept alive by heartbeats), capped at 45 s, and nothing brought them forward when the worker finished. `queueComplete` and `queueFail` now move that phone's pending entries to 1.5 s from now. 10 entries in 35 days waited ~45 s this way (for example "bisa pake CC ga kak?" answered after 46 s).
+- **Typing indicator.** After the human-handoff gate (so only when the bot will reply), the bot marks the guest's last message as read and shows "typing…" through the Meta `/messages` endpoint. When it shows, the "Kami cek terlebih dahulu ya, Kak." text ack is skipped. The result is stored on each reply as `metadata.typing_indicator`. The old no-op seen/typing calls before the handoff gate are removed.
+
 ## 2026-12-07 — Guest retention: waitlist, follow-up, payment reminder, demand alert
 
 From the conversation review (2 Nov – 7 Dec 2026): of 57 guests who asked about rooms or prices, 32 conversations ended "full" (graduation and holiday dates), 27 went quiet after a price with no follow-up, and 2 WhatsApp bookings expired unpaid.
