@@ -53,7 +53,7 @@ export const updateExploreConfig = createServerFn({ method: "POST" })
 
     const { error } = await context.supabase
       .from("properties")
-      .update({ explore_config: incoming as Json })
+      .update({ explore_config: incoming as NonNullable<Json> })
       .eq("id", updateId);
 
     if (error) throw error;
