@@ -165,7 +165,7 @@ function fakeClient(
   const calls: string[] = [];
   const client = {
     from(table: "properties" | "property_managers") {
-      let filters: Array<[string, unknown]> = [];
+      const filters: Array<[string, unknown]> = [];
       let pendingInsert: Row[] | null = null;
       const rows = () => state[table].filter((r) => filters.every(([k, v]) => r[k] === v));
       const b: any = {
