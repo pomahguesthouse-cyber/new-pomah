@@ -12,8 +12,9 @@ import {
  * Ringkasan di jalur balasan dititipkan ke `waitUntil`, dan di produksi janji
  * itu sering tidak selesai. Cron ini yang menutupinya: thread tanpa
  * `chat_summary_updated_at` dan thread yang pesan terakhirnya lebih baru dari
- * ringkasan. Dijalankan dari Cloudflare cron tiap menit (server.ts) dan boleh
- * dipanggil langsung. Kerja ditunggu di request ini, bukan lewat waitUntil.
+ * ringkasan. Dijalankan pg_cron `wa-summary-refresh` tiap menit — Cloudflare
+ * cron di server.ts TIDAK berjalan di hosting Lovable (7 Des 2026: 17 dari 17
+ * thread aktif tertunggak). Kerja ditunggu di request ini, bukan lewat waitUntil.
  */
 export const SUMMARY_REFRESH_DEADLINE_MS = 20_000;
 

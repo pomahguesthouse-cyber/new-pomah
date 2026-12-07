@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-07 — Fix Google review requests, remove scheduled SEO articles, revive summaries
+
+- **Google review request fixed.** The old edge function `send-review-request` never sent anything: pg_cron could not read `app.settings.service_role_key` (8 of 8 runs failed), it only looked for status `checked_out` (set on 4 bookings ever; finished stays are usually `confirmed`), used the UTC date, always sent free text (rejected outside Meta's 24-hour window), and had no dedupe. Replaced by `/api/cron/review-requests` (pg_cron hourly 13.05–19.05 WIB): bookings checking out today (WIB) with status confirmed/checked_in/checked_out, one message per booking, skipped for staff numbers and guests with a complaint in the last 14 days. Free text when the guest chatted in the last 23 hours, otherwise the Meta template `WHATSAPP_REVIEW_TEMPLATE_NAME` (`{{1}}` = guest first name); without a template those guests are skipped. Messages appear in the admin inbox. The edge function is deleted.
+- **Shared outreach helper.** `services/guest-outreach.ts` (`recordThenSendGuest`) records the outbound first, then sends as text or template; guest-retention uses it too.
+- **Scheduled SEO articles removed** (disabled since July, last article 28 June): `/api/cron/run-article-schedules`, the schedule server functions and the Schedules panel in Admin → SEO. Manual article generation and City Guide events stay; past events are still removed nightly by `delete-past-city-guide-events`. The `seo_article_schedules` table remains until a later migration.
+- **Conversation summaries running again.** The Cloudflare cron in `server.ts` does not run on Lovable hosting (17 of 17 active threads had stale summaries) and the old pg_cron job pointed at the `project--….lovable.app` address and was disabled. `wa-summary-refresh` is rescheduled every minute on the production domain.
+
 ## 2026-12-07 — Remove dead backend code
 
 From the backend audit; every item was checked against code, pg_cron and DB callers.
