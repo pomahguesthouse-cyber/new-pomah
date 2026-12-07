@@ -70,6 +70,7 @@ import { Route as Char91DotmcpChar93InvokeToolToolRouteImport } from './routes/[
 import { Route as ApiBookingInvoiceIdRouteImport } from './routes/api.booking-invoice.$id'
 import { Route as ApiCronBackfillTrainingEmbeddingsRouteImport } from './routes/api.cron.backfill-training-embeddings'
 import { Route as ApiCronBookingFormFollowupRouteImport } from './routes/api.cron.booking-form-followup'
+import { Route as ApiCronGuestRetentionRouteImport } from './routes/api.cron.guest-retention'
 import { Route as ApiCronBookingStuckMonitorRouteImport } from './routes/api.cron.booking-stuck-monitor'
 import { Route as ApiCronExpireBookingsRouteImport } from './routes/api.cron.expire-bookings'
 import { Route as ApiCronProcessWaQueueRouteImport } from './routes/api.cron.process-wa-queue'
@@ -399,6 +400,12 @@ const ApiCronBookingFormFollowupRoute =
     path: '/api/cron/booking-form-followup',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiCronGuestRetentionRoute =
+  ApiCronGuestRetentionRouteImport.update({
+    id: '/api/cron/guest-retention',
+    path: '/api/cron/guest-retention',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiCronBookingStuckMonitorRoute =
   ApiCronBookingStuckMonitorRouteImport.update({
     id: '/api/cron/booking-stuck-monitor',
@@ -548,6 +555,7 @@ export interface FileRoutesByFullPath {
   '/api/booking-invoice/$id': typeof ApiBookingInvoiceIdRouteWithChildren
   '/api/cron/backfill-training-embeddings': typeof ApiCronBackfillTrainingEmbeddingsRoute
   '/api/cron/booking-form-followup': typeof ApiCronBookingFormFollowupRoute
+  '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
@@ -625,6 +633,7 @@ export interface FileRoutesByTo {
   '/api/booking-invoice/$id': typeof ApiBookingInvoiceIdRouteWithChildren
   '/api/cron/backfill-training-embeddings': typeof ApiCronBackfillTrainingEmbeddingsRoute
   '/api/cron/booking-form-followup': typeof ApiCronBookingFormFollowupRoute
+  '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
@@ -705,6 +714,7 @@ export interface FileRoutesById {
   '/api/booking-invoice/$id': typeof ApiBookingInvoiceIdRouteWithChildren
   '/api/cron/backfill-training-embeddings': typeof ApiCronBackfillTrainingEmbeddingsRoute
   '/api/cron/booking-form-followup': typeof ApiCronBookingFormFollowupRoute
+  '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
@@ -786,6 +796,7 @@ export interface FileRouteTypes {
     | '/api/booking-invoice/$id'
     | '/api/cron/backfill-training-embeddings'
     | '/api/cron/booking-form-followup'
+    | '/api/cron/guest-retention'
     | '/api/cron/booking-stuck-monitor'
     | '/api/cron/expire-bookings'
     | '/api/cron/process-wa-queue'
@@ -863,6 +874,7 @@ export interface FileRouteTypes {
     | '/api/booking-invoice/$id'
     | '/api/cron/backfill-training-embeddings'
     | '/api/cron/booking-form-followup'
+    | '/api/cron/guest-retention'
     | '/api/cron/booking-stuck-monitor'
     | '/api/cron/expire-bookings'
     | '/api/cron/process-wa-queue'
@@ -942,6 +954,7 @@ export interface FileRouteTypes {
     | '/api/booking-invoice/$id'
     | '/api/cron/backfill-training-embeddings'
     | '/api/cron/booking-form-followup'
+    | '/api/cron/guest-retention'
     | '/api/cron/booking-stuck-monitor'
     | '/api/cron/expire-bookings'
     | '/api/cron/process-wa-queue'
@@ -990,6 +1003,7 @@ export interface RootRouteChildren {
   ApiBookingInvoiceIdRoute: typeof ApiBookingInvoiceIdRouteWithChildren
   ApiCronBackfillTrainingEmbeddingsRoute: typeof ApiCronBackfillTrainingEmbeddingsRoute
   ApiCronBookingFormFollowupRoute: typeof ApiCronBookingFormFollowupRoute
+  ApiCronGuestRetentionRoute: typeof ApiCronGuestRetentionRoute
   ApiCronBookingStuckMonitorRoute: typeof ApiCronBookingStuckMonitorRoute
   ApiCronExpireBookingsRoute: typeof ApiCronExpireBookingsRoute
   ApiCronProcessWaQueueRoute: typeof ApiCronProcessWaQueueRoute
@@ -1435,6 +1449,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronBookingFormFollowupRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/cron/guest-retention': {
+      id: '/api/cron/guest-retention'
+      path: '/api/cron/guest-retention'
+      fullPath: '/api/cron/guest-retention'
+      preLoaderRoute: typeof ApiCronGuestRetentionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/cron/booking-stuck-monitor': {
       id: '/api/cron/booking-stuck-monitor'
       path: '/api/cron/booking-stuck-monitor'
@@ -1685,6 +1706,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCronBackfillTrainingEmbeddingsRoute:
     ApiCronBackfillTrainingEmbeddingsRoute,
   ApiCronBookingFormFollowupRoute: ApiCronBookingFormFollowupRoute,
+  ApiCronGuestRetentionRoute: ApiCronGuestRetentionRoute,
   ApiCronBookingStuckMonitorRoute: ApiCronBookingStuckMonitorRoute,
   ApiCronExpireBookingsRoute: ApiCronExpireBookingsRoute,
   ApiCronProcessWaQueueRoute: ApiCronProcessWaQueueRoute,
