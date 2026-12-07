@@ -5,7 +5,6 @@ import { readFileSync } from "node:fs";
 const files = [
   "src/tools/manager/reply-to-guest.tool.ts",
   "src/services/invoice-notification.service.ts",
-  "src/services/wa-autoreply/takeover-commands.ts",
   "src/admin/functions/whatsapp.functions.ts",
   "src/repositories/message.repository.ts",
 ];

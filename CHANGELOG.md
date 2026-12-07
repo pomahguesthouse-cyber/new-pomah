@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-07 — Remove dead backend code
+
+From the backend audit; every item was checked against code, pg_cron and DB callers.
+
+- Removed routes with no caller: `/api/debug-db` (exposed staff numbers, guest messages and the queue to anyone holding the old `WPP_WEBHOOK_TOKEN`), `/api/queue-worker` (already answered `disabled`), `/api/cron/sync-explore` (no pg_cron job, no auth, spent Gemini quota on each call).
+- Removed 8 modules nothing imported: `admin/functions/auth.functions.ts`, `chatbot-evaluation.functions.ts`, `whatsapp-summary.functions.ts`, `training/wa-training-ignore.functions.ts`, `lib/internal-route-auth.ts`, `services/ai-json.service.ts`, `wa-autoreply/takeover-commands.ts`, `webhook/deduplicator.ts`.
+- Removed the no-op `markWaSeen` / `setWaTyping` (WPPConnect leftovers) and their calls. The unused `_token` argument of `sendWhatsAppMessage` stays; it comes from `get_autoreply_context` and removing it changes no behavior.
+- Unscheduled three nightly pg_cron cleanups that failed every night because their tables no longer exist (`cleanup_ai_debug_logs_14d`, `cleanup_booking_form_logs_30d_safe`, `cleanup_log_notifications_90d`).
+
 ## 2026-12-07 — WhatsApp reply speed: queued follow-ups, typing indicator
 
 From the speed review (35 days): AI replies took a median of 11.9 s (90% within 27 s), fast-path replies 7.0 s; 7% of queue entries took over 30 s.

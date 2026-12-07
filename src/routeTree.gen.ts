@@ -53,11 +53,9 @@ import { Route as AdminWalkthroughRouteImport } from './routes/admin/walkthrough
 import { Route as AdminWebchatRouteImport } from './routes/admin/webchat'
 import { Route as AdminWhatsappRouteImport } from './routes/admin/whatsapp'
 import { Route as AdminWhatsappCorrectionsRouteImport } from './routes/admin/whatsapp-corrections'
-import { Route as ApiDebugDbRouteImport } from './routes/api.debug-db'
 import { Route as ApiPlacePhotoRouteImport } from './routes/api.place-photo'
 import { Route as ApiPublicSiteRouteImport } from './routes/api.public-site'
 import { Route as ApiPublicSiteDataRouteImport } from './routes/api.public-site-data'
-import { Route as ApiQueueWorkerRouteImport } from './routes/api.queue-worker'
 import { Route as BookIndexRouteImport } from './routes/book.index'
 import { Route as ExploreIndexRouteImport } from './routes/explore.index'
 import { Route as ExploreSlugRouteImport } from './routes/explore.$slug'
@@ -77,7 +75,6 @@ import { Route as ApiCronProcessWaQueueRouteImport } from './routes/api.cron.pro
 import { Route as ApiCronRecoverMissingInvoicesRouteImport } from './routes/api.cron.recover-missing-invoices'
 import { Route as ApiCronRecoverStaffBookingAlertsRouteImport } from './routes/api.cron.recover-staff-booking-alerts'
 import { Route as ApiCronRunArticleSchedulesRouteImport } from './routes/api.cron.run-article-schedules'
-import { Route as ApiCronSyncExploreRouteImport } from './routes/api.cron.sync-explore'
 import { Route as ApiCronWaQueueSafetyNetRouteImport } from './routes/api.cron.wa-queue-safety-net'
 import { Route as ApiCronWaSummaryRefreshRouteImport } from './routes/api.cron.wa-summary-refresh'
 import { Route as ApiPublicHealthCheckRouteImport } from './routes/api.public.health-check'
@@ -312,11 +309,6 @@ const AdminWhatsappCorrectionsRoute =
     path: '/whatsapp-corrections',
     getParentRoute: () => AdminRoute,
   } as any)
-const ApiDebugDbRoute = ApiDebugDbRouteImport.update({
-  id: '/api/debug-db',
-  path: '/api/debug-db',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiPlacePhotoRoute = ApiPlacePhotoRouteImport.update({
   id: '/api/place-photo',
   path: '/api/place-photo',
@@ -330,11 +322,6 @@ const ApiPublicSiteRoute = ApiPublicSiteRouteImport.update({
 const ApiPublicSiteDataRoute = ApiPublicSiteDataRouteImport.update({
   id: '/api/public-site-data',
   path: '/api/public-site-data',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiQueueWorkerRoute = ApiQueueWorkerRouteImport.update({
-  id: '/api/queue-worker',
-  path: '/api/queue-worker',
   getParentRoute: () => rootRouteImport,
 } as any)
 const BookIndexRoute = BookIndexRouteImport.update({
@@ -439,11 +426,6 @@ const ApiCronRunArticleSchedulesRoute =
     path: '/api/cron/run-article-schedules',
     getParentRoute: () => rootRouteImport,
   } as any)
-const ApiCronSyncExploreRoute = ApiCronSyncExploreRouteImport.update({
-  id: '/api/cron/sync-explore',
-  path: '/api/cron/sync-explore',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiCronWaQueueSafetyNetRoute = ApiCronWaQueueSafetyNetRouteImport.update({
   id: '/api/cron/wa-queue-safety-net',
   path: '/api/cron/wa-queue-safety-net',
@@ -536,11 +518,9 @@ export interface FileRoutesByFullPath {
   '/admin/webchat': typeof AdminWebchatRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/whatsapp-corrections': typeof AdminWhatsappCorrectionsRoute
-  '/api/debug-db': typeof ApiDebugDbRoute
   '/api/place-photo': typeof ApiPlacePhotoRoute
   '/api/public-site': typeof ApiPublicSiteRoute
   '/api/public-site-data': typeof ApiPublicSiteDataRoute
-  '/api/queue-worker': typeof ApiQueueWorkerRoute
   '/explore/$slug': typeof ExploreSlugRoute
   '/lp/$slug': typeof LpSlugRoute
   '/rooms/$slug': typeof RoomsSlugRoute
@@ -561,7 +541,6 @@ export interface FileRoutesByFullPath {
   '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
   '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
   '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
-  '/api/cron/sync-explore': typeof ApiCronSyncExploreRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
@@ -614,11 +593,9 @@ export interface FileRoutesByTo {
   '/admin/webchat': typeof AdminWebchatRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/whatsapp-corrections': typeof AdminWhatsappCorrectionsRoute
-  '/api/debug-db': typeof ApiDebugDbRoute
   '/api/place-photo': typeof ApiPlacePhotoRoute
   '/api/public-site': typeof ApiPublicSiteRoute
   '/api/public-site-data': typeof ApiPublicSiteDataRoute
-  '/api/queue-worker': typeof ApiQueueWorkerRoute
   '/explore/$slug': typeof ExploreSlugRoute
   '/lp/$slug': typeof LpSlugRoute
   '/rooms/$slug': typeof RoomsSlugRoute
@@ -639,7 +616,6 @@ export interface FileRoutesByTo {
   '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
   '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
   '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
-  '/api/cron/sync-explore': typeof ApiCronSyncExploreRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
@@ -695,11 +671,9 @@ export interface FileRoutesById {
   '/admin/webchat': typeof AdminWebchatRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/whatsapp-corrections': typeof AdminWhatsappCorrectionsRoute
-  '/api/debug-db': typeof ApiDebugDbRoute
   '/api/place-photo': typeof ApiPlacePhotoRoute
   '/api/public-site': typeof ApiPublicSiteRoute
   '/api/public-site-data': typeof ApiPublicSiteDataRoute
-  '/api/queue-worker': typeof ApiQueueWorkerRoute
   '/explore/$slug': typeof ExploreSlugRoute
   '/lp/$slug': typeof LpSlugRoute
   '/rooms/$slug': typeof RoomsSlugRoute
@@ -720,7 +694,6 @@ export interface FileRoutesById {
   '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
   '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
   '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
-  '/api/cron/sync-explore': typeof ApiCronSyncExploreRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
@@ -777,11 +750,9 @@ export interface FileRouteTypes {
     | '/admin/webchat'
     | '/admin/whatsapp'
     | '/admin/whatsapp-corrections'
-    | '/api/debug-db'
     | '/api/place-photo'
     | '/api/public-site'
     | '/api/public-site-data'
-    | '/api/queue-worker'
     | '/explore/$slug'
     | '/lp/$slug'
     | '/rooms/$slug'
@@ -802,7 +773,6 @@ export interface FileRouteTypes {
     | '/api/cron/recover-missing-invoices'
     | '/api/cron/recover-staff-booking-alerts'
     | '/api/cron/run-article-schedules'
-    | '/api/cron/sync-explore'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
@@ -855,11 +825,9 @@ export interface FileRouteTypes {
     | '/admin/webchat'
     | '/admin/whatsapp'
     | '/admin/whatsapp-corrections'
-    | '/api/debug-db'
     | '/api/place-photo'
     | '/api/public-site'
     | '/api/public-site-data'
-    | '/api/queue-worker'
     | '/explore/$slug'
     | '/lp/$slug'
     | '/rooms/$slug'
@@ -880,7 +848,6 @@ export interface FileRouteTypes {
     | '/api/cron/recover-missing-invoices'
     | '/api/cron/recover-staff-booking-alerts'
     | '/api/cron/run-article-schedules'
-    | '/api/cron/sync-explore'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
@@ -935,11 +902,9 @@ export interface FileRouteTypes {
     | '/admin/webchat'
     | '/admin/whatsapp'
     | '/admin/whatsapp-corrections'
-    | '/api/debug-db'
     | '/api/place-photo'
     | '/api/public-site'
     | '/api/public-site-data'
-    | '/api/queue-worker'
     | '/explore/$slug'
     | '/lp/$slug'
     | '/rooms/$slug'
@@ -960,7 +925,6 @@ export interface FileRouteTypes {
     | '/api/cron/recover-missing-invoices'
     | '/api/cron/recover-staff-booking-alerts'
     | '/api/cron/run-article-schedules'
-    | '/api/cron/sync-explore'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
@@ -987,11 +951,9 @@ export interface RootRouteChildren {
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   Char91DotmcpChar93ListToolsRoute: typeof Char91DotmcpChar93ListToolsRoute
   Char91DotwellKnownChar93OauthProtectedResourceRoute: typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
-  ApiDebugDbRoute: typeof ApiDebugDbRoute
   ApiPlacePhotoRoute: typeof ApiPlacePhotoRoute
   ApiPublicSiteRoute: typeof ApiPublicSiteRoute
   ApiPublicSiteDataRoute: typeof ApiPublicSiteDataRoute
-  ApiQueueWorkerRoute: typeof ApiQueueWorkerRoute
   LpSlugRoute: typeof LpSlugRoute
   RoomsSlugRoute: typeof RoomsSlugRoute
   TourSlugRoute: typeof TourSlugRoute
@@ -1009,7 +971,6 @@ export interface RootRouteChildren {
   ApiCronRecoverMissingInvoicesRoute: typeof ApiCronRecoverMissingInvoicesRoute
   ApiCronRecoverStaffBookingAlertsRoute: typeof ApiCronRecoverStaffBookingAlertsRoute
   ApiCronRunArticleSchedulesRoute: typeof ApiCronRunArticleSchedulesRoute
-  ApiCronSyncExploreRoute: typeof ApiCronSyncExploreRoute
   ApiCronWaQueueSafetyNetRoute: typeof ApiCronWaQueueSafetyNetRoute
   ApiCronWaSummaryRefreshRoute: typeof ApiCronWaSummaryRefreshRoute
   ApiPublicHealthCheckRoute: typeof ApiPublicHealthCheckRoute
@@ -1329,13 +1290,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminWhatsappCorrectionsRouteImport
       parentRoute: typeof AdminRoute
     }
-    '/api/debug-db': {
-      id: '/api/debug-db'
-      path: '/api/debug-db'
-      fullPath: '/api/debug-db'
-      preLoaderRoute: typeof ApiDebugDbRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/api/place-photo': {
       id: '/api/place-photo'
       path: '/api/place-photo'
@@ -1355,13 +1309,6 @@ declare module '@tanstack/react-router' {
       path: '/api/public-site-data'
       fullPath: '/api/public-site-data'
       preLoaderRoute: typeof ApiPublicSiteDataRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/queue-worker': {
-      id: '/api/queue-worker'
-      path: '/api/queue-worker'
-      fullPath: '/api/queue-worker'
-      preLoaderRoute: typeof ApiQueueWorkerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/book/': {
@@ -1495,13 +1442,6 @@ declare module '@tanstack/react-router' {
       path: '/api/cron/run-article-schedules'
       fullPath: '/api/cron/run-article-schedules'
       preLoaderRoute: typeof ApiCronRunArticleSchedulesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/cron/sync-explore': {
-      id: '/api/cron/sync-explore'
-      path: '/api/cron/sync-explore'
-      fullPath: '/api/cron/sync-explore'
-      preLoaderRoute: typeof ApiCronSyncExploreRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/cron/wa-queue-safety-net': {
@@ -1689,11 +1629,9 @@ const rootRouteChildren: RootRouteChildren = {
   Char91DotmcpChar93ListToolsRoute: Char91DotmcpChar93ListToolsRoute,
   Char91DotwellKnownChar93OauthProtectedResourceRoute:
     Char91DotwellKnownChar93OauthProtectedResourceRoute,
-  ApiDebugDbRoute: ApiDebugDbRoute,
   ApiPlacePhotoRoute: ApiPlacePhotoRoute,
   ApiPublicSiteRoute: ApiPublicSiteRoute,
   ApiPublicSiteDataRoute: ApiPublicSiteDataRoute,
-  ApiQueueWorkerRoute: ApiQueueWorkerRoute,
   LpSlugRoute: LpSlugRoute,
   RoomsSlugRoute: RoomsSlugRoute,
   TourSlugRoute: TourSlugRoute,
@@ -1712,7 +1650,6 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCronRecoverMissingInvoicesRoute: ApiCronRecoverMissingInvoicesRoute,
   ApiCronRecoverStaffBookingAlertsRoute: ApiCronRecoverStaffBookingAlertsRoute,
   ApiCronRunArticleSchedulesRoute: ApiCronRunArticleSchedulesRoute,
-  ApiCronSyncExploreRoute: ApiCronSyncExploreRoute,
   ApiCronWaQueueSafetyNetRoute: ApiCronWaQueueSafetyNetRoute,
   ApiCronWaSummaryRefreshRoute: ApiCronWaSummaryRefreshRoute,
   ApiPublicHealthCheckRoute: ApiPublicHealthCheckRoute,

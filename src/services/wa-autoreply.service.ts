@@ -9,7 +9,7 @@ import { stripEchoedGuestQuestions, stripUnrequestedPriceList, trimHistoryAtGap 
 import { supabasePublic, supabaseAdmin } from "@/integrations/supabase/client.server";
 import { loadPublicBrochure } from "@/services/wa-autoreply/brochure-loader";
 import { saveOutboundMessage, updateThreadAutoReplyMeta } from "@/repositories/message.repository";
-import { sendWhatsAppMessage, setWaTyping } from "@/services/whatsapp.service";
+import { sendWhatsAppMessage } from "@/services/whatsapp.service";
 import { isMetaConfigured, sendMetaTypingIndicator } from "@/services/whatsapp-meta.service";
 import { sendRoomPhotos } from "@/tools/send-room-photos.tool";
 import { runMultiAgentOrchestration, deriveAgentLabelFromKey } from "@/ai/multi-agent-orchestrator";
@@ -2841,7 +2841,6 @@ export async function executeAutoreplyForPhone(
 
   if (!reply && orchResult?.status === "noop") {
     await quickAck.beforeReplySend();
-    try { void setWaTyping(c.wpp_token, sendTarget, false); } catch { /* non-fatal */ }
     console.info(`[Autoreply] Orchestrator noop — staying silent for ${phone.slice(-6)}`);
     return "skipped_config";
   }
@@ -2885,7 +2884,6 @@ export async function executeAutoreplyForPhone(
     );
   if (creditFailure && queueEntryId) {
     await quickAck.beforeReplySend();
-    try { void setWaTyping(c.wpp_token, sendTarget, false); } catch { /* non-fatal */ }
     console.error(
       `[Autoreply] AI credit failure (gateway 402/403) for ${phone.slice(-6)} — tidak di-retry`,
     );
@@ -2901,7 +2899,6 @@ export async function executeAutoreplyForPhone(
   }
   if (!reply && isGenericFallback && queueEntryId && queueAttempt < QUEUE_MAX_ATTEMPTS) {
     await quickAck.beforeReplySend();
-    try { void setWaTyping(c.wpp_token, sendTarget, false); } catch { /* non-fatal */ }
     console.warn(
       `[Autoreply] AI produced no reply for ${phone.slice(-6)} ` +
         `(attempt ${queueAttempt}/${QUEUE_MAX_ATTEMPTS}) — deferring to queue retry instead of ` +
@@ -3350,7 +3347,6 @@ export async function executeAutoreplyForPhone(
   }
 
   // Matikan indikator "sedang mengetik" setelah kirim (sukses/gagal). Best-effort.
-  try { void setWaTyping(c.wpp_token, sendTarget, false); } catch { /* non-fatal */ }
 
 
 

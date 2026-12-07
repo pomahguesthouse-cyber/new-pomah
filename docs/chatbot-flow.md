@@ -40,7 +40,7 @@ Catatan penting:
 
 - Smart delay/debounce tidak lagi dilakukan dengan sleep di webhook.
 - Idle batching dilakukan oleh database lewat `wa_queue_upsert` dengan `process_after` dan `max_wait_until`.
-- Worker terpisah (`/api/queue-worker` / `/api/cron/process-wa-queue`) mengambil queue yang sudah ready.
+- Worker terpisah (`/api/cron/process-wa-queue`) mengambil queue yang sudah ready.
 
 ## 2. Queue Worker
 
