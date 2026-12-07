@@ -50,6 +50,14 @@ import { STAFF_REPLY_SILENCE_MS, staffSilenceUntil } from "@/services/wa-autorep
 import { planPaymentProofGuestReply } from "@/services/wa-inbound-media";
 import { buildPropertyFaqReply, ensureLocationCorrection } from "@/services/property-faq";
 import {
+  offeredRoomFromReply,
+  pendingFromStaffDeferral,
+  planGuestArrivalTurn,
+  readPendingStaffCheck,
+  type ArrivalStaffAlert,
+  type PendingStaffCheck,
+} from "@/services/wa-autoreply/arrival-time-request";
+import {
   buildRoomComparisonReply,
   isRoomComparisonQuestion,
 } from "@/services/room-comparison";
@@ -780,7 +788,16 @@ export async function executeAutoreplyForPhone(
   const deferAfterReply = (label: string, task: () => Promise<unknown>) => {
     deferredAfterReply.push({ label, task });
   };
-  const flushDeferredAfterReply = () => {
+  // Alert staf dimulai segera (paralel dengan balasan tamu) dan ditunggu
+  // sebelum fungsi kembali. waitUntil tidak dipakai: di produksi janji itu
+  // sering terputus sebelum WhatsApp ke staf terkirim.
+  const staffNotifyTasks: Promise<void>[] = [];
+  const finishStaffNotifies = async () => {
+    if (staffNotifyTasks.length === 0) return;
+    await Promise.all(staffNotifyTasks.splice(0));
+  };
+  const flushDeferredAfterReply = async () => {
+    await finishStaffNotifies();
     for (const deferred of deferredAfterReply) {
       void runDeferred(deferred.label, deferred.task);
     }
@@ -950,7 +967,15 @@ export async function executeAutoreplyForPhone(
   const startAdminHandoff = async (
     kind: import("@/services/wa-autoreply/admin-handoff").AdminHandoffKind,
     triggerMessage: string,
-    opts: { notify?: boolean; onlyIfNoPaymentProofAlert?: boolean; pauseMs?: number } = {},
+    opts: {
+      notify?: boolean;
+      onlyIfNoPaymentProofAlert?: boolean;
+      pauseMs?: number;
+      requestedTime?: string | null;
+      roomLabel?: string | null;
+      standardTime?: string | null;
+      urgent?: boolean;
+    } = {},
   ) => {
     if (adminHandoffDone) return;
     adminHandoffDone = true;
@@ -970,36 +995,47 @@ export async function executeAutoreplyForPhone(
         triggerMessage,
         guestName: c.display_name ?? c.guest_name ?? null,
         context: ctxForTicket,
+        // Tiket dibuat di sini. WhatsApp/push staf diantrekan dan ditunggu
+        // finishStaffNotifies sebelum fungsi kembali — bukan lewat waitUntil,
+        // yang di produksi sering terputus (7 Des 2026, thread 7c56e643).
         notify: false,
         pauseMs: opts.pauseMs,
+        requestedTime: opts.requestedTime,
+        roomLabel: opts.roomLabel,
+        standardTime: opts.standardTime,
+        urgent: opts.urgent,
       });
       console.info(`[Autoreply] Admin handoff (${kind}) for ${phone.slice(-6)}; paused until ${res.pausedUntil ?? "-"}`);
       if (opts.notify !== false) {
-        deferAfterReply("Autoreply.adminHandoffNotify", async () => {
-          if (opts.onlyIfNoPaymentProofAlert) {
-            const tail = String(phone).replace(/\D/g, "").slice(-9);
-            const since = new Date(Date.now() - 15 * 60_000).toISOString();
-            const { data: logged } = await (supabaseAdmin as any)
-              .from("notification_logs")
-              .select("id")
-              .eq("event_type", "payment_proof")
-              .gte("created_at", since)
-              .ilike("message", `%${tail}%`)
-              .limit(1);
-            if (Array.isArray(logged) && logged.length > 0) return;
-          }
-          const { notifyAdminHandoff } = await import("@/services/manager-notifier.service");
-          await notifyAdminHandoff(supabaseAdmin as any, {
-            kind,
-            phone,
-            guestName: c.display_name ?? c.guest_name ?? null,
-            bookingCode: ((ctxForTicket ?? {}) as { bookingCode?: string }).bookingCode ?? null,
-            trigger: triggerMessage,
-            threadId: c.thread_id ?? null,
-            pauseUntil: res.pausedUntil,
-            ticketId: res.ticketId,
-          });
-        });
+        if (opts.onlyIfNoPaymentProofAlert) {
+          const tail = String(phone).replace(/\D/g, "").slice(-9);
+          const since = new Date(Date.now() - 15 * 60_000).toISOString();
+          const { data: logged } = await (supabaseAdmin as any)
+            .from("notification_logs")
+            .select("id")
+            .eq("event_type", "payment_proof")
+            .gte("created_at", since)
+            .ilike("message", `%${tail}%`)
+            .limit(1);
+          if (Array.isArray(logged) && logged.length > 0) return;
+        }
+        const { notifyAdminHandoff } = await import("@/services/manager-notifier.service");
+        staffNotifyTasks.push(notifyAdminHandoff(supabaseAdmin as any, {
+          kind,
+          phone,
+          guestName: c.display_name ?? c.guest_name ?? null,
+          bookingCode: ((ctxForTicket ?? {}) as { bookingCode?: string }).bookingCode ?? null,
+          trigger: triggerMessage,
+          threadId: c.thread_id ?? null,
+          pauseUntil: res.pausedUntil,
+          ticketId: res.ticketId,
+          requestedTime: opts.requestedTime ?? null,
+          roomLabel: opts.roomLabel ?? null,
+          standardTime: opts.standardTime ?? null,
+          urgent: opts.urgent === true,
+        }).then(() => undefined, (e) => {
+          console.warn("[Autoreply] admin handoff notify failed (non-fatal):", e);
+        }));
       }
     } catch (e) {
       console.warn("[Autoreply] admin handoff failed (non-fatal):", e);
@@ -1871,6 +1907,54 @@ export async function executeAutoreplyForPhone(
     }
   }
 
+  const activePendingStaffCheck = () =>
+    readPendingStaffCheck((bookingState as { slots?: unknown } | null)?.slots, new Date());
+
+  const rememberPendingStaffCheck = async (pending: PendingStaffCheck) => {
+    const topic = typeof (bookingState as { last_topic?: unknown } | null)?.last_topic === "string"
+      ? (bookingState as { last_topic: string }).last_topic
+      : "general";
+    const entity = (bookingState as { last_entity?: unknown } | null)?.last_entity ?? null;
+    const { error } = await (supabaseAdmin as any).rpc("update_conversation_topic", {
+      p_phone: phone,
+      p_last_topic: topic,
+      p_last_entity: entity,
+      p_slots: { pendingStaffCheck: pending },
+    });
+    if (error) {
+      console.warn("[Autoreply] persist pending staff check failed:", error.message);
+      return;
+    }
+    if (bookingState) {
+      const slots = {
+        ...(((bookingState as { slots?: Record<string, unknown> }).slots) ?? {}),
+        pendingStaffCheck: pending,
+      };
+      (bookingState as { slots?: Record<string, unknown> }).slots = slots;
+    }
+  };
+
+  const commitArrivalAlert = async (alert: ArrivalStaffAlert) => {
+    if (activePendingStaffCheck()?.key === alert.pending.key) return;
+    await startAdminHandoff("arrival_time_request", alert.trigger, {
+      pauseMs: 0,
+      requestedTime: alert.requestedTime,
+      roomLabel: alert.room,
+      standardTime: alert.standardTime,
+      urgent: alert.urgent,
+    });
+    await rememberPendingStaffCheck(alert.pending);
+  };
+
+  const faqArrivalContext = () => {
+    const pending = activePendingStaffCheck();
+    return {
+      pendingStaffCheck: pending,
+      offeredRoom: pending?.room ?? null,
+      now: new Date(),
+    };
+  };
+
   if (!reply && FAST_FAQ_ENABLED && !isManager && !bookingActive && !multiPendingInbound && !deferMediaToAi && (!wantsMedia || facilityAsk) && lastMessage) {
     const fastFaq = buildPropertyFaqReply({
       message: lastMessage,
@@ -1879,10 +1963,12 @@ export async function executeAutoreplyForPhone(
       greetingUsed: faqGreetingUsed,
       guestName: returningGuestName,
       mode: "early",
+      ...faqArrivalContext(),
     });
     if (fastFaq) {
       if (fastFaq.sendBrochure) await ensureFacilityBrochure();
       adoptReply(fastFaq.reply);
+      if (fastFaq.staffAlert) await commitArrivalAlert(fastFaq.staffAlert);
       orchResult = {
         agentKey: "front-office",
         intent: fastFaq.intent,
@@ -2104,7 +2190,20 @@ export async function executeAutoreplyForPhone(
       if (availabilityReply && repeatsLastBotReply(availabilityReply.reply, rollingMessages)) {
         console.info(`[Autoreply] availability fast-path would repeat last reply for ${phone.slice(-6)} — handing to AI`);
       } else if (availabilityReply) {
-        adoptReply(availabilityReply.reply);
+        const arrivalPlan = planGuestArrivalTurn({
+          message: lastMessage,
+          property: p as Record<string, unknown>,
+          now: new Date(),
+          availabilityReply: availabilityReply.reply,
+          pending: activePendingStaffCheck(),
+          offeredRoom: offeredRoomFromReply(availabilityReply.reply),
+          availabilityAttempted: true,
+        });
+        const availabilityText = arrivalPlan.applies && arrivalPlan.reply
+          ? arrivalPlan.reply
+          : availabilityReply.reply;
+        adoptReply(availabilityText);
+        if (arrivalPlan.alert) await commitArrivalAlert(arrivalPlan.alert);
         orchResult = {
           agentKey: "front-office",
           intent: availabilityReply.intent,
@@ -2231,10 +2330,13 @@ export async function executeAutoreplyForPhone(
         greetingUsed: faqGreetingUsed,
         guestName: returningGuestName,
         mode: "late",
+        ...faqArrivalContext(),
+        availabilityAttempted: true,
       });
       if (propertyFaq) {
         if (propertyFaq.sendBrochure) await ensureFacilityBrochure();
         adoptReply(propertyFaq.reply);
+        if (propertyFaq.staffAlert) await commitArrivalAlert(propertyFaq.staffAlert);
         orchResult = {
           agentKey: "front-office",
           intent: propertyFaq.intent,
@@ -2982,6 +3084,7 @@ export async function executeAutoreplyForPhone(
             `(entry=${queueEntryId.slice(0, 8)}, match=entry)`,
         );
         await quickAck.beforeReplySend();
+        await finishStaffNotifies();
         return "ok";
       }
     }
@@ -3039,6 +3142,7 @@ export async function executeAutoreplyForPhone(
           `(entry=${queueEntryId?.slice(0, 8) ?? "-"}, match=body/prefix)`,
       );
       await quickAck.beforeReplySend();
+      await finishStaffNotifies();
       return "ok";
     }
 
@@ -3064,6 +3168,7 @@ export async function executeAutoreplyForPhone(
             `[Autoreply] Duplicate suppressed for ${phone.slice(-6)} (match=opening-line)`,
           );
           await quickAck.beforeReplySend();
+          await finishStaffNotifies();
           return "ok";
         }
         console.warn(`[Autoreply] Repeated opening line stripped for ${phone.slice(-6)}`);
@@ -3151,6 +3256,7 @@ export async function executeAutoreplyForPhone(
         );
         void updateBookingFormSendLog({ body: finalReply, status: "superseded" });
         await quickAck.beforeReplySend();
+        await finishStaffNotifies();
         return "ok";
       }
     } catch (e) {
@@ -3217,6 +3323,7 @@ export async function executeAutoreplyForPhone(
       status: "failed",
       failureReason: String(sendErr ?? "unknown"),
     });
+    await finishStaffNotifies();
     return "send_failed";
   }
 
@@ -3262,6 +3369,9 @@ export async function executeAutoreplyForPhone(
           pauseMs = facilityHandoffPauseMs(bookingActive || !!hasActiveBooking);
         }
         await startAdminHandoff(isFacility ? "facility_unknown" : "unknown_answer", `${lastMessage}\n\n[Balasan bot] ${finalReply.slice(0, 200)}`, { pauseMs });
+        if (!activePendingStaffCheck()) {
+          await rememberPendingStaffCheck(pendingFromStaffDeferral(new Date()));
+        }
       }
     } catch (e) {
       console.warn("[Autoreply] unknown-answer handoff failed (non-fatal):", e);
@@ -3417,7 +3527,7 @@ export async function executeAutoreplyForPhone(
   }
 
 
-  flushDeferredAfterReply();
+  await flushDeferredAfterReply();
 
   console.log(
     `[Autoreply] ✓ Sent to ${phone.slice(-6)} ` +
