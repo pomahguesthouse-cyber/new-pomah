@@ -1965,6 +1965,13 @@ export async function executeAutoreplyForPhone(
       mode: "early",
       ...faqArrivalContext(),
     });
+    if (fastFaq && fastFaq.intent === "thanks" && repeatsLastBotReply(fastFaq.reply, rollingMessages)) {
+      // Penutup sudah terkirim tepat sebelumnya ("Terima kasih" lalu "Siap"):
+      // jangan kirim kalimat penutup yang sama dua kali (log 7 Des 2026).
+      await quickAck.beforeReplySend();
+      console.info(`[Autoreply] Penutup sudah terkirim — diam untuk ${phone.slice(-6)}`);
+      return "skipped_config";
+    }
     if (fastFaq) {
       if (fastFaq.sendBrochure) await ensureFacilityBrochure();
       adoptReply(fastFaq.reply);

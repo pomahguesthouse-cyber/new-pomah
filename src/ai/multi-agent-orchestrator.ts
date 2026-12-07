@@ -253,6 +253,39 @@ const LLM_BUDGET_RESERVE_MS = 1_500;
 /** Berapa kali mencoba ulang saat timeout/HTTP 5xx sebelum menyerah. */
 const LLM_MAX_RETRIES = 1;
 
+/**
+ * Model untuk SATU retry sesudah timeout.
+ *
+ * Audit ai_retry_audit 7 Nov–6 Des 2026: setiap retry Front Office memakai
+ * model yang sama dengan prompt yang sama, tapi hanya mendapat sisa anggaran
+ * 3,9–7,4 detik setelah panggilan pertama habis 10 detik — dan SEMUANYA
+ * timeout lagi. Model lite di gateway yang sama menjawab prompt yang sama
+ * jauh lebih cepat, jadi retry punya peluang selesai.
+ *
+ * `AI_RETRY_MODEL=off` mematikan pergantian. Hanya berlaku untuk model
+ * `google/*` (gateway Lovable); model lain di-retry apa adanya.
+ */
+export const DEFAULT_RETRY_MODEL = "google/gemini-2.5-flash-lite";
+let retryModelRejected = false;
+
+export function resolveRetryConfig(
+  config: AiClientConfig,
+  reason: string,
+  env: Record<string, string | undefined> = process.env,
+): AiClientConfig {
+  if (reason !== "timeout" || retryModelRejected) return config;
+  const raw = env.AI_RETRY_MODEL?.trim();
+  if (raw && /^(off|none|false|0)$/i.test(raw)) return config;
+  const model = raw || DEFAULT_RETRY_MODEL;
+  if (!config.model?.startsWith("google/") || model === config.model) return config;
+  return { ...config, model };
+}
+
+/** Untuk tes: pulihkan status "model retry ditolak gateway". */
+export function resetRetryModelState(): void {
+  retryModelRejected = false;
+}
+
 /** True bila sisa anggaran tidak cukup untuk satu panggilan LLM lagi. */
 export function shouldAbandonLlmRound(deadlineAt?: number): boolean {
   return resolveCallTimeoutMs(deadlineAt) === null;
@@ -346,6 +379,7 @@ async function callLlm(
   deadlineAt?: number,
 ): Promise<{ response: LlmResponse | null; retries: Array<{ attempt: number; reason: string; latency_ms: number }> }> {
   const retries: Array<{ attempt: number; reason: string; latency_ms: number }> = [];
+  let callConfig = config;
   for (let attempt = 0; attempt <= LLM_MAX_RETRIES; attempt++) {
     const timeoutMs = resolveCallTimeoutMs(deadlineAt);
     if (timeoutMs === null) {
@@ -357,10 +391,17 @@ async function callLlm(
     }
 
     const t0 = Date.now();
-    const r = await callLlmOnce(config, messages, agent, tools, signal, timeoutMs);
+    const r = await callLlmOnce(callConfig, messages, agent, tools, signal, timeoutMs);
     if (r.ok) return { response: r.data, retries };
     const latency_ms = Date.now() - t0;
     retries.push({ attempt, reason: r.reason, latency_ms });
+    const onRetryModel = callConfig.model !== config.model;
+    if (onRetryModel && (r.reason === "http_400" || r.reason === "http_404")) {
+      // Gateway menolak model retry: jangan pakai lagi di isolate ini.
+      retryModelRejected = true;
+      console.warn(`[MultiAgent][${agent.key}] model retry ${callConfig.model} ditolak (${r.reason}) — dimatikan`);
+      return { response: null, retries };
+    }
     if (!r.retriable) {
       // ── Failover kredit: bila gateway Lovable menolak karena kredit
       // (402/403) dan OPENAI_API_KEY tersedia, coba SATU kali lewat OpenAI
@@ -402,7 +443,11 @@ async function callLlm(
         console.warn(`[MultiAgent][${agent.key}] lewati retry LLM — sisa anggaran tidak cukup`);
         return { response: null, retries };
       }
-      console.warn(`[MultiAgent][${agent.key}] retry LLM (attempt ${attempt + 1}) — reason: ${r.reason}`);
+      callConfig = resolveRetryConfig(config, r.reason);
+      console.warn(
+        `[MultiAgent][${agent.key}] retry LLM (attempt ${attempt + 1}) — reason: ${r.reason}` +
+          (callConfig.model !== config.model ? `, model ${callConfig.model}` : ""),
+      );
       await new Promise((res) => setTimeout(res, BACKOFF_MS));
     }
   }

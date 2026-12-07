@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-07 — WhatsApp bot: staff alerts, LLM retry, training examples
+
+From the WhatsApp log review (2 Nov – 7 Dec 2026).
+
+- **Staff alerts.** All 32 WhatsApp alerts to staff in the last 30 days failed with Meta 131047/131026 (outside the 24-hour window). New booking, booking expired, booking updated, complaint and booking-stuck alerts now also send an app push, once per event. Every staff WhatsApp alert without its own template now uses the generic handoff template when `WHATSAPP_STAFF_HANDOFF_TEMPLATE_NAME` is set (body: `{{1}}` reason, `{{2}}` guest name, `{{3}}` phone, `{{4}}` message). **Action:** create and approve that Utility template in Meta, then set the env (and `WHATSAPP_STAFF_BOOKING_TEMPLATE_NAME` for the booking template). Without it, WhatsApp to staff still fails outside the 24-hour window; push still arrives.
+- **LLM retry.** After a timeout, the single retry uses `google/gemini-2.5-flash-lite` (override with `AI_RETRY_MODEL`, `off` disables). Every same-model retry in `ai_retry_audit` timed out again.
+- **Training examples.** Positive examples were never used (0 of 2,903 replies): the 0.72 cosine threshold was never reached. Candidates now start at raw similarity 0.5 and must score 0.62 after rerank (`TRAINING_MIN_SIM`, `TRAINING_MIN_FINAL_SCORE`). Logs print the top raw score when nothing passes. Negative examples keep 0.72.
+- **Date parsing.** "chek-in nya tanggal 11 cek-out nya tgl 12" (labels, no month) is now parsed instead of falling to the LLM.
+- **Copy.** A one-room "combination" no longer says no single room fits. A second closing ("Terima kasih" then "Siap") is not repeated.
+
 ## 2026-10-09 — Telegram AI chat removed
 
 Removed the Telegram AI chat bot: `/api/telegram`, `/api/telegram/$agentKey`, Admin → Telegram (bots, linking, group bindings), the settings bot-token field, and the chat services. Staff alerts stay on WhatsApp and push. WhatsApp guest chat, AI agents, the manager notifier, the conversation monitor, and push are unchanged.
