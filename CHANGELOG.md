@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-07 — Guest retention: waitlist, follow-up, payment reminder, demand alert
+
+From the conversation review (2 Nov – 7 Dec 2026): of 57 guests who asked about rooms or prices, 32 conversations ended "full" (graduation and holiday dates), 27 went quiet after a price with no follow-up, and 2 WhatsApp bookings expired unpaid.
+
+- **Waitlist.** The sold-out reply now tells the guest their number is on the waitlist for those dates, and the thread gets a tag such as `daftar-tunggu 2026-12-11→2026-12-12 4 tamu` (visible in the admin inbox). The tag is only written when the dates in the reply match the conversation slots. When rooms open (cancellation, expiry, stop sell lifted), the guest gets one message; if they have not chatted in 24 hours, staff get a push to contact them. Past dates are dropped.
+- **High demand.** When 3+ different guests asked about a night in the last 14 days and 3 or fewer rooms are left, staff get one push per night suggesting a higher rate (set it in Admin → pricing calendar or with the WhatsApp price command). Prices are not changed automatically.
+- **Booking nudge.** A "thank you" after a price gets one booking prompt instead of the plain closing. If a guest goes quiet 2+ hours after a price (and did not get that prompt), the bot sends one follow-up within the 24-hour window, never between 21.00 and 08.00 WIB, and not when an admin is in the chat, a booking exists, a booking flow is running, or AI is paused.
+- **Payment reminder.** About 25 minutes before an unpaid transfer booking expires (1-hour hold), the guest gets one reminder with the booking code, deadline (WIB) and amount (full for 1–2 nights, 50% deposit for 3+). Pay-at-check-in bookings are skipped.
+- All four run from `/api/cron/guest-retention` every 5 minutes. **Action:** after deploy, schedule it with `supabase/migrations/20261207180000_cron_guest_retention.sql`.
+
 ## 2026-12-07 — Staff alerts: app push only
 
 Staff alerts no longer go to WhatsApp by default; they go to the staff app as push notifications. The owner chose app-only over setting up Meta Utility templates.

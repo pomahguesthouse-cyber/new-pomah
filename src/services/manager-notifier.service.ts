@@ -403,6 +403,24 @@ async function fanOut(
   await Promise.all(tasks);
 }
 
+/**
+ * Push staf "perlu tindakan" dari fitur lain (daftar tunggu, permintaan tinggi).
+ * Sekali per `dedupeKey`. Memakai event `admin_handoff` karena kolom
+ * `notification_logs.event_type` dibatasi CHECK constraint.
+ */
+export async function notifyStaffAction(
+  db: Db,
+  input: { dedupeKey: string; message: string; url?: string | null; relatedId?: string | null },
+): Promise<boolean> {
+  return enqueueStaffPushOnce(db, {
+    eventType: "admin_handoff",
+    dedupeKey: input.dedupeKey,
+    message: input.message,
+    url: input.url ?? "/admin/notifications",
+    relatedId: input.relatedId ?? null,
+  });
+}
+
 const RELATED_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**

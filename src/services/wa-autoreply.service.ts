@@ -44,6 +44,14 @@ import { findTrainingSignals } from "@/services/training-retrieval.service";
 import { shouldSkipSopRetrieval } from "@/ai/router/message-gates";
 import { runDeferred } from "@/lib/cf-context";
 import { checkRoomAvailability } from "@/tools/availability.tool";
+import {
+  THANKS_WITH_BOOKING_CTA_REPLY,
+  hasOpenQuote,
+  isSoldOutReply,
+  lastBotReplyWasClosing,
+  mentionsWaitlist,
+} from "@/services/guest-retention.service";
+import { registerWaitlistForThread } from "@/services/guest-retention-store";
 import { retrieveRelevantSopContext } from "@/ai/rag.service";
 import { getBookingState, isBookingConfirmationMessage } from "@/ai/state-machine/booking-machine";
 import { STAFF_REPLY_SILENCE_MS, staffSilenceUntil } from "@/services/wa-autoreply/staff-silence";
@@ -1965,7 +1973,15 @@ export async function executeAutoreplyForPhone(
       mode: "early",
       ...faqArrivalContext(),
     });
-    if (fastFaq && fastFaq.intent === "thanks" && repeatsLastBotReply(fastFaq.reply, rollingMessages)) {
+    // Harga sudah dikirim dan belum ada booking: penutup membawa satu ajakan booking.
+    if (fastFaq && fastFaq.intent === "thanks" && hasOpenQuote(rollingMessages)) {
+      fastFaq.reply = THANKS_WITH_BOOKING_CTA_REPLY;
+    }
+    if (
+      fastFaq &&
+      fastFaq.intent === "thanks" &&
+      (repeatsLastBotReply(fastFaq.reply, rollingMessages) || lastBotReplyWasClosing(rollingMessages))
+    ) {
       // Penutup sudah terkirim tepat sebelumnya ("Terima kasih" lalu "Siap"):
       // jangan kirim kalimat penutup yang sama dua kali (log 7 Des 2026).
       await quickAck.beforeReplySend();
@@ -3186,6 +3202,19 @@ export async function executeAutoreplyForPhone(
 
   } catch (e) {
     console.warn("[Autoreply] Dedup check failed (continuing):", e);
+  }
+
+  // Balasan "penuh" menyebut daftar tunggu → catat tanggalnya di tag thread.
+  if (!isManager && c.thread_id && isSoldOutReply(finalReply) && mentionsWaitlist(finalReply)) {
+    const memSlots = (((bookingState as any)?.slots ?? null) as Record<string, unknown> | null);
+    deferAfterReply("Autoreply.waitlist", () =>
+      registerWaitlistForThread(supabaseAdmin as any, {
+        threadId: c.thread_id,
+        phone,
+        reply: finalReply,
+        memSlots,
+      }),
+    );
   }
 
   const agentKey = orchResult?.agentKey ?? "front-office";

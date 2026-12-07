@@ -20,6 +20,7 @@
  */
 
 import { isDateString, nextDay, fmtDateID, todayWIB } from "@/lib/date";
+import { soldOutReplyWithWaitlist } from "@/services/guest-retention.service";
 // Parser tanggal Indonesia dipakai bersama dengan jalur WhatsApp & state
 // machine (audit 7 Agu 2026 — B6). Sebelumnya file ini punya ID_MONTHS +
 // coerceDate sendiri yang TIDAK menaikkan tahun untuk bulan yang sudah lewat
@@ -584,12 +585,12 @@ export const checkRoomAvailability: ToolHandler = async (
   let instructionToAgent: string | undefined;
 
   if (availabilityStatus === "sold_out") {
-    replyToGuest =
-      `Maaf Kak, untuk tanggal ${periode} seluruh kamar kami sudah penuh. ` +
-      "Terima kasih sudah menghubungi Pomah Guesthouse 🙏";
+    // Kalimat daftar tunggu juga penanda bagi autoreply untuk mencatat nomor
+    // tamu (tag thread) — lihat guest-retention.service.ts.
+    replyToGuest = soldOutReplyWithWaitlist(periode);
     instructionToAgent =
-      "HASIL FINAL SOLD_OUT. Kirim `reply_to_guest` VERBATIM. " +
-      "JANGAN menawarkan tipe kamar lain, opsi kamar lain, tanggal lain, waitlist, atau pertanyaan lanjutan. " +
+      "HASIL FINAL SOLD_OUT. Kirim `reply_to_guest` VERBATIM (termasuk kalimat daftar tunggu). " +
+      "JANGAN menawarkan tipe kamar lain, opsi kamar lain, tanggal lain, atau pertanyaan lanjutan. " +
       "Tanggal alternatif hanya boleh dicek jika tamu memintanya secara eksplisit pada pesan berikutnya.";
   } else if (availabilityStatus === "insufficient_capacity") {
     const daftar = inventoriTersedia
