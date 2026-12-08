@@ -741,6 +741,8 @@ function storageClient(failBucket = false) {
   assert.match(summary, /threadSummaryRefreshDue/);
   assert.equal(summary.includes("getWaitUntil"), false);
   assert.match(summary, /await refreshStaleThreadSummaries/);
+  assert.match(summary, /\.gte\("last_message_at", activeSince\)/, "cron ringkasan hanya untuk thread aktif");
+  assert.match(summary, /SUMMARY_REFRESH_ACTIVE_WINDOW_MS = 14 \* 24 \* 60 \* 60 \* 1000/);
   const server = fs.readFileSync("src/server.ts", "utf8");
   assert.match(server, /\/api\/cron\/wa-summary-refresh/);
 }
