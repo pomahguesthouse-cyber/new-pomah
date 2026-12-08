@@ -2,8 +2,13 @@ import { createFileRoute } from "@tanstack/react-router";
 
 
 // Endpoint health check ringan: verifikasi koneksi Supabase, ekstensi pgvector,
-// dan model embedding via Lovable AI Gateway. Dipakai webhook untuk pre-flight check
-// sebelum memproses pesan. Tidak menulis data, tidak mengembalikan PII.
+// dan model embedding via Lovable AI Gateway. Tidak menulis data, tidak
+// mengembalikan PII.
+//
+// Hemat kredit: endpoint ini publik, jadi pemanggilan embedding (berbayar) TIDAK
+// dijalankan secara default — hanya dengan `?deep=1`, dan hasilnya di-cache
+// EMBEDDING_CHECK_TTL_MS per isolate. Uptime monitor / bot yang memukul URL ini
+// berkali-kali tidak lagi menghabiskan kredit AI.
 
 type CheckStatus = "ok" | "fail" | "skipped";
 
@@ -95,6 +100,21 @@ async function checkPgvector(): Promise<CheckResult> {
   }
 }
 
+export const EMBEDDING_CHECK_TTL_MS = 10 * 60 * 1000;
+let embeddingCache: { at: number; result: CheckResult } | null = null;
+
+async function checkEmbeddingCached(deep: boolean): Promise<CheckResult> {
+  if (!deep) {
+    return { status: "skipped", latencyMs: 0, detail: "pakai ?deep=1 untuk cek embedding" };
+  }
+  if (embeddingCache && Date.now() - embeddingCache.at < EMBEDDING_CHECK_TTL_MS) {
+    return { ...embeddingCache.result, detail: `${embeddingCache.result.detail ?? ""} (cached)`.trim() };
+  }
+  const result = await checkEmbedding();
+  embeddingCache = { at: Date.now(), result };
+  return result;
+}
+
 async function checkEmbedding(): Promise<CheckResult> {
   const apiKey = process.env.LOVABLE_API_KEY?.trim();
   if (!apiKey) {
@@ -137,16 +157,17 @@ async function checkEmbedding(): Promise<CheckResult> {
 export const Route = createFileRoute("/api/public/health-check")({
   server: {
     handlers: {
-      GET: async () => {
+      GET: async ({ request }) => {
+        const deep = new URL(request.url).searchParams.get("deep") === "1";
         const [supabase, pgvector, embedding] = await Promise.all([
           checkSupabase(),
           checkPgvector(),
-          checkEmbedding(),
+          checkEmbeddingCached(deep),
         ]);
 
         const ok =
           supabase.status === "ok" &&
-          embedding.status === "ok" &&
+          embedding.status !== "fail" &&
           pgvector.status !== "fail";
 
         const body: HealthResponse = {
