@@ -37,7 +37,16 @@ export const runContentDiscovery = createServerFn({ method: "POST" })
       extra_keywords: z.string().max(200).optional(),
     }).parse(d),
   )
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    // Tool konten (discover_semarang_content, dll.) dibatasi peran super_admin.
+    // Tanpa managerRole, semua tool ditolak RBAC dan tidak ada entri yang tersimpan.
+    const { data: isAdmin } = await (context.supabase as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: boolean | null }>;
+    }).rpc("has_role", { _user_id: context.userId, _role: "admin" });
+    if (!isAdmin) {
+      return { ok: false as const, error: "Hanya admin yang dapat menjalankan Content Discovery." };
+    }
+
     const { prop, llm } = await resolveLlm();
     if (!llm) return { ok: false as const, error: "AI API key belum dikonfigurasi." };
 
@@ -51,6 +60,7 @@ export const runContentDiscovery = createServerFn({ method: "POST" })
     const result = await runMultiAgentOrchestration({
       phone:     "admin:content-discovery",
       isManager: true,
+      managerRole: "super_admin",
       messages:  [
         { direction: "in", body: `Tolong delegasikan ke Content Manager: ${instruction}` },
       ],
