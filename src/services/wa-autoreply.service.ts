@@ -54,7 +54,12 @@ import {
 import { registerWaitlistForThread } from "@/services/guest-retention-store";
 import { retrieveRelevantSopContext } from "@/ai/rag.service";
 import { getBookingState, isBookingConfirmationMessage } from "@/ai/state-machine/booking-machine";
-import { STAFF_REPLY_SILENCE_MS, staffSilenceUntil } from "@/services/wa-autoreply/staff-silence";
+import {
+  latestAiResumeAt,
+  resolveStaffSilenceMs,
+  staffSilenceUntil,
+} from "@/services/wa-autoreply/staff-silence";
+import { ADMIN_HANDOFF_PAUSE_MS } from "@/services/wa-autoreply/admin-handoff";
 import { planPaymentProofGuestReply } from "@/services/wa-inbound-media";
 import { buildPropertyFaqReply, ensureLocationCorrection } from "@/services/property-faq";
 import {
@@ -901,16 +906,37 @@ export async function executeAutoreplyForPhone(
   const isManager = mode === "admin";
   if (!isManager && c.thread_id) {
     try {
-      const since = new Date(Date.now() - STAFF_REPLY_SILENCE_MS).toISOString();
+      // Jendela diam mengikuti setelan AI Lab (bukan konstanta 1 jam). Ambil
+      // outbound sejauh jeda handoff supaya perintah /ai staf ikut terbaca.
+      const silenceMs = await resolveStaffSilenceMs(supabaseAdmin as any);
+      const lookbackMs = Math.max(silenceMs, ADMIN_HANDOFF_PAUSE_MS);
+      const since = new Date(Date.now() - lookbackMs).toISOString();
       const { data: recentOut } = await (supabaseAdmin as any)
         .from("whatsapp_messages")
-        .select("direction, sent_at, metadata")
+        .select("direction, sent_at, metadata, body")
         .eq("thread_id", c.thread_id)
         .eq("direction", "out")
         .gte("sent_at", since);
-      const silenceUntil = staffSilenceUntil(
-        (recentOut ?? []) as Array<{ direction?: string; sent_at?: string; metadata?: unknown }>,
-      );
+      const outRows = (recentOut ?? []) as Array<{ direction?: string; sent_at?: string; metadata?: unknown; body?: string }>;
+      // Staf mengetik /ai di chat tamu → akhiri jeda handoff yang masih berjalan.
+      const resumeAt = latestAiResumeAt(outRows);
+      if (resumeAt !== null) {
+        try {
+          const { data: th } = await (supabaseAdmin as any)
+            .from("whatsapp_threads")
+            .select("ai_paused_until")
+            .eq("id", c.thread_id)
+            .maybeSingle();
+          const pausedUntil = (th as { ai_paused_until?: string | null } | null)?.ai_paused_until ?? null;
+          if (pausedUntil && Date.parse(pausedUntil) > resumeAt) {
+            await (supabaseAdmin as any).from("whatsapp_threads").update({ ai_paused_until: null }).eq("id", c.thread_id);
+            console.info(`[Autoreply] /ai dari staf — jeda bot diakhiri untuk ${phone.slice(-6)}`);
+          }
+        } catch (resumeErr) {
+          console.warn("[Autoreply] /ai resume failed (non-fatal):", resumeErr);
+        }
+      }
+      const silenceUntil = staffSilenceUntil(outRows, Date.now(), silenceMs);
       if (silenceUntil) {
         // Insiden Syahrul Alwi 5 Nov 2026: admin kirim "sudah terima pembayaran"
         // SEBELUM ada row bookings → staff silence 1 jam. Tamu balas "sudah sesuai"
