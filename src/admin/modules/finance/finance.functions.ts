@@ -1,6 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import {
+  cashReceivedInPeriod,
+  EXCLUDED_BOOKING_STATUS_FILTER,
+  roomsInBooking,
+  wibCreatedRange,
+} from "@/admin/modules/finance/finance-calc";
 
 /**
  * Laporan keuangan gaya hotel:
@@ -70,16 +76,18 @@ export const getFinanceReport = createServerFn({ method: "GET" })
     const { supabase } = context;
     const { from, to } = data;
 
-    // Booking yang berpotensi menyentuh periode: check_out > from dan check_in <= to
-    const [bookingsRes, roomsRes, expensesRes] = await Promise.all([
+    // Booking yang berpotensi menyentuh periode: check_out > from dan check_in <= to.
+    // Batal & kedaluwarsa (belum bayar, auto-expire) bukan pendapatan.
+    const created = wibCreatedRange(from, to);
+    const [bookingsRes, roomsRes, expensesRes, cashRes] = await Promise.all([
       supabase
         .from("bookings")
         .select(
-          "id, reference_code, check_in, check_out, nights, nightly_rate, total_amount, paid_amount, status, source, payment_status, created_at, guests(full_name)",
+          "id, reference_code, check_in, check_out, nights, nightly_rate, total_amount, paid_amount, status, source, payment_status, created_at, guests(full_name), booking_rooms(booking_status)",
         )
         .lte("check_in", to)
         .gt("check_out", from)
-        .neq("status", "cancelled"),
+        .not("status", "in", EXCLUDED_BOOKING_STATUS_FILTER),
       supabase.from("rooms").select("id"),
       supabase
         .from("expenses")
@@ -87,6 +95,13 @@ export const getFinanceReport = createServerFn({ method: "GET" })
         .gte("expense_date", from)
         .lte("expense_date", to)
         .order("expense_date", { ascending: false }),
+      // Kas: booking yang DIBUAT di periode ini, berapa pun tanggal menginapnya.
+      supabase
+        .from("bookings")
+        .select("created_at, paid_amount, status")
+        .gte("created_at", created.gte)
+        .lt("created_at", created.lt)
+        .not("status", "in", EXCLUDED_BOOKING_STATUS_FILTER),
     ]);
 
     const bookings = bookingsRes.data ?? [];
@@ -109,24 +124,19 @@ export const getFinanceReport = createServerFn({ method: "GET" })
     for (const b of bookings) {
       const nights = b.nights && b.nights > 0 ? b.nights : nightsOf(b.check_in, b.check_out);
       const perNight = Number(b.total_amount ?? 0) / nights;
+      const rooms = roomsInBooking((b as { booking_rooms?: Array<{ booking_status?: string | null }> }).booking_rooms);
       for (const d of daysBetween(b.check_in, b.check_out)) {
         if (d === b.check_out) continue; // malam terakhir tidak dihitung
         if (!dailyRevenue.has(d)) continue;
         dailyRevenue.set(d, (dailyRevenue.get(d) ?? 0) + perNight);
-        dailyRoomNights.set(d, (dailyRoomNights.get(d) ?? 0) + 1);
+        dailyRoomNights.set(d, (dailyRoomNights.get(d) ?? 0) + rooms);
         accrualRevenue += perNight;
-        roomNightsSold += 1;
+        roomNightsSold += rooms;
       }
     }
 
-    // ── Kas: uang diterima, diakui pada tanggal booking dibuat ───────────────
-    let cashRevenue = 0;
-    for (const b of bookings) {
-      const createdDate = String(b.created_at ?? "").slice(0, 10);
-      if (createdDate >= from && createdDate <= to) {
-        cashRevenue += Number(b.paid_amount ?? 0);
-      }
-    }
+    // ── Kas: uang diterima, diakui pada tanggal booking dibuat (WIB) ─────────
+    const cashRevenue = cashReceivedInPeriod(cashRes.data ?? [], from, to);
 
     // ── Pengeluaran ──────────────────────────────────────────────────────────
     const expenseByCategory: Record<string, number> = {};
