@@ -564,6 +564,13 @@ export const setAiMode = createServerFn({ method: "POST" })
         console.warn("[Admin WhatsApp] gagal menutup tiket handoff:", e);
       }
       try {
+        // Balasan staf sebelum tombol ini ditekan tidak lagi membuat bot diam.
+        const { releaseStaffSilence } = await import("@/services/wa-autoreply/staff-silence");
+        await releaseStaffSilence(supabaseAdmin as any, data.threadId);
+      } catch (e) {
+        console.warn("[Admin WhatsApp] gagal melepas jeda balasan staf:", e);
+      }
+      try {
         const { clearHumanHandoffForThread } = await import("@/services/frustration-detector");
         await clearHumanHandoffForThread(context.supabase as any, data.threadId);
       } catch (e) {

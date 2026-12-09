@@ -31,19 +31,115 @@ export type SilenceMessage = {
   direction?: string | null;
   sent_at?: string | null;
   metadata?: unknown;
+  body?: string | null;
 };
 
-/** ISO akhir diam, atau null bila tidak ada balasan staf dalam jendela. */
-export function staffSilenceUntil(messages: SilenceMessage[], now = Date.now()): string | null {
-  const cutoff = now - STAFF_REPLY_SILENCE_MS;
+/**
+ * Penanda di metadata pesan staf: "Kembalikan ke AI" sudah ditekan setelah
+ * pesan ini, jadi pesan ini tidak lagi membuat bot diam.
+ */
+export const SILENCE_RELEASED_KEY = "silence_released_at";
+
+/** Perintah staf di chat tamu untuk menyalakan bot lagi. */
+export function isAiResumeCommand(body: unknown): boolean {
+  return typeof body === "string" && body.trim().toLowerCase() === "/ai";
+}
+
+function isReleased(metadata: unknown): boolean {
+  const md = asMeta(metadata);
+  return !!md && typeof md[SILENCE_RELEASED_KEY] === "string";
+}
+
+/** Waktu perintah /ai staf terbaru (ms), atau null. */
+export function latestAiResumeAt(messages: SilenceMessage[], now = Date.now()): number | null {
+  let latest: number | null = null;
+  for (const m of messages) {
+    if (m.direction !== "out" || !isAiResumeCommand(m.body)) continue;
+    if (!isStaffOutboundMetadata(m.metadata)) continue;
+    const sent = Date.parse(m.sent_at ?? "");
+    if (!Number.isFinite(sent) || sent > now) continue;
+    if (latest === null || sent > latest) latest = sent;
+  }
+  return latest;
+}
+
+/**
+ * ISO akhir diam, atau null bila tidak ada balasan staf dalam jendela.
+ *
+ * `windowMs` = setelan "auto-pause setelah balasan staf" di AI Lab (0 = mati).
+ * Pesan staf yang sudah dilepas lewat "Kembalikan ke AI", dan pesan staf yang
+ * terkirim sebelum/bersamaan perintah /ai, tidak dihitung.
+ */
+export function staffSilenceUntil(
+  messages: SilenceMessage[],
+  now = Date.now(),
+  windowMs: number = STAFF_REPLY_SILENCE_MS,
+): string | null {
+  if (!(windowMs > 0)) return null;
+  const cutoff = now - windowMs;
+  const resumeAt = latestAiResumeAt(messages, now);
   let latest: number | null = null;
   for (const message of messages) {
     if (message.direction !== "out") continue;
     if (!isStaffOutboundMetadata(message.metadata)) continue;
+    if (isReleased(message.metadata)) continue;
     const sent = Date.parse(message.sent_at ?? "");
     if (!Number.isFinite(sent) || sent < cutoff || sent > now) continue;
+    if (resumeAt !== null && sent <= resumeAt) continue;
     if (latest === null || sent > latest) latest = sent;
   }
   if (latest === null) return null;
-  return new Date(latest + STAFF_REPLY_SILENCE_MS).toISOString();
+  return new Date(latest + windowMs).toISOString();
+}
+
+type Db = { from: (t: string) => any };
+
+/**
+ * Jendela diam dari AI Lab (`properties.ai_lab_config.humanTakeover.autoPauseMinutes`).
+ * Tidak terbaca → default STAFF_REPLY_SILENCE_MS.
+ */
+export async function resolveStaffSilenceMs(db: Db): Promise<number> {
+  try {
+    const { data } = await db
+      .from("properties")
+      .select("ai_lab_config")
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    const minutes = Number(
+      (data as { ai_lab_config?: { humanTakeover?: { autoPauseMinutes?: unknown } } } | null)?.ai_lab_config
+        ?.humanTakeover?.autoPauseMinutes,
+    );
+    if (Number.isFinite(minutes) && minutes >= 0) return Math.round(minutes) * 60_000;
+  } catch {
+    /* pakai default */
+  }
+  return STAFF_REPLY_SILENCE_MS;
+}
+
+/**
+ * "Kembalikan ke AI": tandai balasan staf terbaru di thread ini supaya tidak
+ * lagi membuat bot diam. Mengembalikan jumlah pesan yang ditandai.
+ */
+export async function releaseStaffSilence(
+  db: Db,
+  threadId: string,
+  now = new Date(),
+  lookbackMs = 24 * 60 * 60 * 1000,
+): Promise<number> {
+  const since = new Date(now.getTime() - lookbackMs).toISOString();
+  const { data } = await db
+    .from("whatsapp_messages")
+    .select("id, metadata")
+    .eq("thread_id", threadId)
+    .eq("direction", "out")
+    .gte("sent_at", since);
+  let released = 0;
+  for (const row of (Array.isArray(data) ? data : []) as Array<{ id: string; metadata: unknown }>) {
+    if (!isStaffOutboundMetadata(row.metadata) || isReleased(row.metadata)) continue;
+    const md = { ...(asMeta(row.metadata) ?? {}), [SILENCE_RELEASED_KEY]: now.toISOString() };
+    const { error } = await db.from("whatsapp_messages").update({ metadata: md }).eq("id", row.id);
+    if (!error) released += 1;
+  }
+  return released;
 }
