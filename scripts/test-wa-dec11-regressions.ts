@@ -7,7 +7,9 @@ import { isGuestCompletedPaymentStatement, isGuestPaymentQuestion, COMPLETED_PAY
 import { planPaymentProofGuestReply, PAYMENT_PROOF_ACK_REPLY } from "../src/services/wa-inbound-media";
 import { notifyStaffAction } from "../src/services/manager-notifier.service";
 import { looksLikeBookingInquiry, looksLikeAvailabilityQuestion, shouldUseDeterministicAvailability } from "../src/services/wa-autoreply/message-parsers";
-import { hasExplicitAvailabilityInquiry, isRoomServiceMessage, planActiveRoomServiceRequest } from "../src/services/wa-autoreply/room-service-request";
+import { formatStayEcho } from "../src/lib/id-date";
+import { soldOutMatchesOwnStay } from "../src/services/wa-autoreply/existing-booking-guard";
+import { hasExplicitAvailabilityInquiry, isRoomServiceMessage, matchingAmenityLabels, planActiveRoomServiceRequest, planUnbookedAmenityReply } from "../src/services/wa-autoreply/room-service-request";
 
 // Make up sebagai fasilitas bukan izin pengunjung; MUA datang tetap pengunjung.
 for (const mode of ["early", "late"] as const) {
@@ -59,6 +61,34 @@ assert.match(servicePlan.staffMessage, /Yola.*PG-YOLA1/);
 assert.ok(servicePlan.staffMessage.includes(roomServiceMessages[0] ?? ""));
 assert.equal(planActiveRoomServiceRequest({ message: "minta bantal", hasActiveBooking: false, bookingCodes: [] }), null);
 assert.equal(planActiveRoomServiceRequest({ message: "ada kamar kosong?", hasActiveBooking: true, bookingCodes: ["PG-YOLA1"] }), null);
+
+const withTable = [{ amenities: ["AC", "WiFi", "Meja rias"] }];
+const quotedPlan = planActiveRoomServiceRequest({
+  message: roomServiceMessages[0] ?? "",
+  hasActiveBooking: true,
+  guestName: "Yola",
+  bookingCodes: ["PG-YOLA1"],
+  rooms: withTable,
+});
+assert.ok(quotedPlan);
+assert.match(quotedPlan.reply, /Meja rias/);
+assert.match(quotedPlan.reply, /kami cek terlebih dahulu/i);
+assert.doesNotMatch(quotedPlan.reply, /setrika|penuh|daftar tunggu|sudah ditaruh|pasti tersedia/i);
+assert.deepEqual(matchingAmenityLabels(roomServiceMessages[0] ?? "", [{ amenities: ["AC", "WiFi"] }]), []);
+const unbookedKnown = planUnbookedAmenityReply(roomServiceMessages[0] ?? "", withTable);
+assert.match(unbookedKnown ?? "", /Meja rias/);
+assert.doesNotMatch(unbookedKnown ?? "", /penuh|daftar tunggu|tamu tambahan/i);
+const unbookedUnknown = planUnbookedAmenityReply("Mau tanya disana ada meja dan kursi untuk make up ga ya kak?", [{ amenities: ["AC"] }]);
+assert.match(unbookedUnknown ?? "", /teruskan ke admin/i);
+assert.doesNotMatch(unbookedUnknown ?? "", /ada meja dan kursi|tamu tambahan|penuh/i);
+assert.equal(planUnbookedAmenityReply("ada hair dryer ga kak?", withTable), null);
+assert.equal(isRoomServiceMessage("nanti ada MUA datang ke kamar buat make up boleh kak?"), false);
+
+const ownEcho = formatStayEcho("2026-12-11", "2026-12-12");
+assert.equal(ownEcho, "Jumat–Sabtu, 11–12 Desember 2026");
+const ownSoldOut = soldOutReplyWithWaitlist(ownEcho);
+assert.equal(soldOutMatchesOwnStay(ownSoldOut, [{ checkIn: "2026-12-11", checkOut: "2026-12-12" }]), true);
+assert.equal(soldOutMatchesOwnStay(ownSoldOut, [{ checkIn: "2026-12-20", checkOut: "2026-12-21" }]), false);
 
 // Daftar kamar tidak boleh hilang setelah hasil ketersediaan.
 const roomList = "Masih tersedia kamar Kak.\n\nBerikut pilihan kamar yang bisa Kakak pesan untuk 1 malam:\n\n- Single: Rp150.000/malam\n- Deluxe: Rp230.000/malam\n- Grand Deluxe: Rp300.000/malam\n\nMau saya bantu bookingkan?";
