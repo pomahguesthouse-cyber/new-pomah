@@ -4,3 +4,9 @@
 - [x] Konfirmasi daftar tunggu tanpa menarik janji sebelumnya.
 - [x] Pisahkan pernyataan sudah bayar dari FAQ DP; minta bukti dan push staf.
 - [x] Tambahkan dan jalankan regresi baru serta tes terkait (12 tes, seluruh exit code 0).
+
+# Model ringkasan hemat kredit
+
+- [x] Selaraskan default ringkasan otomatis, cron, dan manual ke Flash-Lite yang tersedia, tanpa mengganti model balasan tamu.
+- [x] Jalankan regresi konfigurasi, transport, dan ringkasan; seluruh test:wa-refactor exit 0.
+- [x] Ukur perbandingan kredit dengan prompt ringkasan identik: sampel terkontrol hemat 62,6%, kedua model 3/3 valid; produksi belum diukur. Bukti dan batasan di docs/wa-summary-cost-measurement.md.

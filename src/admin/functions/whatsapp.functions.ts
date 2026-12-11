@@ -28,6 +28,7 @@ import {
 import { withSignedWhatsAppMedia } from "@/services/wa-signed-media";
 import { runDeferred } from "@/lib/cf-context";
 import { resolveHumanTakeoverMs } from "@/admin/modules/ai-lab/ai-lab.functions";
+import { DEFAULT_SUMMARY_LOVABLE_MODEL } from "@/services/wa-autoreply/summary-model";
 
 /**
  * Kolom daftar thread yang benar-benar dipakai UI inbox. Dulu `select("*")`
@@ -660,7 +661,8 @@ export const summarizeThread = createServerFn({ method: "POST" })
       .map((m) => `${m.direction === "in" ? "Guest" : "Host"}: ${m.body}`)
       .join("\n");
 
-    const summary = await callAI([
+    const { generateGatewaySummaryText } = await import("@/services/wa-autoreply/summary-gateway.server");
+    const summary = await generateGatewaySummaryText([
       {
         role: "system",
         content:
@@ -674,7 +676,7 @@ export const summarizeThread = createServerFn({ method: "POST" })
 
     let summaryJson: Record<string, string | number | boolean | null> | null = null;
     try {
-      const jsonRaw = await callAI([
+      const jsonRaw = await generateGatewaySummaryText([
         {
           role: "system",
           content:
@@ -695,7 +697,7 @@ export const summarizeThread = createServerFn({ method: "POST" })
             '}',
         },
         { role: "user", content: transcript },
-      ]);
+      ], { json: true });
       if (jsonRaw) {
         const match = jsonRaw.match(/\{[\s\S]*\}/);
         if (match) {
@@ -876,7 +878,7 @@ export const regenerateStructuredSummary = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const config = await resolvePropertyAiConfig(supabaseAdmin as any, {
-      lovableFallbackModel: "google/gemini-2.5-flash",
+      lovableFallbackModel: DEFAULT_SUMMARY_LOVABLE_MODEL,
     });
     if (!config) throw new Error("AI API key tidak tersedia.");
 

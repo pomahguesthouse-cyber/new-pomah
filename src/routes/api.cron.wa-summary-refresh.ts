@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { resolvePropertyAiConfig } from "@/services/ai-client.service";
+import { DEFAULT_SUMMARY_LOVABLE_MODEL } from "@/services/wa-autoreply/summary-model";
 import {
   SUMMARY_REFRESH_MARGIN_MS,
   threadSummaryRefreshDue,
@@ -56,7 +57,7 @@ async function refreshStaleThreadSummaries(now = new Date()): Promise<void> {
   if (candidates.length === 0) return;
 
   const config = await resolvePropertyAiConfig(supabaseAdmin as any, {
-    lovableFallbackModel: "google/gemini-2.5-flash",
+    lovableFallbackModel: DEFAULT_SUMMARY_LOVABLE_MODEL,
   });
 
   const { regenerateThreadSummary } = await import("@/services/wa-autoreply.service");

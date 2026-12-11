@@ -190,7 +190,7 @@ delete process.env.SUMMARY_AI_MODEL;
 
 // Di Lovable AI Gateway, tanpa env, perangkum default ke flash-lite (hemat kredit).
 const lovableBase = { apiKey: "k", baseUrl: "https://ai.gateway.lovable.dev/v1", model: "google/gemini-3-flash-preview" };
-assert.equal(resolveSummaryConfig(lovableBase).model, "google/gemini-2.5-flash-lite", "gateway Lovable → default flash-lite");
+assert.equal(resolveSummaryConfig(lovableBase).model, "google/gemini-3.1-flash-lite", "gateway Lovable → default flash-lite yang tersedia");
 assert.equal(resolveSummaryConfig(lovableBase).baseUrl, lovableBase.baseUrl);
 process.env.SUMMARY_AI_MODEL = "google/gemini-2.5-flash";
 assert.equal(resolveSummaryConfig(lovableBase).model, "google/gemini-2.5-flash", "env tetap menang atas default");

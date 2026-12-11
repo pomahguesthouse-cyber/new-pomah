@@ -1,5 +1,7 @@
 import type { ChatSummaryStructured } from "@/ai/chat-summary.types";
 import { chatCompletionText, LOVABLE_AI_BASE_URL } from "@/services/ai-client.service";
+import { DEFAULT_SUMMARY_LOVABLE_MODEL } from "./summary-model";
+export { DEFAULT_SUMMARY_LOVABLE_MODEL } from "./summary-model";
 import {
   parseStructuredSummary,
   SUMMARY_MAX_CHARS,
@@ -184,16 +186,13 @@ function buildIncrementalPrompt(
  *   2. bila config memakai Lovable AI Gateway → `DEFAULT_SUMMARY_LOVABLE_MODEL`
  *      (flash-lite, hemat kredit);
  *   3. selain itu (kunci OpenAI/endpoint sendiri) → model yang sama dengan agent.
- * Kalau gateway menolak model itu, panggilan pertama yang gagal mematikan
- * override untuk sisa isolate ini dan jatuh ke model utama — salah ketik nama
- * model tidak akan mematikan summarizer.
+ * Default Gateway memakai SDK tanpa fallback mahal. Override eksplisit dan
+ * endpoint sendiri tetap mengikuti jalur kompatibilitas yang sudah ada.
  */
-export const DEFAULT_SUMMARY_LOVABLE_MODEL = "google/gemini-2.5-flash-lite";
-
 let summaryModelOverrideDisabled = false;
 
 export function resolveSummaryConfig(config: SummaryAiConfig): SummaryAiConfig {
-  const envOverride = process.env.SUMMARY_AI_MODEL?.trim();
+  const envOverride = process.env['SUMMARY_AI_MODEL']?.trim();
   const onLovableGateway = config.baseUrl.replace(/\/+$/, "") === LOVABLE_AI_BASE_URL;
   const override = envOverride || (onLovableGateway ? DEFAULT_SUMMARY_LOVABLE_MODEL : "");
   if (!override || summaryModelOverrideDisabled || override === config.model) return config;
@@ -219,6 +218,17 @@ export async function generateSessionSummary(
 
   try {
     const summaryConfig = resolveSummaryConfig(config);
+    if (
+      summaryConfig.baseUrl.trim().replace(/\/+$/, "") === LOVABLE_AI_BASE_URL &&
+      summaryConfig.model === DEFAULT_SUMMARY_LOVABLE_MODEL
+    ) {
+      const { generateGatewaySummaryText } = await import("./summary-gateway.server");
+      const raw = await generateGatewaySummaryText(
+        [{ role: "user", content: prompt }],
+        { json: true, maxTokens: 700 },
+      );
+      return parseStructuredSummary(raw ?? "");
+    }
     let raw = await chatCompletionText(summaryConfig, [{ role: "user", content: prompt }], askOptions);
 
     if (raw === null && summaryConfig.model !== config.model) {
