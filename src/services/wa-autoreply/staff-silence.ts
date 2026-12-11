@@ -19,12 +19,32 @@ export function isStaffOutboundMetadata(metadata: unknown): boolean {
   const md = asMeta(metadata);
   if (!md) return false;
   if (md.is_ack === true || md.handoff_ack === true || md.is_automated === true) return false;
-  if (md.agent || md.agent_key) return false;
+  // Balasan dari inbox admin (bukan gelembung bot). Dicek sebelum pola "ai"
+  // supaya source `admin_inbox` tidak tertukar dengan balasan otomatis.
+  if (md.is_manual_admin === true) return true;
   const source = typeof md.source === "string" ? md.source : "";
-  if (/bot|autoreply|orchestrator|\bai\b/i.test(source) && md.is_native_human !== true)
-    return false;
-  if (md.is_native_human === true || source === "whatsapp_native") return true;
-  return !md.agent && !md.agent_key && md.is_automated !== true;
+  if (source === "admin_inbox" || source === "whatsapp_native" || md.is_native_human === true) return true;
+  if (md.agent || md.agent_key) return false;
+  if (/bot|autoreply|orchestrator|\bai\b/i.test(source)) return false;
+  return md.is_automated !== true;
+}
+
+/**
+ * Cek ulang tepat sebelum kirim. Jeda yang muncul setelah giliran ini mulai
+ * (staf membalas di inbox) membatalkan balasan yang sudah disusun.
+ * Kalimat handoff yang baru ditulis giliran ini tetap boleh terkirim,
+ * kecuali staf sendiri sudah berbicara di tengah giliran itu.
+ */
+export function shouldSuppressGuestSendForStaffPause(input: {
+  aiPausedUntil?: string | null;
+  now?: number;
+  handoffSentenceThisTurn?: boolean;
+  staffSpokeDuringTurn?: boolean;
+}): boolean {
+  if (input.staffSpokeDuringTurn) return true;
+  if (input.handoffSentenceThisTurn) return false;
+  const until = Date.parse(input.aiPausedUntil ?? "");
+  return Number.isFinite(until) && until > (input.now ?? Date.now());
 }
 
 export type SilenceMessage = {

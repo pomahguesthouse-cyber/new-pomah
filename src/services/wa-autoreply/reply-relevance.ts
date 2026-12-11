@@ -78,9 +78,15 @@ const PRICE_INTRO_RE = /\b(daftar harga|harga kamar|tarif kamar|price ?list|pric
 const PRICE_INTENT_RE =
   /\b(harga|harganya|tarif|price|pricelist|rate|biaya|berapa|budget|murah|mahal|diskon|promo|kamar|room|tipe|type|kosong|tersedia|available|avail|penuh|full|ready|masih\s+ada|sisa|nginep|menginap|booking|pesan)\b/i;
 
+const AVAILABILITY_OFFER_RE =
+  /\b(berikut pilihan kamar|pilihan kamar yang|kamar yang (?:masih )?tersedia|masih tersedia kamar|kamar yang bisa)\b/i;
+
 /** Hapus daftar harga yang tidak diminta di burst pesan tamu. */
 export function stripUnrequestedPriceList(reply: string, inboundBurst: string, toolsUsed: readonly string[] = []): string {
   if (toolsUsed.some((tool) => /check_room_availability|Room Availability/i.test(tool))) return reply;
+  // Janji daftar kamar bukan katalog harga yang tidak diminta. Membuang baris
+  // harganya menyisakan titik dua tanpa isi (thread 11 Des 2026).
+  if (AVAILABILITY_OFFER_RE.test(reply)) return reply;
   if (PRICE_INTENT_RE.test(inboundBurst) || mentionsExplicitDateSignal(inboundBurst) ||
       resolveRelativeDayRange(inboundBurst, new Date()) ||
       /\b(senin|selasa|rabu|kamis|jum'?at|sabtu|minggu|ahad|(?:tanggal|tgl)\.?\s*\d{1,2})\b/i.test(inboundBurst)) return reply;

@@ -56,10 +56,17 @@ import { registerWaitlistForThread } from "@/services/guest-retention-store";
 import { retrieveRelevantSopContext } from "@/ai/rag.service";
 import { getBookingState, isBookingConfirmationMessage } from "@/ai/state-machine/booking-machine";
 import {
+  isStaffOutboundMetadata,
   latestAiResumeAt,
   resolveStaffSilenceMs,
+  shouldSuppressGuestSendForStaffPause,
   staffSilenceUntil,
+  type SilenceMessage,
 } from "@/services/wa-autoreply/staff-silence";
+import {
+  replaceEmptyRoomListPromise,
+  replyPromisesRoomListWithoutItems,
+} from "@/services/wa-autoreply/empty-room-list-guard";
 import { ADMIN_HANDOFF_PAUSE_MS } from "@/services/wa-autoreply/admin-handoff";
 import { planPaymentProofGuestReply } from "@/services/wa-inbound-media";
 import { buildPropertyFaqReply, ensureLocationCorrection } from "@/services/property-faq";
@@ -3164,6 +3171,60 @@ export async function executeAutoreplyForPhone(
     console.warn("[Autoreply] adaptMediaSlotQuestion failed (non-fatal):", e);
   }
 
+  // Janji "berikut pilihan kamar:" tanpa baris kamar tidak boleh terkirim.
+  // Isi dari check_room_availability (harga kalender / harga dasar). Kalau
+  // tanggal atau stok tidak bisa dihitung, serahkan ke admin.
+  if (!isManager && replyPromisesRoomListWithoutItems(finalReply)) {
+    let replacement: string | null = null;
+    try {
+      const today = todayWIB();
+      const slots = ((bookingState as any)?.slots ?? {}) as Record<string, unknown>;
+      const inboundBodies = [
+        lastMessage,
+        ...[...rollingMessages].reverse().filter((m) => m.direction === "in").map((m) => m.body ?? ""),
+      ];
+      let parsed: { checkIn: string; checkOut: string } | null = null;
+      for (const body of inboundBodies) {
+        parsed = parseAvailabilityDateRange(body, today);
+        if (parsed) break;
+      }
+      const slotIn = typeof slots.checkIn === "string" ? slots.checkIn : null;
+      const slotOut = typeof slots.checkOut === "string" ? slots.checkOut : null;
+      const sumIn = typeof chatSummaryJson?.check_in === "string" ? chatSummaryJson.check_in : null;
+      const sumOut = typeof chatSummaryJson?.check_out === "string" ? chatSummaryJson.check_out : null;
+      const checkIn = parsed?.checkIn ?? slotIn ?? sumIn;
+      const checkOut = parsed?.checkOut ?? slotOut ?? sumOut;
+      if (checkIn && checkOut && checkOut > checkIn && checkIn >= today) {
+        const raw = await checkRoomAvailability(
+          { check_in: checkIn, check_out: checkOut },
+          {
+            supabasePublic: supabasePublic as any,
+            supabaseAdmin: supabaseAdmin as any,
+            rooms: rooms ?? [],
+            property: p,
+            today,
+            origin,
+          } as any,
+        );
+        const guests = resolveDisplayedGuests(lastMessage, slots);
+        const formatted = guests
+          ? formatAvailabilityForGuestCount(raw, guests)
+          : formatAvailabilityReply(raw, messageOpensWithGreeting(lastMessage));
+        replacement = formatted?.reply ?? null;
+      }
+    } catch (e) {
+      console.warn("[Autoreply] empty room-list rebuild failed:", e);
+    }
+    const repaired = replaceEmptyRoomListPromise(finalReply, replacement);
+    if (repaired.handoff) {
+      await startAdminHandoff("unknown_answer", lastMessage || finalReply, {});
+    }
+    console.warn(
+      `[Autoreply] empty room-list promise replaced for ${phone.slice(-6)} handoff=${repaired.handoff}`,
+    );
+    finalReply = repaired.reply;
+  }
+
   // ── Duplicate-send guard ────────────────────────────────────────────────
   // Worker bisa mati setelah WhatsApp gateway sukses tapi sebelum sempat menyimpan
   // outbound + memanggil queueComplete (zombie_timeout). Retry berikutnya
@@ -3393,6 +3454,57 @@ export async function executeAutoreplyForPhone(
   // Heartbeat berbasis kemajuan: sebelum langkah I/O terakhir (WhatsApp gateway),
   // pastikan lock masih milik worker ini walau setInterval sempat di-skip.
   if (onBeforeAttempt) await onBeforeAttempt().catch(() => {});
+
+  // Staf bisa membalas di inbox setelah giliran ini lolos pagar awal.
+  // Baca ulang jeda dan pesan staf tepat sebelum kirim.
+  if (!isManager && c.thread_id) {
+    try {
+      const { data: pauseRow } = await (supabaseAdmin as any)
+        .from("whatsapp_threads")
+        .select("ai_paused_until")
+        .eq("id", c.thread_id)
+        .maybeSingle();
+      const pausedUntil = (pauseRow as { ai_paused_until?: string | null } | null)?.ai_paused_until ?? null;
+      const since = new Date(metrics.workerStartedAt).toISOString();
+      const { data: during } = await (supabaseAdmin as any)
+        .from("whatsapp_messages")
+        .select("direction, sent_at, metadata, body")
+        .eq("thread_id", c.thread_id)
+        .eq("direction", "out")
+        .gte("sent_at", since);
+      const staffSpokeDuringTurn = ((during ?? []) as SilenceMessage[]).some((m) => {
+        if (!isStaffOutboundMetadata(m.metadata)) return false;
+        const sent = Date.parse(m.sent_at ?? "");
+        return Number.isFinite(sent) && sent >= metrics.workerStartedAt;
+      });
+      if (
+        shouldSuppressGuestSendForStaffPause({
+          aiPausedUntil: pausedUntil,
+          handoffSentenceThisTurn: adminHandoffDone,
+          staffSpokeDuringTurn,
+        })
+      ) {
+        if (outboundRowId) {
+          try {
+            await (supabaseAdmin as any)
+              .from("whatsapp_messages")
+              .update({
+                metadata: { ...outboundMetadata, send_status: "superseded", reason: "staff_pause" } as any,
+              })
+              .eq("id", outboundRowId);
+          } catch {
+            // ignore
+          }
+        }
+        console.info(`[Autoreply] Send suppressed — staff pause active for ${phone.slice(-6)}`);
+        await quickAck.beforeReplySend();
+        await finishStaffNotifies();
+        return "skipped_config";
+      }
+    } catch (e) {
+      console.warn("[Autoreply] staff pause recheck failed (non-fatal):", e);
+    }
+  }
 
   await quickAck.beforeReplySend();
   metrics.sendStartedAt = Date.now();
