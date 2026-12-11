@@ -179,7 +179,7 @@ import {
   setManagerGuestMode,
 } from "@/services/wa-autoreply/identity";
 import { parseManagerModeSwitch } from "@/services/manager-chat/confirm";
-import { hasExplicitAvailabilityInquiry, isRoomServiceMessage, planActiveRoomServiceRequest } from "@/services/wa-autoreply/room-service-request";
+import { hasExplicitAvailabilityInquiry, isRoomServiceMessage, planActiveRoomServiceRequest, planUnbookedAmenityReply } from "@/services/wa-autoreply/room-service-request";
 
 export {
   isConfiguredAdminPhone,
@@ -1705,6 +1705,16 @@ export async function executeAutoreplyForPhone(
   let activeBookingContext: string | undefined;
   let hasActiveBooking = false;
   let activeBookingCodes: string[] = [];
+  const activeStays: Array<{ checkIn: string; checkOut: string }> = [];
+  const todayIso = todayWIB();
+  const rememberStay = (checkIn: unknown, checkOut: unknown) => {
+    const ci = typeof checkIn === "string" ? checkIn : "";
+    const co = typeof checkOut === "string" ? checkOut : "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ci) || !/^\d{4}-\d{2}-\d{2}$/.test(co) || co < todayIso) return;
+    if (activeStays.some((s) => s.checkIn === ci && s.checkOut === co)) return;
+    activeStays.push({ checkIn: ci, checkOut: co });
+    hasActiveBooking = true;
+  };
   if (!isManager) {
     try {
       const { resolveActiveBookingContext } = await import("@/ai/active-booking-context");
@@ -1713,9 +1723,22 @@ export async function executeAutoreplyForPhone(
         activeBookingContext = res.block;
         hasActiveBooking = res.bookings.length > 0;
         activeBookingCodes = res.bookings.map((b) => b.reference_code || b.id);
+        for (const b of res.bookings) rememberStay(b.check_in, b.check_out);
       }
     } catch (e) {
       console.warn("[Autoreply] resolveActiveBookingContext failed (non-fatal):", e);
+    }
+    // Nomor di guests.phone (08… / 62…), bukan nama tampilan WhatsApp.
+    // Menangkap tamu in-house yang check-in-nya di luar jendela −1..+7 hari.
+    const bookedStay = await loadActiveBookingContext(
+      phone,
+      (rooms || []) as Array<{ id: string; name?: string | null }>,
+    );
+    if (bookedStay) {
+      rememberStay(bookedStay.checkIn, bookedStay.checkOut);
+      if (bookedStay.referenceCode && !activeBookingCodes.includes(bookedStay.referenceCode)) {
+        activeBookingCodes.push(bookedStay.referenceCode);
+      }
     }
   }
   const roomServicePlan = !isManager ? planActiveRoomServiceRequest({
@@ -1723,8 +1746,18 @@ export async function executeAutoreplyForPhone(
     hasActiveBooking,
     guestName: guestProfile?.full_name ?? c.display_name ?? c.guest_name ?? null,
     bookingCodes: activeBookingCodes,
+    rooms: (rooms ?? []) as Array<{ amenities?: unknown }>,
   }) : null;
   if (!reply && roomServicePlan) {
+    adoptReply(roomServicePlan.reply);
+    orchResult = {
+      agentKey: "front-office",
+      intent: "room_service_request",
+      routingConfidence: 1,
+      escalated: true,
+      toolsUsed: ["room-service-request"],
+      fastPath: true,
+    };
     activeBookingContext = [activeBookingContext, roomServicePlan.instructions].filter(Boolean).join("\n\n");
     const { notifyStaffAction } = await import("@/services/manager-notifier.service");
     staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
@@ -1732,8 +1765,30 @@ export async function executeAutoreplyForPhone(
       message: roomServicePlan.staffMessage,
       url: "/admin/whatsapp", relatedId: c.thread_id ?? null,
     }).then(() => undefined));
+  } else if (!reply && !isManager && !multiPendingInbound && lastMessage) {
+    const unbookedAmenity = planUnbookedAmenityReply(lastMessage, (rooms ?? []) as Array<{ amenities?: unknown }>);
+    if (unbookedAmenity) {
+      adoptReply(unbookedAmenity);
+      orchResult = {
+        agentKey: "front-office",
+        intent: unbookedAmenity.includes("yang tercatat") ? "amenity_from_data" : "amenity_unknown",
+        routingConfidence: 1,
+        escalated: !unbookedAmenity.includes("yang tercatat"),
+        toolsUsed: ["room-amenities"],
+        fastPath: true,
+      };
+      if (!unbookedAmenity.includes("yang tercatat")) {
+        const { notifyStaffAction } = await import("@/services/manager-notifier.service");
+        staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
+          dedupeKey: `amenity-unknown:${c.thread_id ?? phone}:${queueEntryId ?? lastMessage}`,
+          message: `Pertanyaan fasilitas belum ada di data kamar.\n${lastMessage}`,
+          url: "/admin/whatsapp",
+          relatedId: c.thread_id ?? null,
+        }).then(() => undefined));
+      }
+    }
   }
-  const { shouldSkipAvailabilityForExistingBooking } = await import(
+  const { shouldSkipAvailabilityForExistingBooking, soldOutMatchesOwnStay } = await import(
     "@/services/wa-autoreply/existing-booking-guard"
   );
   const availabilityBlocked =
@@ -3026,6 +3081,22 @@ export async function executeAutoreplyForPhone(
   const normalizedReply = normalizeBrochureReply(lastMessage, rawReply, attachName);
   let finalReply = cleanReplyBody(normalizedReply, pdfToStrip, lastMessage);
   if (roomServicePlan) finalReply = roomServicePlan.reply;
+  if (!isManager && !roomServicePlan && soldOutMatchesOwnStay(finalReply, activeStays)) {
+    const { notifyStaffAction } = await import("@/services/manager-notifier.service");
+    finalReply = "Baik Kak, untuk tanggal booking Kakak yang sudah ada permintaan ini kami teruskan ke tim ya 🙏";
+    if (orchResult) {
+      orchResult.intent = "own_stay_not_waitlist";
+      orchResult.escalated = true;
+      orchResult.toolsUsed = [...(orchResult.toolsUsed ?? []), "existing-booking-guard"];
+    }
+    staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
+      dedupeKey: `own-stay:${c.thread_id ?? phone}:${queueEntryId ?? lastMessage}`,
+      message: `Tamu sudah punya booking pada tanggal yang disebut penuh. Jangan masukkan daftar tunggu.\n${lastMessage ?? ""}`,
+      url: "/admin/whatsapp",
+      relatedId: c.thread_id ?? null,
+    }).then(() => undefined));
+    console.info(`[Autoreply] Sold-out suppressed for own stay ${phone.slice(-6)}`);
+  }
   if (!isManager && !orchResult?.fastPath) {
     // Jangan menyalin pertanyaan lama tamu & jangan kirim daftar harga yang tidak diminta.
     const burstCount = Math.max(1, countConsecutiveInbound(rollingMessages));
@@ -3354,7 +3425,7 @@ export async function executeAutoreplyForPhone(
   }
 
   // Balasan "penuh" menyebut daftar tunggu → catat tanggalnya di tag thread.
-  if (!isManager && c.thread_id && isSoldOutReply(finalReply) && mentionsWaitlist(finalReply)) {
+  if (!isManager && c.thread_id && isSoldOutReply(finalReply) && mentionsWaitlist(finalReply) && !soldOutMatchesOwnStay(finalReply, activeStays)) {
     const memSlots = (((bookingState as any)?.slots ?? null) as Record<string, unknown> | null);
     deferAfterReply("Autoreply.waitlist", () =>
       registerWaitlistForThread(supabaseAdmin as any, {

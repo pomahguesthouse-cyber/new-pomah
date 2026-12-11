@@ -105,6 +105,10 @@ const BATHROOM_TOPIC_RE =
 const VISITOR_PICKUP_TOPIC_RE =
   /\b(keluarga|teman|saudara|rombongan|orang tua|ortu).{0,80}\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung)\b|\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung).{0,80}\b(keluarga|teman|saudara|rombongan|orang tua|ortu)\b|\b(sebelum\s+check\s*[- ]?out|sebelum\s+checkout|menunggu\s+di\s+kamar)\b|\b(mua|perias|tukang\s+rias)\b.{0,80}\b(datang|dtg|masuk|ke\s+kamar)\b|\b(datang|dtg|masuk|ke\s+kamar)\b.{0,80}\b(mua|perias|tukang\s+rias)\b/i;
 
+export function isVisitorPickupTopic(message: string): boolean {
+  return VISITOR_PICKUP_TOPIC_RE.test(String(message ?? "").toLowerCase());
+}
+
 /**
  * Tamu berencana datang ke lokasi untuk survey/lihat kamar. Jangan dianggap
  * sekadar "terima kasih" atau penutup; balas dengan meminta estimasi jam.
