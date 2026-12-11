@@ -12,6 +12,12 @@ export function isRoomServiceMessage(message: string): boolean {
 
 export function hasExplicitAvailabilityInquiry(message: string): boolean {
   if (isRoomServiceMessage(message)) return false;
+  if (
+    /\bpilihan(?:nya)?\s+(?:kamar|apa|yg|yang|mana)\b/i.test(message) &&
+    !/\b(bayar|pembayaran|transfer|rekening)\b/i.test(message)
+  ) {
+    return true;
+  }
   return mentionsExplicitDateSignal(message) || /\b(?:ready|tersedia|available|availability|avail|kosong|penuh|full|masih\s+ada|sisa|harga|tarif|rate|pricelist|price\s*list|tanggal|tgl|malam\s+ini|hari\s+ini|besok|lusa|senin|selasa|rabu|kamis|jumat|sabtu|minggu)\b|\b(?:ada|cek)\s+kamar\b|\b\d{1,2}\s*[-/–]\s*\d{1,2}\b/i.test(message);
 }
 

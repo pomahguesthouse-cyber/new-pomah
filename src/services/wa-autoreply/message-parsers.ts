@@ -90,9 +90,11 @@ export function isNonAvailabilityFollowup(message: string): boolean {
 export function shouldUseDeterministicAvailability(message: string): boolean {
   const text = message.toLowerCase();
   const asksAvailability =
-    /\b(ready|tersedia|available|avail|kosong|ada kamar|ada yg|ada yang|ada untuk|masih ada|sisa kamar|kamar.*ada|ada\s+\d{1,2}\s*kamar|cek.*kamar|booking|pesan kamar|menginap)\b/i.test(
+    /\b(ready|tersedia|available|avail|kosong|ada kamar|ada yg|ada yang|ada untuk|masih ada|sisa kamar|kamar.*ada|ada\s+\d{1,2}\s*kamar|cek.*kamar|booking|pesan kamar|menginap|penuh)\b/i.test(
       text,
-    );
+    ) ||
+    (/\bpilihan(?:nya)?\s+(?:kamar|apa|yg|yang|mana)\b/i.test(text) &&
+      !/\b(bayar|pembayaran|transfer|rekening)\b/i.test(text));
   const hasDateSignal =
     mentionsExplicitDateSignal(text) ||
     /\b\d{1,2}\s*(?:-|–|—|sampai|sd|s\/d|to)\s*\d{1,2}\b/i.test(text);
@@ -327,9 +329,15 @@ export function looksLikeBookingInquiry(message: string): boolean {
     return false;
   }
   if (
-    /\b(ready|tersedia|available|avail|kosong|ada kamar|cek kamar|cek ketersediaan|booking|pesan kamar|menginap|masih ada|masih available|harga|rate|tarif|per malam|permalam)\b/i.test(
+    /\b(ready|tersedia|available|avail|kosong|ada kamar|cek kamar|cek ketersediaan|booking|pesan kamar|menginap|masih ada|masih available|harga|rate|tarif|per malam|permalam|penuh)\b/i.test(
       text,
     )
+  ) {
+    return true;
+  }
+  if (
+    /\bpilihan(?:nya)?\s+(?:kamar|apa|yg|yang|mana)\b/i.test(text) &&
+    !/\b(bayar|pembayaran|transfer|rekening)\b/i.test(text)
   ) {
     return true;
   }

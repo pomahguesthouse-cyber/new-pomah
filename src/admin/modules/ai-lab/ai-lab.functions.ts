@@ -8,7 +8,11 @@ import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { normalizeAssistantName } from "@/ai/agents/persona";
-import { STAFF_REPLY_SILENCE_MS } from "@/services/wa-autoreply/staff-silence";
+import {
+  parseAutoPauseMinutes,
+  STAFF_REPLY_SILENCE_MS,
+  staffSilenceMsFromMinutes,
+} from "@/services/wa-autoreply/staff-silence";
 
 /** Untyped client view — `ai_lab_config` is not in the generated types. */
 function db(client: unknown): SupabaseClient {
@@ -301,12 +305,11 @@ export function mergeAiLabConfig(raw: unknown): AiLabConfig {
     const y = Number(p?.y);
     if (Number.isFinite(x) && Number.isFinite(y)) nodeLayout[nid] = { x, y };
   }
-  const htMinutesRaw = Number((c.humanTakeover as { autoPauseMinutes?: unknown } | undefined)?.autoPauseMinutes);
+  const parsedMinutes = parseAutoPauseMinutes(
+    (c.humanTakeover as { autoPauseMinutes?: unknown } | undefined)?.autoPauseMinutes,
+  );
   const humanTakeover = {
-    autoPauseMinutes:
-      Number.isFinite(htMinutesRaw) && htMinutesRaw >= 0
-        ? Math.round(htMinutesRaw)
-        : STAFF_REPLY_SILENCE_MS / 60000,
+    autoPauseMinutes: parsedMinutes === null ? STAFF_REPLY_SILENCE_MS / 60000 : parsedMinutes,
   };
   return { agents, tools, trainingRag, nodeLayout, humanTakeover };
 }
@@ -315,9 +318,9 @@ export function mergeAiLabConfig(raw: unknown): AiLabConfig {
 export async function resolveHumanTakeoverMs(client: SupabaseClient): Promise<number> {
   try {
     const { data } = await client.from("properties").select("ai_lab_config").limit(1).maybeSingle();
-    const minutes = mergeAiLabConfig((data as { ai_lab_config?: unknown } | null)?.ai_lab_config)
-      .humanTakeover.autoPauseMinutes;
-    return Math.max(0, minutes) * 60000;
+    const raw = (data as { ai_lab_config?: { humanTakeover?: { autoPauseMinutes?: unknown } } } | null)
+      ?.ai_lab_config?.humanTakeover?.autoPauseMinutes;
+    return staffSilenceMsFromMinutes(parseAutoPauseMinutes(raw));
   } catch {
     return STAFF_REPLY_SILENCE_MS;
   }

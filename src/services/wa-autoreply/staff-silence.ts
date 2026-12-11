@@ -4,6 +4,30 @@
  */
 export const STAFF_REPLY_SILENCE_MS = 60 * 60 * 1000;
 
+/**
+ * Angka menit dari AI Lab. `null` = tidak di-set (bukan 0).
+ * `Number(null) === 0`, jadi null tidak boleh langsung dipakai sebagai menit.
+ */
+export function parseAutoPauseMinutes(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.round(n);
+}
+
+/**
+ * Jeda setelah balasan staf.
+ * Kosong → 60 menit. 0 = memang dimatikan.
+ * 1–59 menit dinaikkan ke 60: setelan produksi 1 menit (PR #174) membuat
+ * balasan inbox 02:44 UTC sudah kedaluwarsa saat tamu menulis 02:49.
+ * Di atas 60 menit ikut angka itu.
+ */
+export function staffSilenceMsFromMinutes(minutes: number | null): number {
+  if (minutes === null) return STAFF_REPLY_SILENCE_MS;
+  if (minutes <= 0) return 0;
+  return Math.max(minutes, STAFF_REPLY_SILENCE_MS / 60_000) * 60_000;
+}
+
 type OutboundMeta = Record<string, unknown>;
 
 function asMeta(value: unknown): OutboundMeta | null {
@@ -19,12 +43,32 @@ export function isStaffOutboundMetadata(metadata: unknown): boolean {
   const md = asMeta(metadata);
   if (!md) return false;
   if (md.is_ack === true || md.handoff_ack === true || md.is_automated === true) return false;
-  if (md.agent || md.agent_key) return false;
+  // Balasan dari inbox admin (bukan gelembung bot). Dicek sebelum pola "ai"
+  // supaya source `admin_inbox` tidak tertukar dengan balasan otomatis.
+  if (md.is_manual_admin === true) return true;
   const source = typeof md.source === "string" ? md.source : "";
-  if (/bot|autoreply|orchestrator|\bai\b/i.test(source) && md.is_native_human !== true)
-    return false;
-  if (md.is_native_human === true || source === "whatsapp_native") return true;
-  return !md.agent && !md.agent_key && md.is_automated !== true;
+  if (source === "admin_inbox" || source === "whatsapp_native" || md.is_native_human === true) return true;
+  if (md.agent || md.agent_key) return false;
+  if (/bot|autoreply|orchestrator|\bai\b/i.test(source)) return false;
+  return md.is_automated !== true;
+}
+
+/**
+ * Cek ulang tepat sebelum kirim. Jeda yang muncul setelah giliran ini mulai
+ * (staf membalas di inbox) membatalkan balasan yang sudah disusun.
+ * Kalimat handoff yang baru ditulis giliran ini tetap boleh terkirim,
+ * kecuali staf sendiri sudah berbicara di tengah giliran itu.
+ */
+export function shouldSuppressGuestSendForStaffPause(input: {
+  aiPausedUntil?: string | null;
+  now?: number;
+  handoffSentenceThisTurn?: boolean;
+  staffSpokeDuringTurn?: boolean;
+}): boolean {
+  if (input.staffSpokeDuringTurn) return true;
+  if (input.handoffSentenceThisTurn) return false;
+  const until = Date.parse(input.aiPausedUntil ?? "");
+  return Number.isFinite(until) && until > (input.now ?? Date.now());
 }
 
 export type SilenceMessage = {
@@ -106,11 +150,9 @@ export async function resolveStaffSilenceMs(db: Db): Promise<number> {
       .order("created_at", { ascending: true })
       .limit(1)
       .maybeSingle();
-    const minutes = Number(
-      (data as { ai_lab_config?: { humanTakeover?: { autoPauseMinutes?: unknown } } } | null)?.ai_lab_config
-        ?.humanTakeover?.autoPauseMinutes,
-    );
-    if (Number.isFinite(minutes) && minutes >= 0) return Math.round(minutes) * 60_000;
+    const raw = (data as { ai_lab_config?: { humanTakeover?: { autoPauseMinutes?: unknown } } } | null)
+      ?.ai_lab_config?.humanTakeover?.autoPauseMinutes;
+    return staffSilenceMsFromMinutes(parseAutoPauseMinutes(raw));
   } catch {
     /* pakai default */
   }
