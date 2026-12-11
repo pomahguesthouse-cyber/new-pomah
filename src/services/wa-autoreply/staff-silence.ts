@@ -4,6 +4,30 @@
  */
 export const STAFF_REPLY_SILENCE_MS = 60 * 60 * 1000;
 
+/**
+ * Angka menit dari AI Lab. `null` = tidak di-set (bukan 0).
+ * `Number(null) === 0`, jadi null tidak boleh langsung dipakai sebagai menit.
+ */
+export function parseAutoPauseMinutes(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.round(n);
+}
+
+/**
+ * Jeda setelah balasan staf.
+ * Kosong → 60 menit. 0 = memang dimatikan.
+ * 1–59 menit dinaikkan ke 60: setelan produksi 1 menit (PR #174) membuat
+ * balasan inbox 02:44 UTC sudah kedaluwarsa saat tamu menulis 02:49.
+ * Di atas 60 menit ikut angka itu.
+ */
+export function staffSilenceMsFromMinutes(minutes: number | null): number {
+  if (minutes === null) return STAFF_REPLY_SILENCE_MS;
+  if (minutes <= 0) return 0;
+  return Math.max(minutes, STAFF_REPLY_SILENCE_MS / 60_000) * 60_000;
+}
+
 type OutboundMeta = Record<string, unknown>;
 
 function asMeta(value: unknown): OutboundMeta | null {
@@ -126,11 +150,9 @@ export async function resolveStaffSilenceMs(db: Db): Promise<number> {
       .order("created_at", { ascending: true })
       .limit(1)
       .maybeSingle();
-    const minutes = Number(
-      (data as { ai_lab_config?: { humanTakeover?: { autoPauseMinutes?: unknown } } } | null)?.ai_lab_config
-        ?.humanTakeover?.autoPauseMinutes,
-    );
-    if (Number.isFinite(minutes) && minutes >= 0) return Math.round(minutes) * 60_000;
+    const raw = (data as { ai_lab_config?: { humanTakeover?: { autoPauseMinutes?: unknown } } } | null)
+      ?.ai_lab_config?.humanTakeover?.autoPauseMinutes;
+    return staffSilenceMsFromMinutes(parseAutoPauseMinutes(raw));
   } catch {
     /* pakai default */
   }

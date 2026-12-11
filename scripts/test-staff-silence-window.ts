@@ -9,6 +9,7 @@ import {
   releaseStaffSilence,
   resolveStaffSilenceMs,
   SILENCE_RELEASED_KEY,
+  staffSilenceMsFromMinutes,
   staffSilenceUntil,
   STAFF_REPLY_SILENCE_MS,
 } from "../src/services/wa-autoreply/staff-silence";
@@ -44,14 +45,20 @@ assert.ok(staffSilenceUntil(afterResume, now), "staf membalas lagi setelah /ai â
 const botAi = [{ direction: "out", sent_at: at(1), metadata: { agent: "front-office" }, body: "/ai" }];
 assert.equal(latestAiResumeAt(botAi, now), null);
 
-// 5. resolveStaffSilenceMs membaca AI Lab, fallback ke default.
+// 5. resolveStaffSilenceMs membaca AI Lab. 1 menit produksi tidak boleh
+// lebih pendek dari 60 menit (thread 11 Des 2026, tamu 5 menit setelah staf).
 const fakeDb = (cfg: unknown) => ({
   from: () => ({
     select: () => ({ order: () => ({ limit: () => ({ maybeSingle: async () => ({ data: { ai_lab_config: cfg } }) }) }) }),
   }),
 });
-assert.equal(await resolveStaffSilenceMs(fakeDb({ humanTakeover: { autoPauseMinutes: 1 } })), 60_000);
+assert.equal(staffSilenceMsFromMinutes(1), STAFF_REPLY_SILENCE_MS);
+assert.equal(staffSilenceMsFromMinutes(90), 90 * 60_000);
+assert.equal(staffSilenceMsFromMinutes(0), 0);
+assert.equal(staffSilenceMsFromMinutes(null), STAFF_REPLY_SILENCE_MS);
+assert.equal(await resolveStaffSilenceMs(fakeDb({ humanTakeover: { autoPauseMinutes: 1 } })), STAFF_REPLY_SILENCE_MS);
 assert.equal(await resolveStaffSilenceMs(fakeDb({ humanTakeover: { autoPauseMinutes: 0 } })), 0);
+assert.equal(await resolveStaffSilenceMs(fakeDb({ humanTakeover: { autoPauseMinutes: null } })), STAFF_REPLY_SILENCE_MS);
 assert.equal(await resolveStaffSilenceMs(fakeDb(null)), STAFF_REPLY_SILENCE_MS);
 
 // 6. releaseStaffSilence hanya menandai pesan staf yang belum dilepas.

@@ -29,7 +29,10 @@ import {
 } from "../src/services/wa-autoreply/empty-room-list-guard";
 import {
   isStaffOutboundMetadata,
+  parseAutoPauseMinutes,
+  resolveStaffSilenceMs,
   shouldSuppressGuestSendForStaffPause,
+  staffSilenceMsFromMinutes,
   staffSilenceUntil,
   STAFF_REPLY_SILENCE_MS,
 } from "../src/services/wa-autoreply/staff-silence";
@@ -115,25 +118,59 @@ assert.equal(soldInstead.handoff, false);
 assert.match(soldInstead.reply, /penuh/);
 assert.equal(replyPromisesRoomListWithoutItems(soldInstead.reply), false);
 
-const staffAt = "2026-12-11T02:43:00.000Z";
-const sendAt = Date.parse("2026-12-11T02:50:00.000Z");
+const ONE_GUEST = "1 orang si kak, kalo adanya yang untuk 2 orang gapapa";
+const PRICE_LINE_RE = /^\s*(?:[•\-*]|\d+[.)])\s*[^:\n]{2,40}:\s*Rp\s?[\d.]+/i;
+function legacyStripPriceLines(reply: string): string {
+  const lines = reply.split("\n");
+  const drop = new Set(lines.map((line, i) => (PRICE_LINE_RE.test(line) ? i : -1)).filter((i) => i >= 0));
+  return lines.filter((_, i) => !drop.has(i)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+const listed =
+  "Ternyata untuk hari Sabtu, 12 Desember 2026, masih tersedia kamar kok Kak.\n\n" +
+  "Berikut pilihan kamar yang bisa Kakak pesan untuk 1 malam:\n" +
+  "- Deluxe: Rp275.000/malam\n- Single: Rp175.000/malam\n- Family Room 222: Rp500.000/malam\n\n" +
+  "Mau saya bantu bookingkan salah satu kamarnya, Kak?";
+const blankWhereListWas = legacyStripPriceLines(listed);
+assert.match(blankWhereListWas, /1 malam:\n\nMau saya bantu bookingkan/);
+assert.doesNotMatch(blankWhereListWas, /Rp|Deluxe|Single/);
+assert.equal(stripUnrequestedPriceList(listed, ASK), listed);
+assert.equal(stripUnrequestedPriceList(listed, YES), listed);
+assert.equal(stripUnrequestedPriceList(listed, WHICH), listed);
+assert.equal(stripUnrequestedPriceList(listed, ONE_GUEST), listed);
+
 const adminInbox = { is_manual_admin: true, source: "admin_inbox", send_status: "sent" };
 assert.equal(isStaffOutboundMetadata(adminInbox), true);
 assert.equal(isStaffOutboundMetadata({ agent: "front-office", agent_key: "front-office", source: "autoreply" }), false);
-const silence = staffSilenceUntil(
-  [{ direction: "out", sent_at: staffAt, metadata: adminInbox, body: "AI nya sedang perbaikan" }],
-  sendAt,
-);
-assert.equal(silence, new Date(Date.parse(staffAt) + STAFF_REPLY_SILENCE_MS).toISOString());
+const staffRows = [
+  { direction: "out", sent_at: "2026-12-11T02:43:08.000Z", metadata: adminInbox, body: "moho ditunggu kak" },
+  { direction: "out", sent_at: "2026-12-11T02:43:17.000Z", metadata: adminInbox, body: "AI nya sedang perbaikan" },
+  { direction: "out", sent_at: "2026-12-11T02:44:19.000Z", metadata: adminInbox, body: "kakak rencana berapq orang" },
+];
+const guestAt = Date.parse("2026-12-11T02:49:44.000Z");
 assert.equal(
-  shouldSuppressGuestSendForStaffPause({ aiPausedUntil: silence, now: sendAt }),
-  true,
-  "09:50 harus batal karena jeda staf 09:43 masih berjalan",
+  staffSilenceUntil(staffRows, guestAt, 60_000),
+  null,
+  "jendela 1 menit sudah lewat pada 02:49:44",
 );
+const oneMinutePause = new Date(Date.parse("2026-12-11T02:44:19.000Z") + 60_000).toISOString();
+assert.ok(Date.parse(oneMinutePause) < guestAt, "ai_paused_until +1 menit sudah lewat, enqueue tidak tertahan");
+assert.equal(shouldSuppressGuestSendForStaffPause({ aiPausedUntil: oneMinutePause, now: guestAt }), false);
+assert.equal(parseAutoPauseMinutes(1), 1);
+assert.equal(staffSilenceMsFromMinutes(1), STAFF_REPLY_SILENCE_MS);
+const fakeDb = {
+  from: () => ({
+    select: () => ({ order: () => ({ limit: () => ({ maybeSingle: async () => ({ data: { ai_lab_config: { humanTakeover: { autoPauseMinutes: 1 } } } }) }) }) }),
+  }),
+};
+assert.equal(await resolveStaffSilenceMs(fakeDb), STAFF_REPLY_SILENCE_MS);
+const held = staffSilenceUntil(staffRows, guestAt, STAFF_REPLY_SILENCE_MS);
+assert.equal(held, new Date(Date.parse("2026-12-11T02:44:19.000Z") + STAFF_REPLY_SILENCE_MS).toISOString());
+assert.ok(held && Date.parse(held) > guestAt);
+assert.equal(shouldSuppressGuestSendForStaffPause({ aiPausedUntil: held, now: guestAt }), true);
 assert.equal(
   shouldSuppressGuestSendForStaffPause({
-    aiPausedUntil: silence,
-    now: sendAt,
+    aiPausedUntil: held,
+    now: guestAt,
     handoffSentenceThisTurn: true,
   }),
   false,
@@ -141,8 +178,8 @@ assert.equal(
 );
 assert.equal(
   shouldSuppressGuestSendForStaffPause({
-    aiPausedUntil: silence,
-    now: sendAt,
+    aiPausedUntil: held,
+    now: guestAt,
     handoffSentenceThisTurn: true,
     staffSpokeDuringTurn: true,
   }),
