@@ -103,7 +103,7 @@ const BATHROOM_TOPIC_RE =
  * pesan seperti ini sebagai guest_count / adults / children booking.
  */
 const VISITOR_PICKUP_TOPIC_RE =
-  /\b(keluarga|teman|saudara|rombongan|orang tua|ortu).{0,80}\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung)\b|\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung).{0,80}\b(keluarga|teman|saudara|rombongan|orang tua|ortu)\b|\b(sebelum\s+check\s*[- ]?out|sebelum\s+checkout|make\s*up|makeup|menunggu\s+di\s+kamar)\b/i;
+  /\b(keluarga|teman|saudara|rombongan|orang tua|ortu).{0,80}\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung)\b|\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung).{0,80}\b(keluarga|teman|saudara|rombongan|orang tua|ortu)\b|\b(sebelum\s+check\s*[- ]?out|sebelum\s+checkout|menunggu\s+di\s+kamar)\b|\b(mua|perias|tukang\s+rias)\b.{0,80}\b(datang|dtg|masuk|ke\s+kamar)\b|\b(datang|dtg|masuk|ke\s+kamar)\b.{0,80}\b(mua|perias|tukang\s+rias)\b/i;
 
 /**
  * Tamu berencana datang ke lokasi untuk survey/lihat kamar. Jangan dianggap

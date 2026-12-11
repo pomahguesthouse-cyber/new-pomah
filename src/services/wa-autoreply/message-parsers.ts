@@ -15,6 +15,7 @@ import {
   normalizeGuestMediaText,
 } from "@/lib/guest-media-request";
 import { MAX_STATED_PARTY, readGuestCount } from "@/lib/guest-party";
+import { isRoomServiceMessage } from "./room-service-request";
 
 export { mentionsExplicitDateSignal, resolveMonthName };
 
@@ -83,7 +84,7 @@ export function isPriceCalculationRequest(message: string): boolean {
  * availability sebagai rem.
  */
 export function isNonAvailabilityFollowup(message: string): boolean {
-  return isBookingProcessQuestion(message) || isPriceCalculationRequest(message);
+  return isRoomServiceMessage(message) || isBookingProcessQuestion(message) || isPriceCalculationRequest(message);
 }
 
 export function shouldUseDeterministicAvailability(message: string): boolean {
@@ -105,6 +106,7 @@ const ORDER_VERB_RE =
 export function looksLikeAvailabilityQuestion(message: string): boolean {
   const text = message.toLowerCase().replace(/\s+/g, " ").trim();
   if (!text) return false;
+  if (isRoomServiceMessage(text)) return false;
   // Insiden 18 Nov 2026 (Agus Santoso 6281181114035): "Saya pesan kamar deluxe"
   // lolos karena mengandung "pesan kamar", lalu fast-path need-dates menanyakan
   // tanggal lagi padahal tamu sedang memesan tipe yang sudah ditawarkan.

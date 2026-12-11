@@ -1,5 +1,7 @@
 # Perbaikan chatbot 11 Desember 2026
 
+- [x] Pisahkan fasilitas make up dari pengunjung dan layanan kamar dari ketersediaan; booking aktif mendapat jawaban hati-hati dan push staf; 13 tes terkait exit 0, tanpa deploy.
+
 - [x] Pertahankan daftar kamar untuk pertanyaan ketersediaan dan hasil tool.
 - [x] Konfirmasi daftar tunggu tanpa menarik janji sebelumnya.
 - [x] Pisahkan pernyataan sudah bayar dari FAQ DP; minta bukti dan push staf.

@@ -172,6 +172,7 @@ import {
   setManagerGuestMode,
 } from "@/services/wa-autoreply/identity";
 import { parseManagerModeSwitch } from "@/services/manager-chat/confirm";
+import { hasExplicitAvailabilityInquiry, isRoomServiceMessage, planActiveRoomServiceRequest } from "@/services/wa-autoreply/room-service-request";
 
 export {
   isConfiguredAdminPhone,
@@ -390,6 +391,7 @@ async function buildDeterministicAvailabilityReply(params: {
   bookingSlots?: Record<string, unknown> | null;
 }): Promise<FastFaqResult | null> {
   if (!shouldUseDeterministicAvailability(params.message)) return null;
+  if (!hasExplicitAvailabilityInquiry(params.message)) return null;
   // Perintah booking eksplisit → serahkan ke alur booking, jangan balas daftar.
   if (isExplicitBookingOrder(params.message, params.rooms ?? [])) return null;
   const today = todayWIB();
@@ -453,6 +455,7 @@ async function buildContextualBookingInquiryReply(params: {
   chatSummary?: { check_in?: unknown; check_out?: unknown; guest_count?: unknown } | null;
 }): Promise<FastFaqResult | null> {
   if (!looksLikeBookingInquiry(params.message) && !isPricelistAsk(params.message)) return null;
+  if (!hasExplicitAvailabilityInquiry(params.message)) return null;
   // Perintah booking eksplisit → serahkan ke alur booking, jangan balas daftar.
   if (isExplicitBookingOrder(params.message, params.rooms ?? [])) return null;
 
@@ -1694,6 +1697,7 @@ export async function executeAutoreplyForPhone(
   // pesan tidak ditawari cek ketersediaan (insiden SULO PG-MBGMB, 17 Okt).
   let activeBookingContext: string | undefined;
   let hasActiveBooking = false;
+  let activeBookingCodes: string[] = [];
   if (!isManager) {
     try {
       const { resolveActiveBookingContext } = await import("@/ai/active-booking-context");
@@ -1701,16 +1705,32 @@ export async function executeAutoreplyForPhone(
       if (res) {
         activeBookingContext = res.block;
         hasActiveBooking = res.bookings.length > 0;
+        activeBookingCodes = res.bookings.map((b) => b.reference_code || b.id);
       }
     } catch (e) {
       console.warn("[Autoreply] resolveActiveBookingContext failed (non-fatal):", e);
     }
   }
+  const roomServicePlan = !isManager ? planActiveRoomServiceRequest({
+    message: lastMessage,
+    hasActiveBooking,
+    guestName: guestProfile?.full_name ?? c.display_name ?? c.guest_name ?? null,
+    bookingCodes: activeBookingCodes,
+  }) : null;
+  if (!reply && roomServicePlan) {
+    activeBookingContext = [activeBookingContext, roomServicePlan.instructions].filter(Boolean).join("\n\n");
+    const { notifyStaffAction } = await import("@/services/manager-notifier.service");
+    staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
+      dedupeKey: `room-service:${c.thread_id ?? phone}:${queueEntryId ?? lastMessage}`,
+      message: roomServicePlan.staffMessage,
+      url: "/admin/whatsapp", relatedId: c.thread_id ?? null,
+    }).then(() => undefined));
+  }
   const { shouldSkipAvailabilityForExistingBooking } = await import(
     "@/services/wa-autoreply/existing-booking-guard"
   );
   const availabilityBlocked =
-    bookingActive || shouldSkipAvailabilityForExistingBooking({ message: lastMessage ?? "", hasActiveBooking });
+    isRoomServiceMessage(lastMessage) || bookingActive || shouldSkipAvailabilityForExistingBooking({ message: lastMessage ?? "", hasActiveBooking });
   if (availabilityBlocked && !bookingActive) {
     console.info(`[Autoreply] Existing booking — availability fast paths skipped for ${phone.slice(-6)}`);
   }
@@ -1901,7 +1921,7 @@ export async function executeAutoreplyForPhone(
   let facilityUnanswered: { topic: string; partialReply: string | null; missing: string[]; hasBooking: boolean } | null = null;
   // Knowledge base fasilitas per kamar (wifi, dapur, handuk, hairdryer,
   // titik check-in) — sumber tunggal. Kolom kosong → handoff admin, bukan tebakan.
-  if (!reply && !isManager && !multiPendingInbound && !wantsMedia && !deferMediaToAi && lastMessage && lastMessage.length <= 220) {
+  if (!reply && !roomServicePlan && !isManager && !multiPendingInbound && !wantsMedia && !deferMediaToAi && lastMessage && lastMessage.length <= 220) {
     try {
       const kb = await import("@/services/room-facility-kb");
       const topic = kb.detectFacilityTopic(lastMessage);
@@ -2998,6 +3018,7 @@ export async function executeAutoreplyForPhone(
   const pdfToStrip = attachUrl && /\.pdf(\?|$)/i.test(attachUrl) ? attachUrl : undefined;
   const normalizedReply = normalizeBrochureReply(lastMessage, rawReply, attachName);
   let finalReply = cleanReplyBody(normalizedReply, pdfToStrip, lastMessage);
+  if (roomServicePlan) finalReply = roomServicePlan.reply;
   if (!isManager && !orchResult?.fastPath) {
     // Jangan menyalin pertanyaan lama tamu & jangan kirim daftar harga yang tidak diminta.
     const burstCount = Math.max(1, countConsecutiveInbound(rollingMessages));

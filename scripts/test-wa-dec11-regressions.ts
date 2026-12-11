@@ -6,6 +6,59 @@ import { buildPropertyFaqReply } from "../src/services/property-faq";
 import { isGuestCompletedPaymentStatement, isGuestPaymentQuestion, COMPLETED_PAYMENT_PROOF_REQUEST } from "../src/ai/state-machine/booking-inline-answers";
 import { planPaymentProofGuestReply, PAYMENT_PROOF_ACK_REPLY } from "../src/services/wa-inbound-media";
 import { notifyStaffAction } from "../src/services/manager-notifier.service";
+import { looksLikeBookingInquiry, looksLikeAvailabilityQuestion, shouldUseDeterministicAvailability } from "../src/services/wa-autoreply/message-parsers";
+import { hasExplicitAvailabilityInquiry, isRoomServiceMessage, planActiveRoomServiceRequest } from "../src/services/wa-autoreply/room-service-request";
+
+// Make up sebagai fasilitas bukan izin pengunjung; MUA datang tetap pengunjung.
+for (const mode of ["early", "late"] as const) {
+  for (const message of [
+    "Mau tanya disana ada meja dan kursi untuk make up ga ya kak?",
+    "Ada cermin dan colokan untuk makeup?", "Lampu untuk make up ada kak?",
+  ]) assert.notEqual(buildPropertyFaqReply({ message, mode, property: {} })?.intent, "visitor_pickup_policy", message);
+  for (const message of [
+    "nanti ada MUA datang ke kamar buat make up boleh kak?",
+    "perias masuk ke kamar boleh?", "tukang rias datang boleh kak?",
+    "Keluarga datang menjemput sebelum checkout boleh kak?",
+  ]) assert.equal(buildPropertyFaqReply({ message, mode, property: {} })?.intent, "visitor_pickup_policy", message);
+}
+
+const roomServiceMessages = [
+  "Ini nanti meja kursi nya boleh minta tolong di taro kamar yg grand deluxe ga ya kak?",
+  "Atau di kamar sudah ada?",
+  "boleh minta bantal tambahan di kamar?",
+];
+for (const message of roomServiceMessages) {
+  assert.equal(looksLikeBookingInquiry(message), false, message);
+  assert.equal(looksLikeAvailabilityQuestion(message), false, message);
+  assert.equal(shouldUseDeterministicAvailability(message), false, message);
+  assert.equal(hasExplicitAvailabilityInquiry(message), false, message);
+}
+for (const item of ["meja", "kursi", "cermin", "bantal", "selimut", "guling", "handuk", "sajadah", "setrika", "hair dryer", "galon", "gelas", "colokan", "stop kontak", "kipas"]) {
+  for (const verb of ["taruh", "taro", "taroh", "ditaruh", "sediakan", "siapkan", "minta tolong", "tambahan"]) {
+    const message = `${verb} ${item} di kamar tanggal 12 ya kak`;
+    assert.equal(isRoomServiceMessage(message), true, message);
+    assert.equal(looksLikeBookingInquiry(message), false, message);
+    assert.equal(shouldUseDeterministicAvailability(message), false, message);
+    assert.equal(hasExplicitAvailabilityInquiry(message), false, message);
+  }
+}
+for (const message of ["ada kamar kosong?", "kamar grand deluxe masih ada?", "harga kamar berapa"]) {
+  assert.equal(looksLikeBookingInquiry(message), true, message);
+  assert.equal(hasExplicitAvailabilityInquiry(message), true, message);
+}
+assert.equal(hasExplicitAvailabilityInquiry("kamar grand deluxe"), false);
+assert.equal(hasExplicitAvailabilityInquiry("ada kamar kosong tanggal 12 dan boleh minta bantal?"), true);
+const servicePlan = planActiveRoomServiceRequest({
+  message: roomServiceMessages[0] ?? "", hasActiveBooking: true,
+  guestName: "Yola", bookingCodes: ["PG-YOLA1"],
+});
+assert.ok(servicePlan);
+assert.match(servicePlan.reply, /kami cek terlebih dahulu/i);
+assert.doesNotMatch(servicePlan.reply, /penuh|daftar tunggu|pasti tersedia|sudah ditaruh/i);
+assert.match(servicePlan.staffMessage, /Yola.*PG-YOLA1/);
+assert.ok(servicePlan.staffMessage.includes(roomServiceMessages[0] ?? ""));
+assert.equal(planActiveRoomServiceRequest({ message: "minta bantal", hasActiveBooking: false, bookingCodes: [] }), null);
+assert.equal(planActiveRoomServiceRequest({ message: "ada kamar kosong?", hasActiveBooking: true, bookingCodes: ["PG-YOLA1"] }), null);
 
 // Daftar kamar tidak boleh hilang setelah hasil ketersediaan.
 const roomList = "Masih tersedia kamar Kak.\n\nBerikut pilihan kamar yang bisa Kakak pesan untuk 1 malam:\n\n- Single: Rp150.000/malam\n- Deluxe: Rp230.000/malam\n- Grand Deluxe: Rp300.000/malam\n\nMau saya bantu bookingkan?";
@@ -98,6 +151,14 @@ try {
   assert.equal(pushes.length, 1);
   assert.equal(notificationRows.length, 1);
   assert.equal(notificationRows[0]?.["channel"], "push");
+  assert.equal(await notifyStaffAction(fakeDb as unknown as Parameters<typeof notifyStaffAction>[0], {
+    dedupeKey: "room-service:fake-thread:fake-entry",
+    message: servicePlan.staffMessage, url: "/admin/whatsapp",
+  }), true);
+  assert.equal(pushes.length, 2);
+  assert.equal(notificationRows.length, 2);
+  assert.equal(notificationRows[1]?.["channel"], "push");
+  assert.equal(notificationRows[1]?.["message"], servicePlan.staffMessage);
 } finally {
   globalThis.fetch = originalFetch;
   if (originalStaffWa === undefined) delete process.env["STAFF_ALERT_WHATSAPP"];
@@ -110,4 +171,9 @@ assert.ok(service.indexOf("isGuestCompletedPaymentStatement(lastMessage)") < ser
 assert.ok(service.indexOf("buildWaitlistAcknowledgement(rollingMessages)") < service.indexOf("const fastFaq = buildPropertyFaqReply"));
 assert.match(service, /stripUnrequestedPriceList\([^;]+orchResult\?\.toolsUsed/s);
 assert.match(service, /agentKey: "finance", intent: "payment"/);
-process.stdout.write("✓ Regresi 11 Desember: daftar kamar, daftar tunggu, pernyataan DP, dan push staf lulus\n");
+assert.match(service, /if \(!hasExplicitAvailabilityInquiry\(params.message\)\) return null/g);
+assert.equal(service.match(/if \(!hasExplicitAvailabilityInquiry\(params.message\)\) return null/g)?.length, 2);
+assert.match(service, /isRoomServiceMessage\(lastMessage\) \|\| bookingActive/);
+assert.match(service, /activeBookingContext = \[activeBookingContext, roomServicePlan.instructions\]/);
+assert.match(service, /if \(roomServicePlan\) finalReply = roomServicePlan.reply/);
+process.stdout.write("✓ Regresi 11 Desember: bug 1–5, layanan booking Yola, dan push staf tiruan lulus\n");
