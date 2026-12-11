@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripUnrequestedPriceList } from "../src/services/wa-autoreply/reply-relevance";
 import { buildWaitlistAcknowledgement, soldOutReplyWithWaitlist, WAITLIST_SOLD_OUT_NOTE } from "../src/services/guest-retention.service";
-import { buildPropertyFaqReply } from "../src/services/property-faq";
+import { buildPropertyFaqReply, isCheckoutKeyTopic, isKeyReturnQuestion, KEY_RETURN_REPLY } from "../src/services/property-faq";
+import { frontOfficeAgent } from "../src/ai/agents/front-office.agent";
+import type { AgentContext } from "../src/ai/agents/types";
+import { planGuestArrivalTurn } from "../src/services/wa-autoreply/arrival-time-request";
 import { isGuestCompletedPaymentStatement, isGuestPaymentQuestion, COMPLETED_PAYMENT_PROOF_REQUEST } from "../src/ai/state-machine/booking-inline-answers";
 import { planPaymentProofGuestReply, PAYMENT_PROOF_ACK_REPLY } from "../src/services/wa-inbound-media";
 import { notifyStaffAction } from "../src/services/manager-notifier.service";
@@ -10,6 +13,65 @@ import { looksLikeBookingInquiry, looksLikeAvailabilityQuestion, shouldUseDeterm
 import { formatStayEcho } from "../src/lib/id-date";
 import { soldOutMatchesOwnStay } from "../src/services/wa-autoreply/existing-booking-guard";
 import { hasExplicitAvailabilityInquiry, isRoomServiceMessage, matchingAmenityLabels, planActiveRoomServiceRequest, planUnbookedAmenityReply } from "../src/services/wa-autoreply/room-service-request";
+
+// Kunci saat check-out: satu jawaban tetap untuk early/late, tanpa jam atau biaya.
+const keyReturnMessages = [
+  "halo pak maaf ini saya mau check out kuncinya taruh mana ya?",
+  "Kak ini dah mau Ceck out ...kunci nya di tinggal di pintu atau Gm kak ???",
+  "kuncinya dikembalikan kemana kak?",
+  "kunci ditaruh dimana ya kak",
+  "mau checkout, kuncinya gimana?",
+  "where should I leave the key?",
+];
+const keyIncident = keyReturnMessages[0] ?? "";
+assert.equal(isCheckoutKeyTopic(keyIncident), true);
+assert.equal(isCheckoutKeyTopic("kuncinya diambil di mana pas check in?"), false);
+assert.equal(isCheckoutKeyTopic("kunci ditaruh dimana? ada kamar kosong?"), true);
+assert.equal(looksLikeBookingInquiry(keyIncident), false);
+assert.equal(shouldUseDeterministicAvailability(keyIncident), false);
+assert.equal(isRoomServiceMessage(keyIncident), false);
+assert.equal(planGuestArrivalTurn({ message: keyIncident, property: {} }).applies, false);
+for (const mode of ["early", "late"] as const) {
+  for (const message of keyReturnMessages) {
+    assert.equal(isKeyReturnQuestion(message), true, `${mode}: ${message}`);
+    const result = buildPropertyFaqReply({ message, mode, property: {}, greetingUsed: false });
+    assert.equal(result?.intent, "faq_key_return", `${mode}: ${message}`);
+    assert.equal(result?.reply, KEY_RETURN_REPLY, `${mode}: ${message}`);
+    assert.doesNotMatch(result?.reply ?? "", /^Halo Kak|14:00|12:00|25\.000/i, `${mode}: ${message}`);
+  }
+  for (const message of [
+    "kuncinya hilang kak",
+    "kunci kamar patah",
+    "kunci patah saat checkout, mau dikembalikan kemana?",
+    "pintunya terkunci gak bisa masuk",
+    "kuncinya diambil di mana pas check in?",
+    "datang malam kunci gimana",
+    "mau late check out jam 2, kuncinya gimana?",
+  ]) {
+    assert.notEqual(buildPropertyFaqReply({ message, mode, property: {} })?.intent, "faq_key_return", `${mode}: ${message}`);
+  }
+  for (const message of [
+    "kuncinya diambil di mana pas check in?",
+    "datang malam kunci gimana",
+    "mau late check out jam 2, kuncinya gimana?",
+    "kunci ditaruh dimana? ada kamar kosong?",
+    "mau checkout, kuncinya gimana? harga kamar berapa?",
+  ]) {
+    assert.equal(buildPropertyFaqReply({ message, mode, property: {} }), null, `${mode}: ${message}`);
+  }
+  const checkoutTime = buildPropertyFaqReply({ message: "jam check out jam berapa?", mode, property: {} });
+  assert.equal(checkoutTime?.intent, "policy_question", mode);
+}
+
+const keyReturnPrompt = frontOfficeAgent.buildSystemPrompt({
+  property: { name: "Pomah Guesthouse" },
+  rooms: [],
+  sopText: "",
+  today: "2026-12-12",
+  intent: "general",
+  lastMessage: keyReturnMessages[0],
+} as unknown as AgentContext);
+assert.ok(keyReturnPrompt.includes("KUNCI SAAT CHECK-OUT: kunci cukup dibiarkan menempel di pintu kamar; jangan minta diserahkan ke resepsionis."));
 
 // Make up sebagai fasilitas bukan izin pengunjung; MUA datang tetap pengunjung.
 for (const mode of ["early", "late"] as const) {
@@ -206,4 +268,5 @@ assert.equal(service.match(/if \(!hasExplicitAvailabilityInquiry\(params.message
 assert.match(service, /isRoomServiceMessage\(lastMessage\) \|\| bookingActive/);
 assert.match(service, /activeBookingContext = \[activeBookingContext, roomServicePlan.instructions\]/);
 assert.match(service, /if \(roomServicePlan\) finalReply = roomServicePlan.reply/);
-process.stdout.write("✓ Regresi 11 Desember: bug 1–5, layanan booking Yola, dan push staf tiruan lulus\n");
+assert.match(service, /lastMessage\.length <= 220 && !isCheckoutKeyTopic\(lastMessage\)/);
+process.stdout.write("✓ Regresi 11–12 Desember: bug 1–5, kunci check-out, layanan booking Yola, dan push staf tiruan lulus\n");

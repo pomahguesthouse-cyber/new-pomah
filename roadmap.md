@@ -1,3 +1,8 @@
+# Jawaban pengembalian kunci saat check-out
+
+- [x] Tambahkan FAQ deterministik, pengecualian check-in/komplain/multi-intent, dan prompt Front Office yang sinkron.
+- [x] Jalankan regresi kunci serta lima rangkaian tes terkait, lalu commit tanpa deploy.
+
 # Perbaikan chatbot 11 Desember 2026
 
 - [x] Pisahkan fasilitas make up dari pengunjung dan layanan kamar dari ketersediaan; booking aktif mendapat jawaban hati-hati dan push staf; 13 tes terkait exit 0, tanpa deploy.

@@ -69,7 +69,7 @@ import {
 } from "@/services/wa-autoreply/empty-room-list-guard";
 import { ADMIN_HANDOFF_PAUSE_MS } from "@/services/wa-autoreply/admin-handoff";
 import { planPaymentProofGuestReply } from "@/services/wa-inbound-media";
-import { buildPropertyFaqReply, ensureLocationCorrection } from "@/services/property-faq";
+import { buildPropertyFaqReply, ensureLocationCorrection, isCheckoutKeyTopic } from "@/services/property-faq";
 import { isGuestCompletedPaymentStatement, COMPLETED_PAYMENT_PROOF_REQUEST } from "@/ai/state-machine/booking-inline-answers";
 import {
   offeredRoomFromReply,
@@ -1983,7 +1983,7 @@ export async function executeAutoreplyForPhone(
   let facilityUnanswered: { topic: string; partialReply: string | null; missing: string[]; hasBooking: boolean } | null = null;
   // Knowledge base fasilitas per kamar (wifi, dapur, handuk, hairdryer,
   // titik check-in) — sumber tunggal. Kolom kosong → handoff admin, bukan tebakan.
-  if (!reply && !roomServicePlan && !isManager && !multiPendingInbound && !wantsMedia && !deferMediaToAi && lastMessage && lastMessage.length <= 220) {
+  if (!reply && !roomServicePlan && !isManager && !multiPendingInbound && !wantsMedia && !deferMediaToAi && lastMessage && lastMessage.length <= 220 && !isCheckoutKeyTopic(lastMessage)) {
     try {
       const kb = await import("@/services/room-facility-kb");
       const topic = kb.detectFacilityTopic(lastMessage);

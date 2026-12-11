@@ -80,7 +80,39 @@ export const FAQ_BLOCK_RE =
 
 /** Sinyal komplain/kerusakan — template FAQ dilarang menjawab keluhan. */
 export const COMPLAINT_SIGNAL_RE =
-  /\b(rusak|mati|lemot|lambat|putus|bocor|kotor|bau|berisik|bising|tidak bisa|ga bisa|gak bisa|nggak bisa|gabisa|g bisa|gbs|error|eror|bermasalah|komplain|keluhan|kecewa|baret|lecet|hilang|kemalingan|denda)\b/i;
+  /\b(rusak|patah|mati|lemot|lambat|putus|bocor|kotor|bau|berisik|bising|tidak bisa|ga bisa|gak bisa|nggak bisa|gabisa|g bisa|gbs|error|eror|bermasalah|komplain|keluhan|kecewa|baret|lecet|hilang|kemalingan|denda)\b/i;
+
+const KEY_RETURN_ACTION = String.raw`(?:taruh|taro|taroh|ditaruh|naruh|simpan|tinggal|di\s*tinggal|balikin|kembalikan|dikembalikan|serahkan|kasih|titip|dimana|di\s+mana|dmn|kemana|ke\s+mana|gimana|bagaimana|where|how|leave|put|return|hand\s+in|drop\s+off)`;
+const KEY_CHECKOUT_CONTEXT = String.raw`(?:(?:check|ceck|cek)\s*[- ]?\s*out|checkout|co|keluar|pulang)`;
+
+/** Topik penarikan/pengembalian kunci; kata "terkunci" dan "dikunci" tidak cocok. */
+export const KEY_RETURN_RE = new RegExp(
+  `(?:\\b(?:kunci(?:\\s*nya)?|keys?)\\b.{0,120}\\b(?:${KEY_RETURN_ACTION}|${KEY_CHECKOUT_CONTEXT})\\b|\\b(?:${KEY_RETURN_ACTION}|${KEY_CHECKOUT_CONTEXT})\\b.{0,120}\\b(?:kunci(?:\\s*nya)?|keys?)\\b)`,
+  "i",
+);
+
+const CHECKIN_KEY_CONTEXT_RE =
+  /\b(?:(?:check|ceck|cek)\s*[- ]?\s*in|checkin|cekin|datang\s+(?:malam|pagi)|tiba\s+(?:malam|pagi)|baru\s+(?:datang|tiba|sampai))\b/i;
+const KEY_RETURN_MULTI_INTENT_RE =
+  /\b(?:late\s*(?:check|ceck|cek)\s*[- ]?\s*out|perpanjang|extend|tambah\s+malam|harga|tarif|rate|kamar\s+kosong|ada\s+kamar|booking|reservasi)\b/i;
+
+export const KEY_RETURN_REPLY =
+  "Untuk check-out, kuncinya cukup dibiarkan menempel di pintu kamar saja ya, Kak. Terima kasih sudah menginap di Pomah Guesthouse 🙏";
+
+/** Topik kunci check-out harus lolos dari KB titik check-in, termasuk saat multi-intent. */
+export function isCheckoutKeyTopic(message: string): boolean {
+  const text = String(message ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  return KEY_RETURN_RE.test(text) && !CHECKIN_KEY_CONTEXT_RE.test(text);
+}
+
+/** Hanya pertanyaan kunci saat check-out satu topik yang boleh dijawab template. */
+export function isKeyReturnQuestion(message: string): boolean {
+  const text = String(message ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  if (!isCheckoutKeyTopic(text)) return false;
+  // Tanda tanya berulang pada satu kalimat ("???") tetap satu pertanyaan.
+  if ((text.match(/\?+/g) ?? []).length >= 2) return false;
+  return !KEY_RETURN_MULTI_INTENT_RE.test(text);
+}
 
 /** Sinyal tanggal/durasi menginap — pesan begini adalah jawaban tanggal. */
 const DATE_SIGNAL_RE =
@@ -302,6 +334,8 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
   const raw = input.message.toLowerCase().replace(/\s+/g, " ").trim();
   if (!raw) return null;
   if (isGuestCompletedPaymentStatement(raw)) return null;
+  const checkoutKeyTopic = isCheckoutKeyTopic(raw);
+  const keyReturnQuestion = isKeyReturnQuestion(raw);
 
   // Aturan satu kamar (suami-istri / keluarga / teman sesama jenis) dijawab
   // sebelum FAQ_BLOCK dan sebelum batas 260 karakter. Pesan seperti
@@ -314,7 +348,8 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
 
   // WiFi password, dapur/alat masak, handuk, hairdryer, titik check-in dijawab
   // dari knowledge base fasilitas (room-facility-kb), bukan template di sini.
-  if (detectFacilityTopic(raw)) return null;
+  // Pertanyaan kunci saat check-out bukan pertanyaan titik check-in.
+  if (detectFacilityTopic(raw) && !checkoutKeyTopic) return null;
 
   // Tamu sudah tiba & tidak ada yang jaga → arahkan ke bel di pintu masuk.
   // Sebelum COMPLAINT_SIGNAL ("gak bisa masuk") dan FAQ_BLOCK ("tamu", "check in").
@@ -339,6 +374,13 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
   }
 
   if (COMPLAINT_SIGNAL_RE.test(raw)) return null;
+
+  // Kunci yang ditinggal saat check-out tidak perlu diserahkan ke resepsionis.
+  // Kandidat yang ternyata check-in/multi-intent dikembalikan ke AI utuh.
+  if (KEY_RETURN_RE.test(raw)) {
+    if (!keyReturnQuestion) return null;
+    return { reply: KEY_RETURN_REPLY, intent: "faq_key_return" };
+  }
 
   // Guard khusus: keluarga/teman yang datang menjemput atau menunggu sebentar
   // sebelum check-out adalah PENGUNJUNG, bukan penambahan tamu menginap.
@@ -422,7 +464,11 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
     };
   }
 
-  if (input.mode === "early" && FAQ_BLOCK_RE.test(raw)) return null;
+  const standardCheckoutTimeQuestion =
+    /\b(?:jam|waktu|pukul)\b/i.test(raw) &&
+    /\b(?:(?:check|ceck|cek)\s*[- ]?\s*out|checkout)\b/i.test(raw) &&
+    !hasStayDateSignal(raw);
+  if (input.mode === "early" && FAQ_BLOCK_RE.test(raw) && !standardCheckoutTimeQuestion) return null;
   // ≥2 pertanyaan dalam satu pesan ("Lokasi dimana? Ke UNNES jauh?") — branch
   // template hanya menjawab satu topik dan menelan sisanya. Serahkan ke AI.
   if ((raw.match(/\?/g) ?? []).length >= 2) return null;
