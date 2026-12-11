@@ -107,6 +107,21 @@ export function mentionsWaitlist(reply: string | null | undefined): boolean {
   return String(reply ?? "").includes("daftar tunggu");
 }
 
+/** Konfirmasi singkat hanya merujuk janji daftar tunggu pada balasan bot terakhir. */
+export function buildWaitlistAcknowledgement(messages: readonly { direction: string; body?: string | null }[]): string | null {
+  const reversedInbound = [...messages].reverse().findIndex((message) => message.direction === "in");
+  if (reversedInbound < 0) return null;
+  const lastInbound = messages.length - 1 - reversedInbound;
+  const inbound = messages[lastInbound]?.body ?? "";
+  const previousBot = messages.slice(0, lastInbound).reverse().find((message) => message.direction === "out")?.body;
+  if (!mentionsWaitlist(previousBot)) return null;
+  const text = inbound.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  if (!text || text.length > 100) return null;
+  const acknowledgement = /^(?:(?:baik(?:lah)?|ok+|oke+|iya|ya|siap|sip|boleh|terima kasih|makasih|kabari|kabarin|dikabari|tolong|mohon|nanti|ditunggu|kak|kakak|kk|ka|eh+e*|he+|hehe+|dong|deh)\s*)+$/i;
+  if (!acknowledgement.test(text)) return null;
+  return "Baik Kak, nomor Kakak sudah tercatat di daftar tunggu untuk tanggal tersebut. Kami kabari lewat chat ini bila ada kamar kosong ya, Kak 🙏 Kalau ada tanggal alternatif, boleh disampaikan agar kami cekkan.";
+}
+
 export interface WaitlistEntry {
   checkIn: string;
   checkOut: string;

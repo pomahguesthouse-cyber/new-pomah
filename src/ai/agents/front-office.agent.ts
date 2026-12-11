@@ -503,11 +503,11 @@ function buildGuestPromptParts(s: Scaffold, ctx: AgentContext): GuestPromptParts
       "booking, atau total kecuali tamu eksplisit minta 'ulangi detailnya'. Rujuk singkat " +
       "boleh (mis. 'Untuk booking PG-XXXX, ...'), tapi hindari daftar bullet lengkap dua kali."),
 
-    when(g.availability, "JANJI FOLLOW-UP: JANGAN PERNAH menjanjikan akan menghubungi/mengabari tamu duluan " +
-      "('nanti kami kabari kalau ada yang kosong') — sistem TIDAK punya fitur waitlist, " +
-      "janji itu tidak akan ditepati. Bila kamar penuh dan tamu minta dikabari, jawab " +
-      "jujur: 'Mohon maaf Kak, kami belum bisa mengabari otomatis. Silakan cek kembali " +
-      "ke kami mendekati tanggalnya, atau kirim tanggal alternatif — saya cek sekarang.'"),
+    when(g.availability, "DAFTAR TUNGGU: Sistem punya daftar tunggu. Bila balasan bot sebelumnya sudah menyebut " +
+      "nomor tamu dicatat di daftar tunggu dan tamu mengiyakan atau meminta dikabari, " +
+      "konfirmasi singkat bahwa nomornya sudah tercatat untuk tanggal tersebut dan akan dikabari " +
+      "lewat chat ini bila ada kamar kosong; tawarkan cek tanggal alternatif. Jangan menarik janji " +
+      "tersebut. Jangan mengarang pencatatan untuk tanggal yang belum dijawab penuh oleh tool."),
 
     when(g.faq, "PERTANYAAN OTA (Traveloka / Agoda / Booking.com / Tiket / Trip / Airbnb): Bila tamu " +
       "bertanya 'apakah ada di Traveloka?', 'di Agoda lebih murah?', 'kenapa tidak booking " +

@@ -8,6 +8,8 @@
  *   kk"), bot mengirim daftar harga + tanya tanggal menginap.
  */
 
+import { mentionsExplicitDateSignal, resolveRelativeDayRange } from "@/lib/id-date";
+
 type Msg = { direction: string; body: string; sent_at?: string };
 
 /** Jeda percakapan yang dianggap sesi baru untuk riwayat LLM. */
@@ -74,11 +76,14 @@ export function stripEchoedGuestQuestions(reply: string, priorInbound: string[])
 const PRICE_LINE_RE = /^\s*(?:[•\-*]|\d+[.)])\s*[^:\n]{2,40}:\s*Rp\s?[\d.]+/i;
 const PRICE_INTRO_RE = /\b(daftar harga|harga kamar|tarif kamar|price ?list|pricelist)\b/i;
 const PRICE_INTENT_RE =
-  /\b(harga|harganya|tarif|price|pricelist|rate|biaya|berapa|budget|murah|mahal|diskon|promo|kamar|room|tipe|type|kosong|tersedia|available|nginep|menginap|booking|pesan)\b/i;
+  /\b(harga|harganya|tarif|price|pricelist|rate|biaya|berapa|budget|murah|mahal|diskon|promo|kamar|room|tipe|type|kosong|tersedia|available|avail|penuh|full|ready|masih\s+ada|sisa|nginep|menginap|booking|pesan)\b/i;
 
 /** Hapus daftar harga yang tidak diminta di burst pesan tamu. */
-export function stripUnrequestedPriceList(reply: string, inboundBurst: string): string {
-  if (PRICE_INTENT_RE.test(inboundBurst)) return reply;
+export function stripUnrequestedPriceList(reply: string, inboundBurst: string, toolsUsed: readonly string[] = []): string {
+  if (toolsUsed.some((tool) => /check_room_availability|Room Availability/i.test(tool))) return reply;
+  if (PRICE_INTENT_RE.test(inboundBurst) || mentionsExplicitDateSignal(inboundBurst) ||
+      resolveRelativeDayRange(inboundBurst, new Date()) ||
+      /\b(senin|selasa|rabu|kamis|jum'?at|sabtu|minggu|ahad|(?:tanggal|tgl)\.?\s*\d{1,2})\b/i.test(inboundBurst)) return reply;
   const lines = reply.split("\n");
   const priceIdx = lines.map((l, i) => (PRICE_LINE_RE.test(l) ? i : -1)).filter((i) => i >= 0);
   if (priceIdx.length < 3) return reply;
@@ -93,5 +98,11 @@ export function stripUnrequestedPriceList(reply: string, inboundBurst: string): 
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return out || reply;
+  // Pengantar yang kehilangan seluruh isi daftar harus dikembalikan utuh.
+  const danglingIntro = lines.some((line, index) => {
+    if (drop.has(index) || !/:\s*$/.test(line)) return false;
+    const nextContent = lines.findIndex((candidate, nextIndex) => nextIndex > index && candidate.trim().length > 0);
+    return nextContent >= 0 && drop.has(nextContent);
+  });
+  return danglingIntro ? reply : out || reply;
 }

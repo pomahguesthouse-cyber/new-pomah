@@ -1,0 +1,5 @@
+# Architecture rules
+
+- Keep completed-payment detection in the shared booking inline answers so the FAQ and WhatsApp confirmation path agree without changing payment verification.
+- Resolve short waitlist acknowledgements deterministically from the latest bot reply before FAQ/AI routing so general intents cannot contradict an existing waitlist promise.
+- Pass availability tool usage to the reply relevance filter so tool-backed room lists are never treated as unsolicited prices.

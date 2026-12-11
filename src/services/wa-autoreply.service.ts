@@ -50,6 +50,7 @@ import {
   isSoldOutReply,
   lastBotReplyWasClosing,
   mentionsWaitlist,
+  buildWaitlistAcknowledgement,
 } from "@/services/guest-retention.service";
 import { registerWaitlistForThread } from "@/services/guest-retention-store";
 import { retrieveRelevantSopContext } from "@/ai/rag.service";
@@ -62,6 +63,7 @@ import {
 import { ADMIN_HANDOFF_PAUSE_MS } from "@/services/wa-autoreply/admin-handoff";
 import { planPaymentProofGuestReply } from "@/services/wa-inbound-media";
 import { buildPropertyFaqReply, ensureLocationCorrection } from "@/services/property-faq";
+import { isGuestCompletedPaymentStatement, COMPLETED_PAYMENT_PROOF_REQUEST } from "@/ai/state-machine/booking-inline-answers";
 import {
   offeredRoomFromReply,
   pendingFromStaffDeferral,
@@ -1659,6 +1661,29 @@ export async function executeAutoreplyForPhone(
   }
 
   const bookingActive = !!bookingState?.state && bookingState.state !== "IDLE";
+  if (!reply && !isManager && isGuestCompletedPaymentStatement(lastMessage)) {
+    adoptReply(COMPLETED_PAYMENT_PROOF_REQUEST);
+    orchResult = {
+      agentKey: "finance", intent: "payment", routingConfidence: 1,
+      escalated: false, toolsUsed: ["payment-statement-proof-request"], fastPath: true,
+    };
+    const { notifyStaffAction } = await import("@/services/manager-notifier.service");
+    staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
+      dedupeKey: `payment-statement:${c.thread_id ?? phone}:${queueEntryId ?? lastMessage}`,
+      message: `Tamu ${phone} menyatakan sudah membayar: ${lastMessage}\nBukti transfer diminta; pembayaran belum diverifikasi.`,
+      url: "/admin/whatsapp", relatedId: c.thread_id ?? null,
+    }).then(() => undefined));
+  }
+  if (!reply && !isManager && countConsecutiveInbound(rollingMessages) === 1) {
+    const waitlistAck = buildWaitlistAcknowledgement(rollingMessages);
+    if (waitlistAck) {
+      adoptReply(waitlistAck);
+      orchResult = {
+        agentKey: "front-office", intent: "waitlist_acknowledgement", routingConfidence: 1,
+        escalated: false, toolsUsed: ["waitlist-acknowledgement"], fastPath: true,
+      };
+    }
+  }
   // A (4 Jul 2026): bila ada ≥2 pesan tamu beruntun yang belum terjawab,
   // fast-path satu-intent DILARANG menjawab hanya pesan terakhir — keluhan/
   // persetujuan di pesan sebelumnya ikut tertelan (insiden: "Maps ga bisa
@@ -2979,7 +3004,7 @@ export async function executeAutoreplyForPhone(
     const burst = getLastNInboundMessages(rollingMessages, burstCount).join("\n");
     const inbound = rollingMessages.filter((m) => m.direction === "in").map((m) => m.body);
     const priorInbound = inbound.slice(0, Math.max(0, inbound.length - burstCount));
-    finalReply = stripUnrequestedPriceList(stripEchoedGuestQuestions(finalReply, priorInbound), burst);
+    finalReply = stripUnrequestedPriceList(stripEchoedGuestQuestions(finalReply, priorInbound), burst, orchResult?.toolsUsed ?? []);
   }
   // Klaim "tanggal sudah diubah" untuk booking yang sudah tercatat (jalur AI)
   // diganti jawaban jujur + admin diberi tahu. Booking tidak diubah di sini.

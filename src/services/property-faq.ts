@@ -24,6 +24,7 @@ import {
   buildPaymentPolicyAnswer,
   findMentionedRooms,
   isGuestPaymentQuestion,
+  isGuestCompletedPaymentStatement,
   parseStayNightsFromMessage,
   type FacilityRoom,
 } from "@/ai/state-machine/booking-inline-answers";
@@ -296,6 +297,7 @@ export function isArrivedNobodyOnDuty(raw: string): boolean {
 export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply | null {
   const raw = input.message.toLowerCase().replace(/\s+/g, " ").trim();
   if (!raw) return null;
+  if (isGuestCompletedPaymentStatement(raw)) return null;
 
   // Aturan satu kamar (suami-istri / keluarga / teman sesama jenis) dijawab
   // sebelum FAQ_BLOCK dan sebelum batas 260 karakter. Pesan seperti
