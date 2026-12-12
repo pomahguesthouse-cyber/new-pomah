@@ -67,7 +67,9 @@ import {
   buildArrivalTimeAck,
   isArrivalTimeNote,
   isBookingConfirmationMessage,
+  isBookingDeferralMessage,
   isBookingNegationOrCorrection,
+  isProceedBookingPhrase,
   isThanksOnlyMessage,
   rememberArrivalNote,
 } from "./booking-confirm-lexicon";
@@ -263,6 +265,9 @@ const CONFIRM_PATTERN =
 function affirmsRecordedStay(message: string): boolean {
   const text = message.trim();
   if (!text || text.includes("?")) return false;
+  // "Lanjut proses" mengunci tanggal yang sama dengan "lanjut" / "Ya".
+  // Termasuk saat kamar ditandai penuh, supaya tidak jatuh ke createBooking.
+  if (isProceedBookingPhrase(text)) return true;
   if (
     /^(oke|ok|ya|iya|iyaa+|yes)\s+kak\s+sudah\s+(benar|bener|sesuai)[\s.!,]*$/i.test(text) ||
     /^sudah\s+(benar|bener|sesuai)[\s.!,]*$/i.test(text)
@@ -1324,6 +1329,8 @@ function isExpectedAnswer(state: BookingState, message: string): boolean {
       // Jam tiba ("datang jam 7 malam", "check in agak malam") tetap di state
       // machine. "check in" di QUESTION_PATTERN jangan mengirimnya ke LLM.
       if (isArrivalTimeNote(message)) return true;
+      // "nanti dulu" / "tunda" bukan booking baru dan bukan persetujuan.
+      if (isBookingDeferralMessage(message)) return true;
       // Pesan berupa pertanyaan (mis. "boleh ubah bookingan kah?") BUKAN
       // konfirmasi/pembatalan — walaupun mengandung kata "ubah"/"ganti".
       // Biarkan guard interupsi meneruskannya ke LLM agar dijawab, bukan
