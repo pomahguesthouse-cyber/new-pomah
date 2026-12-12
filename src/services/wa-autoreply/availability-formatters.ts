@@ -420,13 +420,20 @@ export function formatAvailabilityForGuestCount(
     (room) => Number(room.kamar_tersedia ?? 0) > 0 && room.tidak_tersedia !== true,
   );
   const suitable = available.filter((room) => room.cocok_untuk_jumlah_tamu === true);
+  const largestStandard = rooms.reduce((max, room) => {
+    const standard = Number(room.kapasitas_tamu);
+    return Number.isFinite(standard) && standard > max ? standard : max;
+  }, 0);
+  // 5–8 tamu masih bisa "cocok" lewat extra bed, tetapi itu bukan jawaban
+  // daftar Single..Family. Utamakan kombinasi yang sudah dihitung tool.
+  const exceedsStandardRoom = largestStandard > 0 && guests.total > largestStandard;
   const guestLabel =
     guests.children > 0
       ? `${guests.adults} dewasa dan ${guests.children} anak`
       : `${guests.total} tamu`;
   const toolCombinationText = formatToolCombinationRecommendations(data);
 
-  if (suitable.length > 0) {
+  if (suitable.length > 0 && !exceedsStandardRoom) {
     const lines = suitable.slice(0, 5).map((room) => {
       const count = Number(room.kamar_tersedia ?? 0);
       const price = Number(room.harga_per_malam ?? room.nightly_rate ?? 0);

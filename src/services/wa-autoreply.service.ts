@@ -145,6 +145,7 @@ import {
   isExplicitBookingOrder,
   isPerRoomRentalClarification,
   isTonightReply,
+  isUnitBedroomClarification,
   looksLikeBookingInquiry,
   mentionsExplicitDateSignal,
   messageOpensWithGreeting,
@@ -169,6 +170,7 @@ import {
   formatTonightAvailabilityReply,
 } from "@/services/wa-autoreply/availability-context";
 import { resolveLargeGroupStay, withLargeGroupHandoff } from "@/services/wa-autoreply/large-group-availability";
+import { finishUnitBedroomParty, planUnitBedroomParty } from "@/services/wa-autoreply/unit-bedroom";
 import {
   isConfiguredAdminPhone,
   isManagerInGuestMode,
@@ -589,6 +591,7 @@ async function buildGuestCountAfterAvailabilityReply(params: {
   dates?: { checkIn?: unknown; checkOut?: unknown; checkoutAssumed?: unknown } | null;
   messages: Array<{ direction: string; body?: string }>;
 }): Promise<FastFaqResult | null> {
+  if (isUnitBedroomClarification(params.message)) return null;
   if (!lastBotAskedGuestCount(params.messages)) return null;
   const guests = parseGuestCountFollowup(params.message);
   if (!guests) return null;
@@ -631,6 +634,56 @@ async function buildGuestCountAfterAvailabilityReply(params: {
  * tool ketersediaan, tanpa loop LLM. Di atas 8 tamu, booking tidak dibuat
  * dan kalimat penutup menyerahkan ke staf.
  */
+async function buildUnitBedroomPartyReply(params: {
+  message: string;
+  rooms: any[];
+  property: any;
+  origin: string;
+  bookingSlots?: Record<string, unknown> | null;
+  chatSummary?: { check_in?: unknown; check_out?: unknown } | null;
+}): Promise<FastFaqResult | null> {
+  const today = todayWIB();
+  const plan = planUnitBedroomParty({
+    message: params.message,
+    rooms: params.rooms ?? [],
+    today,
+    slots: params.bookingSlots,
+    summary: params.chatSummary,
+  });
+  if (!plan) return null;
+  if (plan.kind === "reply") {
+    return { reply: plan.reply, intent: plan.intent, guests: plan.guests };
+  }
+
+  let raw: string;
+  try {
+    raw = await checkRoomAvailability(
+      {
+        check_in: plan.dates.checkIn,
+        check_out: plan.dates.checkOut,
+        adults: plan.guests.adults,
+        children: plan.guests.children,
+      },
+      {
+        supabasePublic: supabasePublic as any,
+        supabaseAdmin: supabaseAdmin as any,
+        rooms: params.rooms,
+        property: params.property,
+        today,
+        origin: params.origin,
+      } as any,
+    );
+  } catch (e) {
+    console.warn("[Autoreply] unit-bedroom availability failed:", e);
+    return null;
+  }
+
+  const done = finishUnitBedroomParty(plan, raw);
+  if (!done) return null;
+  if (plan.dates.checkoutAssumed) done.reply = appendCheckoutAssumedNote(done.reply, plan.dates.checkOut);
+  return done;
+}
+
 async function buildLargeGroupAvailabilityReply(params: {
   message: string;
   messages: Array<{ direction: string; body?: string }>;
@@ -2308,6 +2361,57 @@ export async function executeAutoreplyForPhone(
       }
     } catch (e) {
       console.warn("[Autoreply] deterministic guest-count availability failed (falling back to AI):", e);
+    }
+  }
+
+  if (
+    !reply &&
+    !isManager &&
+    !multiPendingInbound &&
+    !wantsMedia &&
+    lastMessage &&
+    !isRoomServiceMessage(lastMessage) &&
+    !shouldSkipAvailabilityForExistingBooking({ message: lastMessage, hasActiveBooking })
+  ) {
+    try {
+      const unitBedroomReply = await buildUnitBedroomPartyReply({
+        message: lastMessage,
+        rooms: rooms ?? [],
+        property: p,
+        origin,
+        bookingSlots: ((bookingState as { slots?: Record<string, unknown> } | null)?.slots ?? null),
+        chatSummary: chatSummaryJson as { check_in?: unknown; check_out?: unknown } | null,
+      });
+      if (unitBedroomReply && repeatsLastBotReply(unitBedroomReply.reply, rollingMessages)) {
+        console.info(`[Autoreply] unit-bedroom fast-path would repeat last reply for ${phone.slice(-6)} — handing to AI`);
+      } else if (unitBedroomReply) {
+        adoptReply(unitBedroomReply.reply);
+        orchResult = {
+          agentKey: "front-office",
+          intent: unitBedroomReply.intent,
+          routingConfidence: 1,
+          escalated: false,
+          toolsUsed: unitBedroomReply.dates
+            ? ["deterministic-unit-bedroom", "check_room_availability"]
+            : ["deterministic-unit-bedroom"],
+          fastPath: true,
+        };
+        console.info(`[Autoreply] Unit/bedroom fast-path (${unitBedroomReply.intent}) for ${phone.slice(-6)}`);
+        const unitSlots = availabilitySlotPatch(unitBedroomReply);
+        if (unitSlots) {
+          void runDeferred("Autoreply.persist-unit-bedroom-dates", async () => {
+            const { error } = await (supabaseAdmin as any).rpc("update_conversation_topic", {
+              p_phone: phone,
+              p_last_topic: "availability",
+              p_last_entity: null,
+              p_slots: unitSlots,
+            });
+            if (error) console.warn("[Autoreply] persist unit-bedroom dates failed:", error.message);
+          });
+        }
+      }
+    } catch (e) {
+      console.warn("[Autoreply] unit-bedroom reply failed (falling back to AI):", e);
     }
   }
 
