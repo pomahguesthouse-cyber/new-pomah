@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripUnrequestedPriceList } from "../src/services/wa-autoreply/reply-relevance";
 import { buildWaitlistAcknowledgement, soldOutReplyWithWaitlist, WAITLIST_SOLD_OUT_NOTE } from "../src/services/guest-retention.service";
-import { buildPropertyFaqReply, isCheckoutKeyTopic, isKeyReturnQuestion, KEY_RETURN_REPLY } from "../src/services/property-faq";
+import { buildPropertyFaqReply, CHECKOUT_KEY_HANDOFF_REPLY, isCheckoutKeyTopic, isKeyReturnQuestion } from "../src/services/property-faq";
 import { frontOfficeAgent } from "../src/ai/agents/front-office.agent";
 import type { AgentContext } from "../src/ai/agents/types";
 import { planGuestArrivalTurn } from "../src/services/wa-autoreply/arrival-time-request";
@@ -35,9 +35,10 @@ for (const mode of ["early", "late"] as const) {
   for (const message of keyReturnMessages) {
     assert.equal(isKeyReturnQuestion(message), true, `${mode}: ${message}`);
     const result = buildPropertyFaqReply({ message, mode, property: {}, greetingUsed: false });
-    assert.equal(result?.intent, "faq_key_return", `${mode}: ${message}`);
-    assert.equal(result?.reply, KEY_RETURN_REPLY, `${mode}: ${message}`);
-    assert.doesNotMatch(result?.reply ?? "", /^Halo Kak|14:00|12:00|25\.000/i, `${mode}: ${message}`);
+    assert.equal(result?.intent, "faq_key_return_handoff", `${mode}: ${message}`);
+    assert.equal(result?.reply, CHECKOUT_KEY_HANDOFF_REPLY, `${mode}: ${message}`);
+    assert.equal(result?.staffAlert?.handoffKind, "checkout_key_return", `${mode}: ${message}`);
+    assert.doesNotMatch(result?.reply ?? "", /^Halo Kak|14:00|12:00|25\.000|resepsionis|meja|kotak|pintu/i, `${mode}: ${message}`);
   }
   for (const message of [
     "kuncinya hilang kak",
@@ -71,7 +72,8 @@ const keyReturnPrompt = frontOfficeAgent.buildSystemPrompt({
   intent: "general",
   lastMessage: keyReturnMessages[0],
 } as unknown as AgentContext);
-assert.ok(keyReturnPrompt.includes("KUNCI SAAT CHECK-OUT: kunci cukup dibiarkan menempel di pintu kamar; jangan minta diserahkan ke resepsionis."));
+assert.ok(keyReturnPrompt.includes("JANGAN mengarang lokasi"));
+assert.ok(!keyReturnPrompt.includes("menempel di pintu"));
 
 // Make up sebagai fasilitas bukan izin pengunjung; MUA datang tetap pengunjung.
 for (const mode of ["early", "late"] as const) {
@@ -265,7 +267,8 @@ assert.match(service, /stripUnrequestedPriceList\([^;]+orchResult\?\.toolsUsed/s
 assert.match(service, /agentKey: "finance", intent: "payment"/);
 assert.match(service, /if \(!hasExplicitAvailabilityInquiry\(params.message\)\) return null/g);
 assert.equal(service.match(/if \(!hasExplicitAvailabilityInquiry\(params.message\)\) return null/g)?.length, 2);
-assert.match(service, /isRoomServiceMessage\(lastMessage\) \|\| bookingActive/);
+assert.match(service, /isRoomServiceMessage\(lastMessage\) \|\| isKeyReturnQuestion\(lastMessage\) \|\| bookingActive/);
+assert.match(service, /Checkout-key fast-path/);
 assert.match(service, /activeBookingContext = \[activeBookingContext, roomServicePlan.instructions\]/);
 assert.match(service, /if \(roomServicePlan\) finalReply = roomServicePlan.reply/);
 assert.match(service, /lastMessage\.length <= 220 && !isCheckoutKeyTopic\(lastMessage\)/);

@@ -15,6 +15,7 @@ import {
   normalizeGuestMediaText,
 } from "@/lib/guest-media-request";
 import { MAX_STATED_PARTY, readGuestCount } from "@/lib/guest-party";
+import { isKeyReturnQuestion } from "./checkout-key";
 import { isRoomServiceMessage } from "./room-service-request";
 
 export { mentionsExplicitDateSignal, resolveMonthName };
@@ -84,7 +85,12 @@ export function isPriceCalculationRequest(message: string): boolean {
  * availability sebagai rem.
  */
 export function isNonAvailabilityFollowup(message: string): boolean {
-  return isRoomServiceMessage(message) || isBookingProcessQuestion(message) || isPriceCalculationRequest(message);
+  return (
+    isRoomServiceMessage(message) ||
+    isBookingProcessQuestion(message) ||
+    isPriceCalculationRequest(message) ||
+    isKeyReturnQuestion(message)
+  );
 }
 
 export function shouldUseDeterministicAvailability(message: string): boolean {

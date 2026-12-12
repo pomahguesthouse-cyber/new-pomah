@@ -484,7 +484,7 @@ function buildGuestPromptParts(s: Scaffold, ctx: AgentContext): GuestPromptParts
     when(g.faq, "TAMU SUDAH TIBA & TIDAK ADA YANG JAGA: Bila tamu bilang sudah sampai/tiba di penginapan tetapi " +
       "tidak ada staf/resepsionis yang berjaga atau pintu tertutup, jawab: 'Mohon maaf Kak, silakan tekan bel yang ada " +
       "di pintu masuk ya 🙏 Staf kami akan segera membukakan dan membantu check-in Kakak.' Jangan menyuruh tamu menunggu tanpa arahan."),
-    when(g.faq, "KUNCI SAAT CHECK-OUT: kunci cukup dibiarkan menempel di pintu kamar; jangan minta diserahkan ke resepsionis."),
+    when(g.faq, "KUNCI SAAT CHECK-OUT: Bila tamu bertanya di mana menaruh, menitipkan, atau mengembalikan kunci saat check-out, JANGAN menjawab jam check-in/check-out atau tarif early/late, dan JANGAN mengarang lokasi (resepsionis, meja depan, kotak kunci, pintu kamar, lobi, atau tempat lain). Sebut lokasi HANYA bila data properti memuat instruksi pengembalian kunci yang eksplisit. Bila tidak ada, akui bahwa pesan check-out dan pengembalian kunci sudah diteruskan ke tim dan tim akan memandu tamu di chat ini. Jangan cek ketersediaan kamar atau menawarkan booking."),
 
     when(g.faq, "EARLY CHECK-IN / LATE CHECK-OUT (KEBIJAKAN TETAP — JANGAN DIALIHKAN KE TIM): " +
       "Jam check-in standar 14.00 WIB, jam check-out standar 12.00 WIB. Early check-in " +

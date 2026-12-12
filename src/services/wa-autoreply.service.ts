@@ -69,11 +69,12 @@ import {
 } from "@/services/wa-autoreply/empty-room-list-guard";
 import { ADMIN_HANDOFF_PAUSE_MS } from "@/services/wa-autoreply/admin-handoff";
 import { planPaymentProofGuestReply } from "@/services/wa-inbound-media";
-import { buildPropertyFaqReply, ensureLocationCorrection, isCheckoutKeyTopic } from "@/services/property-faq";
+import { buildPropertyFaqReply, ensureLocationCorrection, isCheckoutKeyTopic, isKeyReturnQuestion } from "@/services/property-faq";
 import { isGuestCompletedPaymentStatement, COMPLETED_PAYMENT_PROOF_REQUEST } from "@/ai/state-machine/booking-inline-answers";
 import {
   offeredRoomFromReply,
   pendingFromStaffDeferral,
+  isClosingThanks,
   planGuestArrivalTurn,
   readPendingStaffCheck,
   type ArrivalStaffAlert,
@@ -1792,7 +1793,7 @@ export async function executeAutoreplyForPhone(
     "@/services/wa-autoreply/existing-booking-guard"
   );
   const availabilityBlocked =
-    isRoomServiceMessage(lastMessage) || bookingActive || shouldSkipAvailabilityForExistingBooking({ message: lastMessage ?? "", hasActiveBooking });
+    isRoomServiceMessage(lastMessage) || isKeyReturnQuestion(lastMessage) || bookingActive || shouldSkipAvailabilityForExistingBooking({ message: lastMessage ?? "", hasActiveBooking });
   if (availabilityBlocked && !bookingActive) {
     console.info(`[Autoreply] Existing booking — availability fast paths skipped for ${phone.slice(-6)}`);
   }
@@ -2096,7 +2097,7 @@ export async function executeAutoreplyForPhone(
 
   const commitArrivalAlert = async (alert: ArrivalStaffAlert) => {
     if (activePendingStaffCheck()?.key === alert.pending.key) return;
-    await startAdminHandoff("arrival_time_request", alert.trigger, {
+    await startAdminHandoff(alert.handoffKind ?? "arrival_time_request", alert.trigger, {
       pauseMs: 0,
       requestedTime: alert.requestedTime,
       roomLabel: alert.room,
@@ -2148,11 +2149,51 @@ export async function executeAutoreplyForPhone(
         agentKey: "front-office",
         intent: fastFaq.intent,
         routingConfidence: 1,
-        escalated: false,
+        escalated: fastFaq.intent === "faq_key_return_handoff",
         toolsUsed: ["faq-fast-path"],
         fastPath: true,
       };
       console.info(`[Autoreply] Fast-path FAQ (${fastFaq.intent}) for ${phone.slice(-6)}`);
+    }
+  }
+
+  // Checkout-key fast-path: juga untuk tamu in-house (booking aktif), yang
+  // dilewati FAQ umum di atas. Tiket ditunggu di commitArrivalAlert; push dan
+  // WhatsApp staf masuk staffNotifyTasks dan ditunggu finishStaffNotifies.
+  if (!reply && !isManager && !multiPendingInbound && !deferMediaToAi && lastMessage) {
+    const pending = activePendingStaffCheck();
+    const keyTurn = isKeyReturnQuestion(lastMessage);
+    const thanksTurn = !!pending && isClosingThanks(lastMessage);
+    if (keyTurn || thanksTurn) {
+      const planned = buildPropertyFaqReply({
+        message: lastMessage,
+        property: p as Record<string, unknown>,
+        rooms: (rooms ?? []) as any[],
+        greetingUsed: faqGreetingUsed,
+        guestName: returningGuestName,
+        mode: "late",
+        pendingStaffCheck: pending,
+        offeredRoom: pending?.room ?? null,
+        now: new Date(),
+        availabilityAttempted: true,
+      });
+      const accepted =
+        !!planned &&
+        ((keyTurn && (planned.intent === "faq_key_return" || planned.intent === "faq_key_return_handoff")) ||
+          (thanksTurn && planned.intent === "thanks_pending_staff"));
+      if (accepted && planned) {
+        adoptReply(planned.reply);
+        if (planned.staffAlert) await commitArrivalAlert(planned.staffAlert);
+        orchResult = {
+          agentKey: "front-office",
+          intent: planned.intent,
+          routingConfidence: 1,
+          escalated: planned.intent === "faq_key_return_handoff",
+          toolsUsed: keyTurn ? ["checkout-key"] : ["pending-staff-check"],
+          fastPath: true,
+        };
+        console.info(`[Autoreply] Checkout-key fast-path (${planned.intent}) for ${phone.slice(-6)}`);
+      }
     }
   }
 
@@ -2516,7 +2557,7 @@ export async function executeAutoreplyForPhone(
           agentKey: "front-office",
           intent: propertyFaq.intent,
           routingConfidence: 1,
-          escalated: false,
+          escalated: propertyFaq.intent === "faq_key_return_handoff",
           toolsUsed: ["property-faq-template"],
           fastPath: true,
         };

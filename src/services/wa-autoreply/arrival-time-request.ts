@@ -33,6 +33,8 @@ export interface ArrivalStaffAlert {
   standardTime: string | null;
   urgent: boolean;
   direction: ArrivalDirection;
+  /** Default arrival_time_request. Pengembalian kunci memakai jenis sendiri. */
+  handoffKind?: "arrival_time_request" | "checkout_key_return";
 }
 
 export interface ArrivalTurnPlan {

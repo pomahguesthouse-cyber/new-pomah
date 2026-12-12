@@ -14,6 +14,8 @@
  * Tidak pernah menjanjikan batas waktu ke tamu.
  */
 
+import { CHECKOUT_KEY_HANDOFF_REPLY } from "@/services/wa-autoreply/checkout-key";
+
 export type AdminHandoffKind =
   | "admin_request"
   | "payment_proof"
@@ -23,7 +25,8 @@ export type AdminHandoffKind =
   | "facility_unknown"
   | "booking_change_request"
   | "ai_unavailable"
-  | "arrival_time_request";
+  | "arrival_time_request"
+  | "checkout_key_return";
 
 /** Jeda bot setelah handoff. Staf bisa mengembalikan ke AI lebih cepat. */
 export const ADMIN_HANDOFF_PAUSE_MS = 6 * 60 * 60 * 1000;
@@ -127,6 +130,8 @@ export function buildAdminHandoffGuestReply(kind: AdminHandoffKind): string {
         "Baik Kak 🙏 Permintaan jamnya sudah kami teruskan ke tim Pomah Guesthouse. " +
         "Tim akan mengonfirmasi kesiapan kamarnya di chat ini."
       );
+    case "checkout_key_return":
+      return CHECKOUT_KEY_HANDOFF_REPLY;
     case "payment_proof":
     case "admin_request":
     default:
@@ -147,6 +152,7 @@ export const ADMIN_HANDOFF_KIND_LABEL: Record<AdminHandoffKind, string> = {
   booking_change_request: "Tamu minta ubah tanggal booking (BELUM diubah)",
   ai_unavailable: "Bot gagal menjawab (AI error) — mohon balas manual",
   arrival_time_request: "Permintaan jam check-in/check-out — perlu konfirmasi staf",
+  checkout_key_return: "Tamu check-out dan mengembalikan kunci — perlu arahan staf",
 };
 
 export interface AdminHandoffNoticeInput {
@@ -202,9 +208,11 @@ export function buildAdminHandoffNotice(input: AdminHandoffNoticeInput): AdminHa
     "",
     arrival && !input.pauseUntil
       ? "Bot TIDAK dijeda. Ucapan terima kasih tamu tidak menutup permintaan ini. Staf tetap perlu mengonfirmasi jam di chat."
-      : "Bot BERHENTI membalas otomatis di chat ini sampai admin membalas lalu menekan " +
-          "\"Kembalikan ke AI\" (atau kirim /ai di chat tamu), atau tiket diselesaikan." +
-          (input.pauseUntil ? " Bot aktif lagi otomatis setelah 6 jam." : ""),
+      : input.kind === "checkout_key_return" && !input.pauseUntil
+        ? "Bot TIDAK dijeda. Ucapan terima kasih tamu tidak menutup permintaan ini. Staf tetap perlu memandu pengembalian kunci di chat."
+        : "Bot BERHENTI membalas otomatis di chat ini sampai admin membalas lalu menekan " +
+            "\"Kembalikan ke AI\" (atau kirim /ai di chat tamu), atau tiket diselesaikan." +
+            (input.pauseUntil ? " Bot aktif lagi otomatis setelah 6 jam." : ""),
     `Chat: ${url}`,
   );
   const message = lines.join("\n");

@@ -39,6 +39,21 @@ import {
   type ArrivalStaffAlert,
   type PendingStaffCheck,
 } from "./wa-autoreply/arrival-time-request";
+import {
+  CHECKOUT_KEY_HANDOFF_REPLY,
+  configuredCheckoutKeyInstruction,
+  formatConfiguredKeyReply,
+  isCheckoutKeyTopic,
+  isKeyReturnQuestion,
+  KEY_RETURN_RE,
+} from "./wa-autoreply/checkout-key";
+
+export {
+  CHECKOUT_KEY_HANDOFF_REPLY,
+  isCheckoutKeyTopic,
+  isKeyReturnQuestion,
+  KEY_RETURN_RE,
+};
 
 export interface PropertyFaqReply {
   reply: string;
@@ -82,36 +97,45 @@ export const FAQ_BLOCK_RE =
 export const COMPLAINT_SIGNAL_RE =
   /\b(rusak|patah|mati|lemot|lambat|putus|bocor|kotor|bau|berisik|bising|tidak bisa|ga bisa|gak bisa|nggak bisa|gabisa|g bisa|gbs|error|eror|bermasalah|komplain|keluhan|kecewa|baret|lecet|hilang|kemalingan|denda)\b/i;
 
-const KEY_RETURN_ACTION = String.raw`(?:taruh|taro|taroh|ditaruh|naruh|simpan|tinggal|di\s*tinggal|balikin|kembalikan|dikembalikan|serahkan|kasih|titip|dimana|di\s+mana|dmn|kemana|ke\s+mana|gimana|bagaimana|where|how|leave|put|return|hand\s+in|drop\s+off)`;
-const KEY_CHECKOUT_CONTEXT = String.raw`(?:(?:check|ceck|cek)\s*[- ]?\s*out|checkout|co|keluar|pulang)`;
+const CHECKOUT_KEY_HOLD_MS = 6 * 60 * 60 * 1000;
 
-/** Topik penarikan/pengembalian kunci; kata "terkunci" dan "dikunci" tidak cocok. */
-export const KEY_RETURN_RE = new RegExp(
-  `(?:\\b(?:kunci(?:\\s*nya)?|keys?)\\b.{0,120}\\b(?:${KEY_RETURN_ACTION}|${KEY_CHECKOUT_CONTEXT})\\b|\\b(?:${KEY_RETURN_ACTION}|${KEY_CHECKOUT_CONTEXT})\\b.{0,120}\\b(?:kunci(?:\\s*nya)?|keys?)\\b)`,
-  "i",
-);
-
-const CHECKIN_KEY_CONTEXT_RE =
-  /\b(?:(?:check|ceck|cek)\s*[- ]?\s*in|checkin|cekin|datang\s+(?:malam|pagi)|tiba\s+(?:malam|pagi)|baru\s+(?:datang|tiba|sampai))\b/i;
-const KEY_RETURN_MULTI_INTENT_RE =
-  /\b(?:late\s*(?:check|ceck|cek)\s*[- ]?\s*out|perpanjang|extend|tambah\s+malam|harga|tarif|rate|kamar\s+kosong|ada\s+kamar|booking|reservasi)\b/i;
-
-export const KEY_RETURN_REPLY =
-  "Untuk check-out, kuncinya cukup dibiarkan menempel di pintu kamar saja ya, Kak. Terima kasih sudah menginap di Pomah Guesthouse 🙏";
-
-/** Topik kunci check-out harus lolos dari KB titik check-in, termasuk saat multi-intent. */
-export function isCheckoutKeyTopic(message: string): boolean {
-  const text = String(message ?? "").toLowerCase().replace(/\s+/g, " ").trim();
-  return KEY_RETURN_RE.test(text) && !CHECKIN_KEY_CONTEXT_RE.test(text);
+function jakartaDay(now: Date): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
 }
 
-/** Hanya pertanyaan kunci saat check-out satu topik yang boleh dijawab template. */
-export function isKeyReturnQuestion(message: string): boolean {
-  const text = String(message ?? "").toLowerCase().replace(/\s+/g, " ").trim();
-  if (!isCheckoutKeyTopic(text)) return false;
-  // Tanda tanya berulang pada satu kalimat ("???") tetap satu pertanyaan.
-  if ((text.match(/\?+/g) ?? []).length >= 2) return false;
-  return !KEY_RETURN_MULTI_INTENT_RE.test(text);
+/** Alert sekali per hari. Ucapan terima kasih tidak mengosongkan pending ini. */
+function checkoutKeyAlert(
+  message: string,
+  now: Date,
+  existing: PendingStaffCheck | null | undefined,
+): ArrivalStaffAlert | null {
+  const pending: PendingStaffCheck = {
+    key: `checkout-key:${jakartaDay(now)}`,
+    direction: "out",
+    requestedLabel: "",
+    room: null,
+    urgent: false,
+    alertedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + CHECKOUT_KEY_HOLD_MS).toISOString(),
+    standardTime: null,
+  };
+  if (existing?.key === pending.key) return null;
+  const trigger = String(message ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || "check-out, pengembalian kunci";
+  return {
+    pending,
+    trigger,
+    requestedTime: "",
+    room: null,
+    standardTime: null,
+    urgent: false,
+    direction: "out",
+    handoffKind: "checkout_key_return",
+  };
 }
 
 /** Sinyal tanggal/durasi menginap — pesan begini adalah jawaban tanggal. */
@@ -375,11 +399,20 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
 
   if (COMPLAINT_SIGNAL_RE.test(raw)) return null;
 
-  // Kunci yang ditinggal saat check-out tidak perlu diserahkan ke resepsionis.
-  // Kandidat yang ternyata check-in/multi-intent dikembalikan ke AI utuh.
+  // Kunci check-out bukan pertanyaan jam. Tanpa instruksi lokasi di data
+  // properti, teruskan ke staf — jangan mengarang pintu, resepsionis, atau kotak.
+  // Check-in / multi-intent dikembalikan ke AI utuh, bukan template jam.
   if (KEY_RETURN_RE.test(raw)) {
     if (!keyReturnQuestion) return null;
-    return { reply: KEY_RETURN_REPLY, intent: "faq_key_return" };
+    const instruction = configuredCheckoutKeyInstruction(input.property);
+    if (instruction) {
+      return { reply: formatConfiguredKeyReply(instruction), intent: "faq_key_return" };
+    }
+    return {
+      reply: CHECKOUT_KEY_HANDOFF_REPLY,
+      intent: "faq_key_return_handoff",
+      staffAlert: checkoutKeyAlert(input.message, input.now ?? new Date(), input.pendingStaffCheck),
+    };
   }
 
   // Guard khusus: keluarga/teman yang datang menjemput atau menunggu sebentar
@@ -598,8 +631,11 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
   }
 
   // — Jam check-in / check-out — (guard sinyal tanggal: "tgl 8 udh checkout"
-  //   adalah jawaban tanggal, bukan pertanyaan kebijakan)
+  //   adalah jawaban tanggal, bukan pertanyaan kebijakan).
+  // "mau check out kuncinya taruh mana" memuat "check out" tetapi bukan
+  // pertanyaan jam; cabang ini tidak boleh menelan pengembalian kunci.
   if (
+    !checkoutKeyTopic &&
     /\b(check\s*[- ]?in|checkin|jam\s*masuk|waktu\s*masuk|check\s*[- ]?out|checkout|jam\s*keluar|waktu\s*keluar)\b/i.test(raw) &&
     !hasStayDateSignal(raw)
   ) {
