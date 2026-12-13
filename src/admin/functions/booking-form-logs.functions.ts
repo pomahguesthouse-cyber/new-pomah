@@ -6,7 +6,7 @@
  */
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 const STATUS_VALUES = ["pending", "sent", "failed", "superseded"] as const;
 export type BookingFormSendStatus = (typeof STATUS_VALUES)[number];
@@ -41,7 +41,7 @@ const listInput = z
   });
 
 export const listBookingFormSendLogs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => listInput.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -65,7 +65,7 @@ export const listBookingFormSendLogs = createServerFn({ method: "GET" })
 const resendInput = z.object({ logId: z.string().uuid() });
 
 export const resendBookingFormLink = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => resendInput.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     // Otorisasi: hanya admin/manager yang boleh memicu pengiriman ulang.

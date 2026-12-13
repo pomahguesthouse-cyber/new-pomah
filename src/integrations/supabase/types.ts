@@ -4093,6 +4093,10 @@ export type Database = {
       get_guest_structured_memory: { Args: { p_phone: string }; Returns: Json }
       get_public_booking_invoice: { Args: { p_id: string }; Returns: Json }
       get_public_property: { Args: Record<PropertyKey, never>; Returns: Json }
+      get_staff_property_profile: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       has_pgvector_extension: {
         Args: Record<PropertyKey, never>
         Returns: boolean
@@ -4110,6 +4114,7 @@ export type Database = {
         Args: { p_identity: string }
         Returns: boolean
       }
+      is_restricted_manager: { Args: { _user_id: string }; Returns: boolean }
       is_staff: { Args: { _user_id: string }; Returns: boolean }
       kick_wa_queue_drain: {
         Args: Record<PropertyKey, never>

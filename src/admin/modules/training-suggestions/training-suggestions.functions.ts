@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import {
   approvalBlockers,
   buildSuggestions,
@@ -18,7 +18,7 @@ const SCAN_DAYS = 14;
 
 /** Pindai balasan staf terbaru dan buat usulan pending baru (idempoten). */
 export const scanStaffReplies = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const db = context.supabase as any;
     const since = new Date(Date.now() - SCAN_DAYS * 86400_000).toISOString();
@@ -83,7 +83,7 @@ export const scanStaffReplies = createServerFn({ method: "POST" })
   });
 
 export const listTrainingSuggestions = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ status: z.enum(["pending", "approved", "rejected"]) }).parse(d))
   .handler(async ({ data, context }) => {
     const db = context.supabase as any;
@@ -114,7 +114,7 @@ const reviewShape = z.object({
 });
 
 export const approveTrainingSuggestion = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => reviewShape.parse(d))
   .handler(async ({ data, context }) => {
     const db = context.supabase as any;
@@ -159,7 +159,7 @@ export const approveTrainingSuggestion = createServerFn({ method: "POST" })
   });
 
 export const rejectTrainingSuggestion = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const db = context.supabase as any;

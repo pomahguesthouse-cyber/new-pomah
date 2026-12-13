@@ -25,6 +25,7 @@
     "measure:wa-summary-model": "tsx scripts/measure-wa-summary-model.ts",
     "test:guest-role-disclosure": "tsx scripts/test-guest-role-disclosure.ts",
     "test:security": "tsx scripts/test-security-hardening.ts",
+    "test:staff-access": "tsx scripts/test-staff-access.ts",
     "test:public-settings": "tsx scripts/test-public-settings.ts",
     "test:date-consistency": "tsx scripts/test-date-parsing-consistency.ts",
     "test:guest-count": "tsx scripts/test-guest-count-capacity.ts",

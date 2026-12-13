@@ -15,7 +15,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { ChatSummaryStructured } from "@/ai/chat-summary.types";
 import { supabasePublic, supabaseAdmin } from "@/integrations/supabase/client.server";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { runMultiAgentOrchestration } from "@/ai/multi-agent-orchestrator";
 import { getBookingState, updateBookingState } from "@/ai/state-machine/booking-machine";
 import { embedTrainingExample } from "@/ai/training-rag.service";
@@ -126,7 +126,7 @@ const TurnInput = z.object({
 });
 
 export const simulateChatTurn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => TurnInput.parse(d))
   .handler(async ({ data }) => {
     const env = await buildEnv();
@@ -311,7 +311,7 @@ export const simulateChatTurn = createServerFn({ method: "POST" })
 // ─── getSimBookingState ─────────────────────────────────────────────────────────
 
 export const getSimBookingState = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ phone: z.string().min(5) }).parse(d))
   .handler(async ({ data }) => {
     const state = await getBookingState(supabasePublic as any, data.phone);
@@ -331,7 +331,7 @@ export const getSimBookingState = createServerFn({ method: "GET" })
  * simulator membersihkan semuanya supaya percakapan benar-benar dari nol.
  */
 export const resetSimulation = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ phone: z.string().min(5) }).parse(d))
   .handler(async ({ data }) => {
     await updateBookingState(supabasePublic as any, data.phone, "IDLE", {});
@@ -383,7 +383,7 @@ function joinedBotResponses(transcript: TranscriptMsg[]): string {
 // ─── saveSimulationAsTraining (mode percakapan utuh) ────────────────────────
 
 export const saveSimulationAsTraining = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -433,7 +433,7 @@ export const saveSimulationAsTraining = createServerFn({ method: "POST" })
 
 /** List training examples saved from the simulator, newest first. */
 export const listSimulatorTraining = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("ai_conversation_logs")
@@ -447,7 +447,7 @@ export const listSimulatorTraining = createServerFn({ method: "GET" })
 
 /** Delete a single saved training example. */
 export const deleteSimulatorTraining = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase
@@ -460,7 +460,7 @@ export const deleteSimulatorTraining = createServerFn({ method: "POST" })
 
 /** Update title + transcript training, lalu re-embed. */
 export const updateSimulatorTraining = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -506,7 +506,7 @@ export const updateSimulatorTraining = createServerFn({ method: "POST" })
 
 /** Export all simulator training examples (full rows for JSON/CSV download). */
 export const exportSimulatorTraining = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("ai_conversation_logs")
@@ -523,7 +523,7 @@ export const exportSimulatorTraining = createServerFn({ method: "GET" })
 
 /** Sarankan judul singkat (Bahasa Indonesia, ≤60 char) untuk transcript. */
 export const suggestTrainingTitle = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ transcript: z.array(TranscriptMsgSchema).min(1) }).parse(d),
   )

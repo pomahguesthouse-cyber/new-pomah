@@ -5,7 +5,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { supabasePublic, supabaseAdmin } from "@/integrations/supabase/client.server";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { runMultiAgentOrchestration } from "@/ai/multi-agent-orchestrator";
 import { todayWIB } from "@/lib/date";
 import { generateExploreImage } from "@/tools/content/generate-explore-image.tool";
@@ -30,7 +30,7 @@ async function resolveLlm() {
 }
 
 export const runContentDiscovery = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       category: z.enum(["event", "destinasi", "kuliner", "tips"]),
@@ -146,7 +146,7 @@ const EXPLORE_ITEM_ADMIN_COLUMNS =
   "id, title, category, description, date_text, location_text, image_url, badge, is_published, sort_order, updated_at";
 
 export const listExploreItemsForAdmin = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     const purgedCount = await purgePastExploreEvents();
     const withMeta = await (supabaseAdmin as any)
@@ -167,7 +167,7 @@ export const listExploreItemsForAdmin = createServerFn({ method: "GET" })
   });
 
 export const updateExploreItemMeta = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), meta_description: z.string().max(155) }).parse(d),
   )
@@ -190,7 +190,7 @@ export const updateExploreItemMeta = createServerFn({ method: "POST" })
   });
 
 export const toggleExplorePublish = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid(), publish: z.boolean() }).parse(d))
   .handler(async ({ data }) => {
     const { error } = await (supabaseAdmin as any)
@@ -202,7 +202,7 @@ export const toggleExplorePublish = createServerFn({ method: "POST" })
   });
 
 export const deleteExploreItem = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
     const { error } = await (supabaseAdmin as any)
@@ -214,7 +214,7 @@ export const deleteExploreItem = createServerFn({ method: "POST" })
   });
 
 export const generateExploreImageFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
     const result = await generateExploreImage(
