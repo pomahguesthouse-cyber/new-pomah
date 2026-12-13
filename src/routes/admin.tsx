@@ -216,6 +216,7 @@ function AdminLayout() {
     };
   }, []);
 
+  if (!fixture && !staffAccess) return <p className="p-6 text-sm text-muted-foreground">Memeriksa akses…</p>;
   if (!fixture && staffAccess === "none") return <NoStaffAccess />;
   if (blockedPath) return null;
 

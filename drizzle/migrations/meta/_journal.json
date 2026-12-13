@@ -78,6 +78,20 @@
       "when": 1797193316348,
       "tag": "0010_manager_rpc_and_payment_validation",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797193508497,
+      "tag": "0011_manager_room_line_insert_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797193664672,
+      "tag": "0012_manager_private_read_boundaries",
+      "breakpoints": true
     }
   ]
 }

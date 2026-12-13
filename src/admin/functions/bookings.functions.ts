@@ -428,6 +428,12 @@ export const createMultiRoomBooking = createServerFn({ method: "POST" })
   .middleware([requireStaff])
   .inputValidator((d) => createMultiRoomBookingSchema.parse(d))
   .handler(async ({ data, context }) => {
+    // Manager membuat booking hanya lewat workflow tervalidasi ini; insert
+    // room lines langsung diblokir RLS agar booking lama tidak bisa diubah.
+    if (context.staffAccess === "manager") {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      context = { ...context, supabase: supabaseAdmin };
+    }
     const nights =
       (Date.parse(`${data.check_out}T00:00:00Z`) - Date.parse(`${data.check_in}T00:00:00Z`)) /
       86_400_000;
