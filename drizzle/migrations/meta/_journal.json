@@ -71,6 +71,13 @@
       "when": 1797165727046,
       "tag": "0009_manager_booking_update_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797193316348,
+      "tag": "0010_manager_rpc_and_payment_validation",
+      "breakpoints": true
     }
   ]
 }
