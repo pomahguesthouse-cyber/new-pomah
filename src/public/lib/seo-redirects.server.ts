@@ -4,6 +4,7 @@
  */
 import { supabasePublic } from "@/integrations/supabase/client.server";
 import { loadCityGuidePlaces } from "@/public/lib/city-guide.server";
+import { PUBLIC_FETCH_TIMEOUT_MS, withTimeout } from "@/public/lib/resolved-data-cache";
 import {
   isMissingSchemaError,
   landingSlugFromPath,
@@ -41,7 +42,11 @@ export async function lookupLandingSlugRedirects(): Promise<SlugRedirectRow[]> {
         }>;
       };
     };
-    const { data, error } = await client.from("seo_slug_redirects").select("from_slug, to_slug");
+    const { data, error } = await withTimeout(
+      client.from("seo_slug_redirects").select("from_slug, to_slug"),
+      PUBLIC_FETCH_TIMEOUT_MS,
+      "seo-redirect slugs",
+    );
     if (error) {
       if (isMissingSchemaError(error)) {
         slugRedirectCache = { at: now, rows: [] };
@@ -66,9 +71,11 @@ export async function lookupDeluxeRoomPath(): Promise<string> {
   const now = Date.now();
   if (deluxeCache && now - deluxeCache.at < CACHE_MS) return deluxeCache.path;
   try {
-    const { data, error } = await supabasePublic
-      .from("room_types")
-      .select("name, slug, is_published");
+    const { data, error } = await withTimeout(
+      supabasePublic.from("room_types").select("name, slug, is_published"),
+      PUBLIC_FETCH_TIMEOUT_MS,
+      "seo-redirect deluxe",
+    );
     if (error) throw error;
     const path = resolveDeluxeRoomPath(data ?? []);
     deluxeCache = { at: now, path };
