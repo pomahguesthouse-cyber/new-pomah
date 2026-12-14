@@ -225,9 +225,11 @@ export function isBrochureOfferAcceptance(messages: Array<{ direction: string; b
   return AFFIRM_RE.test(text);
 }
 
-// Tawaran foto dari balasan bot (bukan brosur), mis. "Mau saya kirimkan foto Family Room 222, Kak?"
+// Tawaran foto dari balasan bot, satu kalimat: "Mau saya kirimkan foto Family Room 222, Kak?"
+// Kata "foto" di brosur yang sudah terkirim, lalu pertanyaan jumlah tamu di kalimat
+// berikutnya, bukan tawaran baru. "Ya" tidak boleh mengirim foto lagi.
 const PHOTO_OFFER_RE =
-  /\b(?:foto|gambar|tour\s*360)\b[^?]{0,120}\?|\b(?:mau|boleh|perlu|ingin)\b[^?]{0,80}\b(?:foto|gambar)\b[^?]{0,80}\?/i;
+  /\b(?:mau|boleh|perlu|ingin)\b[^?.!\n]{0,80}\b(?:foto|gambar|tour\s*360)\b[^?.!\n]{0,80}\?/i;
 
 /**
  * Tamu menerima tawaran FOTO kamar ("boleh kak" sesudah "Mau saya kirimkan
