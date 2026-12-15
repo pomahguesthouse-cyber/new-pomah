@@ -10,6 +10,11 @@
  * siap, baik, baik kak, iya, betul, dan benar menulis booking yang sama dengan "Ya".
  * Kata longgar yang dulu ikut menulis ("gas", "boleh", "mantap", "cocok", "fix",
  * "deal", "monggo", "correct") tidak lagi cukup sendiri; bot minta "Ya" / "sudah sesuai".
+ *
+ * Frasa utuh untuk melanjutkan ("lanjut proses", "lanjut booking", "bisa lanjut",
+ * "boleh lanjut", "gas proses", "silakan proses", "diproses", "proses kak") sama
+ * dengan "Ya". "gas", "boleh", dan "bisa" sendiri tetap bukan konfirmasi.
+ * Negasi, penundaan ("nanti dulu", "tunda"), dan pertanyaan tidak menulis booking.
  */
 import { mentionsPayAtCheckin } from "@/lib/deposit-policy";
 
@@ -132,6 +137,50 @@ const NEGATION_RE =
 const CORRECTION_VERB_RE =
   /\b(?:ganti|ubah|diubah|rubah|koreksi|revisi|tapi|tp|tetapi|namun|seharusnya|harusnya|mestinya|maksud(?:nya)?|ralat|batal|cancel)\b/i;
 
+/**
+ * Seluruh pesan meminta booking diproses.
+ * "gas" / "boleh" / "bisa" hanya sah sebagai pengantar frasa ini, bukan sendiri.
+ * Insiden 12 Des 2026: "Lanjut proses" tidak lolos PURE_BOOKING_APPROVAL_RE
+ * karena "proses" bukan partikel, lalu jatuh ke balasan "saya tunggu kabarnya".
+ */
+const PROCEED_PARTICLE =
+  "kak|ka|kk|kakak|min|mba?k|mak|mas|bang|pak|bu|deh|aja|saja|dong|sih|banget|ya|iya|yaa+|dulu";
+const PROCEED_OBJECT = "proses(?:nya)?|booking(?:nya)?|pemesanan(?:nya)?|reservasi(?:nya)?";
+const PROCEED_BOOKING_RE = new RegExp(
+  `^(?:(?:${PROCEED_PARTICLE})[\\s,.!]+)*` +
+    `(?:(?:ya|iyaa+|iya|oke|okey|okay|ok|baik)[\\s,.!]+)*` +
+    `(?:(?:silakan|silahkan|tolong|mohon|langsung)[\\s,.!]+|(?:bisa|boleh)[\\s,.!]+|gas+[\\s,.!]+|(?:siap|sip)[\\s,.!]+)?` +
+    `(?:` +
+    `(?:lanjutkan|lanjut)(?:[\\s,.!]+(?:${PROCEED_OBJECT}))?` +
+    `|` +
+    `(?:di\\s*)?proses(?:kan)?(?:nya)?(?:[\\s,.!]+(?:booking(?:nya)?|pemesanan(?:nya)?|reservasi(?:nya)?))?` +
+    `)` +
+    `(?:[\\s,.!]+(?:${PROCEED_PARTICLE}|${THANKS_PATTERN}))*` +
+    `[\\s.!,🙏👍]*$`,
+  "iu",
+);
+
+/** Menunda, bukan menyetujui. "nanti saat check-in" (cara bayar) bukan penundaan. */
+const BOOKING_DEFERRAL_RE =
+  /\b(?:di|ter)?tunda\b|\bnanti\s+(?:dulu|aja|saja)\b|\b(?:nunggu|tunggu|menunggu)\s+dulu\b/iu;
+
+const PROCEED_QUESTION_RE =
+  /\b(?:apakah|apa|berapa|bagaimana|gimana|kapan|kenapa|mengapa|kalau|kalo|klo|kl|harus)\b/iu;
+
+export function isBookingDeferralMessage(message: string): boolean {
+  const text = normalizeConfirmText(message);
+  if (!text || text.includes("?")) return false;
+  return BOOKING_DEFERRAL_RE.test(text);
+}
+
+export function isProceedBookingPhrase(message: string): boolean {
+  const text = normalizeConfirmText(message);
+  if (!text || text.includes("?")) return false;
+  if (BOOKING_DEFERRAL_RE.test(text) || PROCEED_QUESTION_RE.test(text)) return false;
+  if (NEGATION_RE.test(text) || CORRECTION_VERB_RE.test(text)) return false;
+  return PROCEED_BOOKING_RE.test(text);
+}
+
 const CHECK_IN_RE = /\b(?:check[\s-]?in|checkin|cek[\s-]?in|cekin)\b/i;
 const CHECK_OUT_RE = /\b(?:check[\s-]?out|checkout|cek[\s-]?out|cekout)\b/i;
 const CLOCK_RE = /\bjam\s*(?:setengah\s*)?\d{1,2}(?:[:.]\d{2})?\b/i;
@@ -243,19 +292,23 @@ function isAffirmationPlusPayAtProperty(message: string): boolean {
   if (!match) return false;
   const prefix = match[1].replace(/[,.\s]+$/g, "").trim();
   if (!prefix || isBookingNegationOrCorrection(prefix)) return false;
-  return PURE_BOOKING_APPROVAL_RE.test(prefix);
+  if (BOOKING_DEFERRAL_RE.test(message) || BOOKING_DEFERRAL_RE.test(prefix)) return false;
+  return PURE_BOOKING_APPROVAL_RE.test(prefix) || isProceedBookingPhrase(prefix);
 }
 
 export function isBookingConfirmationMessage(message: string): boolean {
   const text = normalizeConfirmText(message);
   if (!text || text.includes("?")) return false;
   if (isThanksOnlyMessage(text)) return false;
+  // Penundaan ("nanti dulu", "tunda") bukan persetujuan, juga bukan koreksi slot.
+  if (isBookingDeferralMessage(text)) return false;
   // Negasi/koreksi SELALU didahulukan: "belum sesuai", "iya, jumlah tamu 5"
   // bukan persetujuan ringkasan.
   if (isBookingNegationOrCorrection(text)) return false;
   // Jam tiba yang diakhiri "ya kak" bukan persetujuan booking.
   if (isArrivalTimeNote(text)) return false;
   if (PURE_BOOKING_APPROVAL_RE.test(text)) return true;
+  if (isProceedBookingPhrase(text)) return true;
   return isAffirmationPlusPayAtProperty(text);
 }
 
