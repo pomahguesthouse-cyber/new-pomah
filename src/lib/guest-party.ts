@@ -207,6 +207,16 @@ export function readGuestCount(message: string): GuestCountReading | null {
   const reading: GuestCountReading = {};
   if (counts?.adultFound && counts.adults > 0) reading.adults = counts.adults;
   if (counts?.childFound) reading.children = counts.children;
+  // "Kami ber 6" (angka, bukan "berenam") adalah jumlah tamu. Bukan "ber 2 malam".
+  if (reading.adults === undefined) {
+    const berDigit = masked.match(
+      /\bber\s*(\d{1,2})\b(?!\s*(?:malam|hari|kamar|jam|bulan|menit|tahun|thn|th\b|januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember))/i,
+    );
+    if (berDigit) {
+      const n = Number(berDigit[1]);
+      if (Number.isInteger(n) && n >= 1 && n <= MAX_STATED_PARTY) reading.adults = n;
+    }
+  }
   // Total di depan kurung menimpa hitungan "1 anak" di dalam kurung.
   const parenthetical = readParentheticalParty(masked);
   if (parenthetical) {
