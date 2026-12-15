@@ -1740,7 +1740,7 @@ export async function executeAutoreplyForPhone(
     let sentAt: string | null = null;
     let storedReply = "";
     let storedAction = "";
-    const proofContext = ((bookingState?.context ?? {}) as BookingContext) ?? {};
+    const proofContext = (bookingState?.context ?? {}) as BookingContext;
     const readProofInbound = async () => {
       if (!c.thread_id) return;
       const { data: lastIn } = await (supabaseAdmin as any)

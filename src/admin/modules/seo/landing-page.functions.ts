@@ -548,7 +548,7 @@ export const updateSeoLandingPage = createServerFn({ method: "POST" })
       .maybeSingle();
     const currentRow = current as { slug?: string; published?: boolean } | null;
     if (fields.published === true && currentRow?.published !== true) {
-      const { assertLandingPublishable } = await import("./landing-briefs.functions");
+      const { assertLandingPublishable } = await import("./landing-briefs.server");
       await assertLandingPublishable(sb, id);
     }
     const previousSlug = fields.slug ? (currentRow?.slug ?? null) : null;
@@ -581,7 +581,7 @@ export const publishSeoLandingPage = createServerFn({ method: "POST" })
         .eq("id", data.id)
         .maybeSingle();
       if ((current as { published?: boolean } | null)?.published !== true) {
-        const { assertLandingPublishable } = await import("./landing-briefs.functions");
+        const { assertLandingPublishable } = await import("./landing-briefs.server");
         await assertLandingPublishable(sb, data.id);
       }
     }
@@ -611,7 +611,7 @@ export const generateLandingPageContent = createServerFn({ method: "POST" })
   .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ briefId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
-    const { generateFromApprovedBrief } = await import("./landing-briefs.functions");
+    const { generateFromApprovedBrief } = await import("./landing-briefs.server");
     const result = await generateFromApprovedBrief({
       briefId: data.briefId,
       client: db(context.supabase),

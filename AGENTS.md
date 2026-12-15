@@ -12,3 +12,5 @@
 - Read invoice/property identity through get_staff_property_profile when the caller cannot read properties; keep credentials in the admin-only base table.
 
 - Keep Moota signature verification and Node crypto in moota-signature.server.ts, separate from browser-safe parsing helpers; this prevents crypto from entering the client bundle without weakening webhook authentication.
+
+- Keep modules reachable from admin pages free of Node-only imports: put non-server-function helpers of a `.functions.ts` file in a sibling `.server.ts`, and load server-only flows from shared services through `createServerOnlyFn`; otherwise the browser build fails on Node built-ins.

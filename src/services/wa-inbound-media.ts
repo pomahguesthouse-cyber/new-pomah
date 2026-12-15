@@ -5,6 +5,7 @@
  * Bucket belum ada (migrasi belum dijalankan manual) bukan kegagalan fatal:
  * status dicatat, placeholder pesan tetap tampil, webhook tidak melempar.
  */
+import { createServerOnlyFn } from "@tanstack/react-start";
 import { saveMessageMetadata } from "@/repositories/message.repository";
 import type { PaymentProofResult } from "@/services/payment-proof.service";
 import {
@@ -16,6 +17,10 @@ import {
 import { isOurBrochureFilename } from "@/services/wa-autoreply/brochure-source";
 
 export const WA_INBOUND_BUCKET = "wa-inbound";
+
+// Alur konfirmasi bukti transfer menarik state machine booking dan tool server.
+// Dibungkus server-only agar tidak ikut ter-bundle ke browser lewat modul ini.
+const loadPaymentProofConfirm = createServerOnlyFn(() => import("./payment-proof-confirm"));
 /** Selaras dengan file_size_limit di migrasi bucket. */
 export const WA_INBOUND_MAX_BYTES = 16 * 1024 * 1024;
 
@@ -1113,7 +1118,7 @@ export async function runInboundMediaJob(
     analyze: (dataUri, phone, messageId) => modules.analyzePaymentProof(admin, dataUri, phone, messageId),
     loadPaymentContext: (phone) => loadAwaitingPaymentContext(admin, phone),
     confirmAwaitingBooking: async ({ ocr }) => {
-      const { confirmAwaitingBookingForPhone } = await import("./payment-proof-confirm");
+      const { confirmAwaitingBookingForPhone } = await loadPaymentProofConfirm();
       return confirmAwaitingBookingForPhone(admin, input.phone, ocr);
     },
     rematch: async (ocr) => {
@@ -1145,7 +1150,7 @@ export async function runInboundMediaJob(
       }),
   });
   try {
-    const { queueLatePaymentProofFollowup } = await import("./payment-proof-confirm");
+    const { queueLatePaymentProofFollowup } = await loadPaymentProofConfirm();
     await queueLatePaymentProofFollowup(admin, input);
   } catch (e) {
     console.warn(

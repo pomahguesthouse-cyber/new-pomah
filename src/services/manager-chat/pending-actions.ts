@@ -4,7 +4,7 @@
  * diterapkan. TTL 15 menit.
  */
 
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@/lib/sha256-hex";
 
 export const PENDING_TTL_MS = 15 * 60 * 1000;
 
@@ -36,7 +36,7 @@ export function resetManagerPendingActions(): void {
 
 export function fingerprintAction(toolName: string, args: Record<string, unknown>): string {
   const { confirmed, ...rest } = args ?? {};
-  return createHash("sha256").update(`${toolName}:${JSON.stringify(rest)}`).digest("hex").slice(0, 24);
+  return sha256Hex(`${toolName}:${JSON.stringify(rest)}`).slice(0, 24);
 }
 
 export function rememberPendingAction(action: Omit<PendingManagerAction, "createdAt" | "fingerprint" | "writeIdempotencyKey"> & {
