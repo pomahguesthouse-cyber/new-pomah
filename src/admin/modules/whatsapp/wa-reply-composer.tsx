@@ -1,13 +1,30 @@
 import { memo, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { WA_KEYBOARD_TEXT_PROPS } from "./wa-keyboard";
-import { BookOpen, FileText, Loader2, Paperclip, Receipt, Send, X } from "lucide-react";
+import { BookOpen, FileText, Loader2, MapPin, Paperclip, Receipt, Send, X } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 import { formatFileSize } from "@/services/wa-outbound-attachment";
+import { resolvePomahShareLocation } from "@/services/wa-location";
 import {
   canSubmitReply,
   type ComposerSendPayload,
 } from "@/admin/modules/whatsapp/wa-composer-send";
+
+const FALLBACK_SHARE_LOCATION = resolvePomahShareLocation(null);
+
+/** 44px di layar biasa; sedikit lebih ramping di cover screen ~344px supaya kolom ketik tetap ada. */
+const ICON_BUTTON_CLASS =
+  "inline-flex h-11 w-9 min-h-11 min-w-9 shrink-0 touch-manipulation items-center justify-center rounded-full hover:bg-accent disabled:opacity-40 min-[380px]:w-11 min-[380px]:min-w-11";
 
 type ComposerAttachment = {
   phase: "processing" | "uploading" | "ready";
@@ -33,6 +50,9 @@ type ReplyComposerProps = {
   brochureSending?: boolean;
   onSendInvoice?: () => void;
   invoiceDisabled?: boolean;
+  onShareLocation?: () => void;
+  locationSending?: boolean;
+  shareLocation?: { name: string; address: string } | null;
 };
 
 /**
@@ -54,11 +74,16 @@ export const ReplyComposer = memo(function ReplyComposer({
   brochureSending = false,
   onSendInvoice,
   invoiceDisabled = false,
+  onShareLocation,
+  locationSending = false,
+  shareLocation = null,
 }: ReplyComposerProps) {
     const [draft, setDraft] = useState("");
     const draftRef = useRef("");
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const fileRef = useRef<HTMLInputElement>(null);
+    const [locationOpen, setLocationOpen] = useState(false);
+    const sharePin = shareLocation ?? FALLBACK_SHARE_LOCATION;
     const consumedPath = useRef<string | null>(null);
     const attachmentRef = useRef(attachment);
     const busyRef = useRef(attachmentBusy);
@@ -151,7 +176,7 @@ export const ReplyComposer = memo(function ReplyComposer({
       <footer
         className={cn(
           "wa-reply-footer relative z-20 min-w-0 max-w-full shrink-0 border-t border-border bg-card",
-          "px-2 pt-2 min-[700px]:px-3 min-[700px]:pt-3 lg:p-3",
+          "px-1.5 pt-2 min-[380px]:px-2 min-[700px]:px-3 min-[700px]:pt-3 lg:p-3",
           "pb-2 lg:pb-3",
         )}
       >
@@ -217,7 +242,7 @@ export const ReplyComposer = memo(function ReplyComposer({
           }}
         />
         {compact ? (
-          <div className="flex min-w-0 items-end gap-1.5 min-[700px]:gap-2">
+          <div className="flex min-w-0 items-end gap-1 min-[380px]:gap-1.5 min-[700px]:gap-2">
             <AttachButton
               disabled={metaWindowClosed || attachmentBusy}
               title={metaWindowClosed ? metaWindowMessage : "Lampirkan berkas"}
@@ -236,6 +261,14 @@ export const ReplyComposer = memo(function ReplyComposer({
                 disabled={metaWindowClosed || invoiceDisabled}
                 title={metaWindowClosed ? metaWindowMessage : "Kirim Invoice"}
                 onSend={onSendInvoice}
+              />
+            )}
+            {onShareLocation && (
+              <LocationButton
+                disabled={metaWindowClosed || locationSending}
+                sending={locationSending}
+                title={metaWindowClosed ? metaWindowMessage : "Bagikan lokasi"}
+                onOpen={() => setLocationOpen(true)}
               />
             )}
             <Textarea
@@ -305,6 +338,14 @@ export const ReplyComposer = memo(function ReplyComposer({
                   onSend={onSendInvoice}
                 />
               )}
+              {onShareLocation && (
+                <LocationButton
+                  disabled={metaWindowClosed || locationSending}
+                  sending={locationSending}
+                  title={metaWindowClosed ? metaWindowMessage : "Bagikan lokasi"}
+                  onOpen={() => setLocationOpen(true)}
+                />
+              )}
               <p className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">
                 {draft.length} chars
               </p>
@@ -316,6 +357,32 @@ export const ReplyComposer = memo(function ReplyComposer({
               />
             </div>
           </>
+        )}
+        {onShareLocation && (
+          <AlertDialog open={locationOpen} onOpenChange={setLocationOpen}>
+            <AlertDialogContent className="w-[calc(100%-1.5rem)] max-w-sm gap-3 p-4 sm:max-w-md sm:p-6">
+              <AlertDialogHeader>
+                <AlertDialogTitle>Kirim lokasi Pomah?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Tamu menerima pin lokasi WhatsApp. Periksa alamat sebelum mengirim.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <div className="min-w-0 break-words rounded-md border border-border bg-muted/40 px-3 py-2">
+                <p className="text-sm font-medium leading-snug">{sharePin.name}</p>
+                <p className="mt-0.5 text-sm leading-snug text-muted-foreground">{sharePin.address}</p>
+              </div>
+              <AlertDialogFooter>
+                <AlertDialogCancel className="min-h-11">Batal</AlertDialogCancel>
+                <AlertDialogAction
+                  className="min-h-11"
+                  disabled={locationSending}
+                  onClick={() => onShareLocation()}
+                >
+                  Kirim lokasi
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         )}
       </footer>
     );
@@ -333,7 +400,7 @@ function AttachButton({
   return (
     <button
       type="button"
-      className="inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 touch-manipulation items-center justify-center rounded-full text-muted-foreground hover:bg-accent disabled:opacity-40"
+      className={cn(ICON_BUTTON_CLASS, "text-muted-foreground")}
       style={{ touchAction: "manipulation" }}
       aria-label="Lampirkan berkas"
       title={title}
@@ -359,7 +426,7 @@ function BrochureButton({
   return (
     <button
       type="button"
-      className="inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 touch-manipulation items-center justify-center rounded-full text-[#008069] hover:bg-accent disabled:opacity-40 dark:text-emerald-400"
+      className={cn(ICON_BUTTON_CLASS, "text-[#008069] dark:text-emerald-400")}
       style={{ touchAction: "manipulation" }}
       aria-label="Kirim Brosur"
       aria-busy={sending}
@@ -385,7 +452,7 @@ function InvoiceButton({
   return (
     <button
       type="button"
-      className="inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 touch-manipulation items-center justify-center rounded-full text-[#0e7490] hover:bg-accent disabled:opacity-40 dark:text-cyan-400"
+      className={cn(ICON_BUTTON_CLASS, "text-[#0e7490] dark:text-cyan-400")}
       style={{ touchAction: "manipulation" }}
       aria-label="Kirim Invoice"
       title={title}
@@ -394,6 +461,34 @@ function InvoiceButton({
       onClick={onSend}
     >
       <Receipt className="h-5 w-5" />
+    </button>
+  );
+}
+
+function LocationButton({
+  disabled,
+  sending,
+  title,
+  onOpen,
+}: {
+  disabled: boolean;
+  sending: boolean;
+  title: string;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={cn(ICON_BUTTON_CLASS, "text-amber-700 dark:text-amber-400")}
+      style={{ touchAction: "manipulation" }}
+      aria-label="Bagikan lokasi"
+      aria-busy={sending}
+      title={sending ? "Mengirim lokasi…" : title}
+      disabled={disabled}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onOpen}
+    >
+      {sending ? <Loader2 className="h-5 w-5 animate-spin" /> : <MapPin className="h-5 w-5" />}
     </button>
   );
 }

@@ -38,14 +38,31 @@ const MESSAGES = [
   ["out", "Siap, Sari. Kamar Deluxe Sabtu–Senin saya tandai. Saya kirim tautannya sebentar lagi.", 4],
 ] as const;
 
-const messages = MESSAGES.map(([direction, body, minutesAgo], index) => ({
-  id: `55555555-5555-4555-8555-${String(index + 1).padStart(12, "0")}`,
-  thread_id: WA_FIXTURE_THREAD_ID,
-  direction,
-  body,
-  sent_at: at(minutesAgo),
-  metadata: null,
-}));
+const messages = [
+  ...MESSAGES.map(([direction, body, minutesAgo], index) => ({
+    id: `55555555-5555-4555-8555-${String(index + 1).padStart(12, "0")}`,
+    thread_id: WA_FIXTURE_THREAD_ID,
+    direction,
+    body,
+    sent_at: at(minutesAgo),
+    metadata: null as Record<string, unknown> | null,
+  })),
+  {
+    id: "55555555-5555-4555-8555-000000000099",
+    thread_id: WA_FIXTURE_THREAD_ID,
+    direction: "in" as const,
+    body: "[Lampiran location]",
+    sent_at: at(2),
+    metadata: {
+      type: "location",
+      media_type: "location",
+      latitude: -7.0215,
+      longitude: 110.3902,
+      name: "Titik tamu",
+      address: "Sampangan, Semarang",
+    },
+  },
+];
 
 const thread = {
   id: WA_FIXTURE_THREAD_ID,
