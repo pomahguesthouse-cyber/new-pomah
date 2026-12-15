@@ -384,11 +384,30 @@ function storageClient(failBucket = false) {
 // ─── 6. Balasan bot pada turn gambar tidak menuduh bukti hilang ──────────────
 
 {
+  const pendingReply = planPaymentProofGuestReply({
+    body: PAYMENT_PROOF_PLACEHOLDER,
+    mediaType: "image",
+    mimeType: "image/jpeg",
+    staffSilenceActive: false,
+  });
+  assert.equal(pendingReply, null, "tanpa OCR jangan mengaku bukti transfer");
+
+  const transferOcr = {
+    nominal: 900_000,
+    bank_tujuan: "BCA",
+    nama_penerima: "FAIZAL ABDURACHMAN",
+    rekening_tujuan: "0095584379",
+    nomor_referensi: "TRX900001",
+    raw_text: "Transfer BCA berhasil ke 0095584379 FAIZAL ABDURACHMAN",
+  };
   const reply = planPaymentProofGuestReply({
     body: PAYMENT_PROOF_PLACEHOLDER,
     mediaType: "image",
     mimeType: "image/jpeg",
     staffSilenceActive: false,
+    ocrStatus: "ok",
+    ocr: transferOcr,
+    hasOpenBooking: true,
   });
   assert.equal(reply, PAYMENT_PROOF_ACK_REPLY);
   assert.equal(replyClaimsProofMissing(reply ?? ""), false);
@@ -398,6 +417,9 @@ function storageClient(failBucket = false) {
     body: "bukti.jpg",
     mediaType: "document",
     mimeType: "image/jpeg",
+    ocrStatus: "ok",
+    ocr: transferOcr,
+    hasOpenBooking: true,
   });
   assert.equal(docReply, PAYMENT_PROOF_ACK_REPLY);
   assert.equal(replyClaimsProofMissing(docReply ?? ""), false);

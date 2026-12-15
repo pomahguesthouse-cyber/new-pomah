@@ -54,7 +54,7 @@ import {
 } from "@/services/guest-retention.service";
 import { registerWaitlistForThread } from "@/services/guest-retention-store";
 import { retrieveRelevantSopContext } from "@/ai/rag.service";
-import { getBookingState, isBookingConfirmationMessage } from "@/ai/state-machine/booking-machine";
+import { getBookingState, isBookingConfirmationMessage, type BookingContext } from "@/ai/state-machine/booking-machine";
 import {
   isStaffOutboundMetadata,
   latestAiResumeAt,
@@ -69,7 +69,14 @@ import {
   replyPromisesRoomListWithoutItems,
 } from "@/services/wa-autoreply/empty-room-list-guard";
 import { ADMIN_HANDOFF_PAUSE_MS } from "@/services/wa-autoreply/admin-handoff";
-import { planPaymentProofGuestReply } from "@/services/wa-inbound-media";
+import {
+  confirmAwaitingBookingForPhone,
+  decidePaymentProofTurn,
+  PAYMENT_PROOF_OCR_WAIT_MS,
+  PAYMENT_PROOF_STILL_CHECKING_REPLY,
+  type PaymentProofTurnDecision,
+} from "@/services/payment-proof-confirm";
+import type { PaymentProofOcrInput } from "@/services/payment-proof-match";
 import { buildPropertyFaqReply, ensureLocationCorrection, isCheckoutKeyTopic } from "@/services/property-faq";
 import { isGuestCompletedPaymentStatement, COMPLETED_PAYMENT_PROOF_REQUEST } from "@/ai/state-machine/booking-inline-answers";
 import {
@@ -1093,6 +1100,7 @@ export async function executeAutoreplyForPhone(
       roomLabel?: string | null;
       standardTime?: string | null;
       urgent?: boolean;
+      preserveBookingState?: boolean;
     } = {},
   ) => {
     if (adminHandoffDone) return;
@@ -1122,6 +1130,7 @@ export async function executeAutoreplyForPhone(
         roomLabel: opts.roomLabel,
         standardTime: opts.standardTime,
         urgent: opts.urgent,
+        preserveBookingState: opts.preserveBookingState === true,
       });
       console.info(`[Autoreply] Admin handoff (${kind}) for ${phone.slice(-6)}; paused until ${res.pausedUntil ?? "-"}`);
       if (opts.notify !== false) {
@@ -1718,54 +1727,126 @@ export async function executeAutoreplyForPhone(
 
 
   // Bukti transfer (gambar / dokumen gambar-PDF) dijawab di sini, setelah
-  // jendela diam staf. Jangan sampai LLM bilang bukti belum terdeteksi.
+  // jendela diam staf. Pengakuan "bukti transfer sudah kami terima" menunggu
+  // OCR: screenshot harga bukan struk, dan state CONFIRMING_BOOKING tidak
+  // direset ke IDLE. Struk yang aman membuat booking lewat jalur "ya".
   if (!reply && !isManager && lastMessage) {
     let mediaType: string | null = null;
     let mimeType: string | null = null;
     let fileName: string | null = null;
     let paymentProofCandidate = false;
-    if (c.thread_id) {
-      try {
-        const { data: lastIn } = await (supabaseAdmin as any)
-          .from("whatsapp_messages")
-          .select("metadata")
-          .eq("thread_id", c.thread_id)
-          .eq("direction", "in")
-          .order("sent_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        const md = (lastIn?.metadata ?? {}) as Record<string, unknown>;
-        mediaType = typeof md.media_type === "string" ? md.media_type : null;
-        mimeType = typeof md.mime_type === "string" ? md.mime_type : null;
-        fileName = typeof md.file_name === "string" ? md.file_name : null;
-        paymentProofCandidate = md.payment_proof_candidate === true;
-      } catch (e) {
-        console.warn("[Autoreply] payment-proof media hint failed (non-fatal):", e);
-      }
+    let ocrStatus: string | null = null;
+    let ocr: PaymentProofOcrInput | null = null;
+    let sentAt: string | null = null;
+    let storedReply = "";
+    let storedAction = "";
+    const proofContext = ((bookingState?.context ?? {}) as BookingContext) ?? {};
+    const readProofInbound = async () => {
+      if (!c.thread_id) return;
+      const { data: lastIn } = await (supabaseAdmin as any)
+        .from("whatsapp_messages")
+        .select("metadata, sent_at")
+        .eq("thread_id", c.thread_id)
+        .eq("direction", "in")
+        .order("sent_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const md = (lastIn?.metadata ?? {}) as Record<string, unknown>;
+      mediaType = typeof md.media_type === "string" ? md.media_type : null;
+      mimeType = typeof md.mime_type === "string" ? md.mime_type : null;
+      fileName = typeof md.file_name === "string" ? md.file_name : null;
+      paymentProofCandidate = md.payment_proof_candidate === true;
+      ocrStatus = typeof md.ocr_status === "string" ? md.ocr_status : null;
+      ocr = (md.ocr_result && typeof md.ocr_result === "object" ? md.ocr_result : null) as PaymentProofOcrInput | null;
+      sentAt = typeof lastIn?.sent_at === "string" ? lastIn.sent_at : null;
+      storedReply = typeof md.payment_proof_guest_reply === "string" ? md.payment_proof_guest_reply.trim() : "";
+      storedAction = typeof md.payment_proof_guest_action === "string" ? md.payment_proof_guest_action : "";
+    };
+    try {
+      await readProofInbound();
+    } catch (e) {
+      console.warn("[Autoreply] payment-proof media hint failed (non-fatal):", e);
     }
-    const proofReply = planPaymentProofGuestReply({
+    const proofInput = () => ({
       body: lastMessage,
       mediaType,
       mimeType,
       fileName,
       paymentProofCandidate,
       staffSilenceActive: false,
+      sentAt,
+      ocrStatus,
+      ocr,
+      bookingState: bookingState?.state ?? null,
+      context: proofContext,
+      hasOpenBooking:
+        bookingState?.state === "PAYMENT_PENDING" || !!proofContext.bookingCode?.trim(),
     });
-    if (proofReply) {
-      adoptReply(proofReply);
+    let decision: PaymentProofTurnDecision = decidePaymentProofTurn(proofInput());
+    if (decision.kind === "wait_for_ocr") {
+      const deadline = Date.now() + PAYMENT_PROOF_OCR_WAIT_MS;
+      while (decision.kind === "wait_for_ocr" && Date.now() < deadline) {
+        await sleep(1000);
+        try {
+          await readProofInbound();
+        } catch (e) {
+          console.warn("[Autoreply] payment-proof OCR poll failed (non-fatal):", e);
+          break;
+        }
+        decision = decidePaymentProofTurn(proofInput());
+      }
+    }
+    const noteProofReply = (text: string, tool: string) => {
+      adoptReply(text);
       orchResult = {
         agentKey: "finance",
         intent: "payment",
         routingConfidence: 1,
         escalated: false,
-        toolsUsed: ["payment-proof-ack"],
+        toolsUsed: [tool],
         fastPath: true,
       };
+    };
+    const handoffProof = async () => {
+      // Tiket + jeda, tetapi state booking yang masih hidup tidak dikosongkan.
+      await startAdminHandoff("payment_proof", lastMessage, {
+        onlyIfNoPaymentProofAlert: true,
+        preserveBookingState: true,
+      });
+    };
+    if (storedReply && decision.kind !== "none" && decision.kind !== "wait_for_ocr") {
+      noteProofReply(storedReply, "payment-proof-ocr");
+      if (storedAction === "staff_check" || storedAction === "ack_existing") await handoffProof();
+      console.info(`[Autoreply] Payment-proof reply (stored) for ${phone.slice(-6)} action=${storedAction || "-"}`);
+    } else if (decision.kind === "wait_for_ocr") {
+      if (queueEntryId && queueAttempt < QUEUE_MAX_ATTEMPTS) {
+        await quickAck.beforeReplySend();
+        console.info(`[Autoreply] Payment-proof OCR pending — defer for ${phone.slice(-6)}`);
+        return "ai_no_reply";
+      }
+      noteProofReply(PAYMENT_PROOF_STILL_CHECKING_REPLY, "payment-proof-ocr-wait");
+    } else if (decision.kind === "not_transfer") {
+      noteProofReply(decision.reply, "payment-proof-not-transfer");
+      console.info(`[Autoreply] Image is not a transfer proof for ${phone.slice(-6)}`);
+    } else if (decision.kind === "proceed_confirm") {
+      try {
+        const outcome = await confirmAwaitingBookingForPhone(supabaseAdmin as any, phone, ocr);
+        if (outcome.reply) noteProofReply(outcome.reply, "payment-proof-confirm");
+        if (outcome.action === "staff_check") await handoffProof();
+        console.info(
+          `[Autoreply] Payment-proof confirm for ${phone.slice(-6)} created=${outcome.created} reason=${outcome.reason ?? "-"}`,
+        );
+      } catch (e) {
+        console.warn("[Autoreply] payment-proof confirm failed (state kept):", e);
+        noteProofReply(PAYMENT_PROOF_STILL_CHECKING_REPLY, "payment-proof-confirm-failed");
+      }
+    } else if (decision.kind === "staff_check") {
+      noteProofReply(decision.reply, "payment-proof-staff-check");
+      await handoffProof();
+    } else if (decision.kind === "ack_existing") {
+      noteProofReply(decision.reply, "payment-proof-ack");
+      await handoffProof();
       console.info(`[Autoreply] Payment-proof ack for ${phone.slice(-6)}`);
-      // Bukti TF: staf yang verifikasi. Alert sudah dikirim jalur media
-      // (notifyPaymentProof); di sini cukup tiket + jeda bot.
-      // Alert admin hanya bila jalur media belum mencatat alert bukti TF.
-      await startAdminHandoff("payment_proof", lastMessage, { onlyIfNoPaymentProofAlert: true });
     }
   }
 
