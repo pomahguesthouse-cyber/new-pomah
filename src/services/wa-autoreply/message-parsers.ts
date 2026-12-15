@@ -72,7 +72,11 @@ export function isBookingProcessQuestion(message: string): boolean {
 export function isPriceCalculationRequest(message: string): boolean {
   const text = message.toLowerCase().replace(/\s+/g, " ").trim();
   if (!text) return false;
-  if (/\b(total(?:nya)?|semuanya|jadi(?:nya)? berapa|jadi brp|dikali|kali berapa)\b/i.test(text)) return true;
+  // "total 8 orang" adalah jumlah tamu, bukan permintaan hitung harga.
+  // Insiden 12 Des 2026: frasa itu mematikan fast-path ketersediaan.
+  const headcountTotal = /\btotal(?:nya)?\s+\d{1,2}\s*(?:orang|tamu|pax|dewasa|anak)\b/i.test(text);
+  if (/\b(semuanya|jadi(?:nya)? berapa|jadi brp|dikali|kali berapa)\b/i.test(text)) return true;
+  if (/\btotal(?:nya)?\b/i.test(text) && !headcountTotal) return true;
   const hasRoomCount = /\b\d{1,2}\s*(?:kamar|kmr|unit|rooms?)\b/i.test(text);
   const hasNightCount = /\b\d{1,2}\s*(?:malam|mlm|hari|nights?)\b/i.test(text);
   return hasRoomCount && hasNightCount;
@@ -299,6 +303,53 @@ export function isRoomTypeDetailQuestion(message: string): boolean {
   return mentionsType && asksDetail;
 }
 
+const ROOM_WORD_TYPO_RE = /\b(kamqr|kamarq|kamrq|kmqr|kmar|kmrr|kamr|kmr)\b/gi;
+const BERARTI_TYPO_RE = /\b(brarti|brartinya|brati|berati)\b/gi;
+
+/** Typo kamar/berarti yang sering muncul di WhatsApp (`kamqr`, `kmr`, `brarti`). */
+export function normalizeRoomWordTypos(message: string): string {
+  return message
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(ROOM_WORD_TYPO_RE, "kamar")
+    .replace(BERARTI_TYPO_RE, "berarti")
+    .trim();
+}
+
+/**
+ * Tamu menanyakan struktur unit vs kamar tidur
+ * ("1 unit itu 1 kamar?", "1 unit isi berapa kamar?", "bedanya 1 unit sama 1 kamar"),
+ * termasuk typo `kamqr` / `kmr`. Bukan pertanyaan stok.
+ *
+ * Insiden 12 Des 2026 (Kak Berlian): "1 unit itu 1 kamqr brarti ya?" tidak
+ * dikenali, lalu dibalas daftar ketersediaan semua tipe.
+ */
+export function isUnitBedroomClarification(message: string): boolean {
+  const text = normalizeRoomWordTypos(message);
+  if (!text || text.length > 280) return false;
+  const mentionsRoom = /\bkamar\s+tidur\b/.test(text) || /\bkamar(?!\s+mandi)\b/.test(text);
+  if (!/\bunit\b/.test(text) || !mentionsRoom) return false;
+  const asksStructure =
+    /\b(berarti|maksudnya|artinya|itu|adalah|yaitu|isi|isinya|berapa|beda|bedanya|perbedaan|sama)\b/.test(
+      text,
+    );
+  if (!asksStructure) return false;
+  const unitNearRoom =
+    /\bunit\b[^?\n]{0,48}\bkamar(?!\s+mandi)\b/.test(text) ||
+    /\bkamar(?!\s+mandi)\b[^?\n]{0,48}\bunit\b/.test(text) ||
+    /\bunit\b[^?\n]{0,48}\bkamar\s+tidur\b/.test(text) ||
+    /\bkamar\s+tidur\b[^?\n]{0,48}\bunit\b/.test(text);
+  if (!unitNearRoom) return false;
+  // Cek stok bertanggal tetap jalur availability, kecuali tamu memang membandingkan unit dan kamar.
+  if (
+    shouldUseDeterministicAvailability(text) &&
+    !/\b(berarti|maksudnya|artinya|isi|isinya|beda|bedanya|perbedaan)\b/.test(text)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Konfirmasi jumlah kamar dari daftar yang baru dikirim ("berarti dapatnya
  * 1 kamar ya kak?"). Bukan permintaan cek ulang ketersediaan.
@@ -320,6 +371,7 @@ export function looksLikeBookingInquiry(message: string): boolean {
   if (isExplicitRoomCountRequirement(text)) return false;
   if (isRoomTypeDetailQuestion(text)) return false;
   if (isRoomCountConfirmationQuestion(text)) return false;
+  if (isUnitBedroomClarification(text)) return false;
   if (isNonAvailabilityFollowup(text)) return false;
   if (
     /\b(ukuran|kasur|bed|tempat tidur|ruang tamu|ruang tengah|ruang keluarga|ruang kumpul|living room|dapur|pantry|mushola|musholla|lift|fasilitas|sarapan|breakfast|wifi|ac\b|tv\b|air panas|handuk|kamar mandi|toilet|shower|luas|meter|m2|lantai|view|pemandangan|smoking|merokok|parkir|kolam|balkon|bersih|kebersihan|berisik|bising|tenang|aman|keamanan)\b/i.test(
