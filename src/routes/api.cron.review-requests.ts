@@ -89,7 +89,16 @@ async function handle(): Promise<Response> {
     );
     let alreadySent = false;
     let lastInboundAt: string | null = null;
+    let handoverPaused = false;
     if (existingThreadId) {
+      const { data: thread } = await db
+        .from("whatsapp_threads")
+        .select("ai_auto, ai_paused_until")
+        .eq("id", existingThreadId)
+        .maybeSingle();
+      const pausedUntil = thread?.ai_paused_until ? Date.parse(String(thread.ai_paused_until)) : NaN;
+      handoverPaused =
+        !!thread && (thread.ai_auto === false || (Number.isFinite(pausedUntil) && pausedUntil > nowMs));
       const [{ data: prior }, { data: lastIn }] = await Promise.all([
         db
           .from("whatsapp_messages")
@@ -127,6 +136,7 @@ async function handle(): Promise<Response> {
         hasRecentComplaint: (complaints ?? []).length > 0,
         lastInboundAt,
         isStaff: staff.has(phone),
+        handoverPaused,
       },
       { nowMs, todayWib, templateConfigured: !!template },
     );

@@ -56,6 +56,11 @@ assert.equal(
   "tamu yang komplain tidak dimintai ulasan",
 );
 assert.equal(reason(plan({ isStaff: true })), "staff", "booking uji coba staf dilewati");
+assert.equal(
+  reason(plan({ handoverPaused: true })),
+  "handover",
+  "thread yang sedang di-handoff tidak menerima permintaan ulasan",
+);
 
 // Jam kirim 13.00–19.59 WIB.
 assert.equal(
