@@ -7,7 +7,15 @@
  * untuk chatbot agar mengirim ringkasan booking secara otomatis.
  */
 
-import { randomBytes } from "crypto";
+// Token acak memakai Web Crypto (tersedia di Worker dan Node) supaya modul ini
+// tidak bergantung pada modul bawaan Node dan aman bila ikut ter-bundle.
+function randomBase64Url(byteLength: number): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(byteLength));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
 
 export interface BookingFormPrefill {
   roomTypeId?: string | null;
@@ -59,7 +67,7 @@ export async function createBookingFormToken(params: {
   prefill?: BookingFormPrefill;
   baseUrl: string; // mis. https://pomahguesthouse.com
 }): Promise<{ token: string; url: string; expiresAt: string }> {
-  const token = randomBytes(FORM_TOKEN_BYTES).toString("base64url");
+  const token = randomBase64Url(FORM_TOKEN_BYTES);
   const expiresAt = new Date(Date.now() + FORM_TTL_MINUTES * 60_000).toISOString();
 
   const { error } = await params.supabaseAdmin
