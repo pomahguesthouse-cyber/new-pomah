@@ -152,11 +152,17 @@ export async function markHumanHandoff(
   supabase: any,
   phone: string,
   context: any,
+  options?: { state?: string | null },
 ): Promise<void> {
+  // Default tetap IDLE (enum handoff khusus tidak ada). Pemanggil yang sedang
+  // menunggu konfirmasi booking wajib mengoper state yang ada supaya konteks
+  // pesanan tidak hilang — bukti transfer bukan alasan mengosongkan draft.
+  const requested = typeof options?.state === "string" ? options.state.trim() : "";
+  const p_state = requested || "IDLE";
   try {
     await supabase.rpc("update_booking_state", {
       p_phone: phone,
-      p_state: "IDLE", // RPC mungkin memvalidasi enum — IDLE aman, kita pakai flag context.
+      p_state,
       p_context: { ...(context ?? {}), handoff: true, handoff_at: new Date().toISOString() },
     });
   } catch (e) {

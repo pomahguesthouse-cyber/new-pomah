@@ -253,6 +253,11 @@ export interface TriggerAdminHandoffInput {
   roomLabel?: string | null;
   standardTime?: string | null;
   urgent?: boolean;
+  /**
+   * Jangan paksa state booking ke IDLE. Dipakai bukti transfer saat draft
+   * konfirmasi masih hidup: flag handoff boleh menyala, isi pesanan tetap.
+   */
+  preserveBookingState?: boolean;
 }
 
 export interface AdminHandoffDeps {
@@ -335,11 +340,23 @@ export async function triggerAdminHandoff(
     }
   }
   // Flag booking supaya setiap jalur balasan (bukan hanya jeda thread) berhenti.
-  // State dibiarkan IDLE oleh markHumanHandoff; isi context lain tetap ada.
+  // Tanpa preserveBookingState, state direset ke IDLE (enum handoff tidak ada).
+  // Bukti transfer saat tamu menunggu konfirmasi wajib mempertahankan state.
   if (typeof db.rpc === "function") {
     try {
       const { markHumanHandoff } = await import("../frustration-detector");
-      await markHumanHandoff(db, input.phone, ctx);
+      let keepState: string | null = null;
+      if (input.preserveBookingState) {
+        try {
+          const { data } = await db.rpc("get_active_booking_state", { p_phone: input.phone });
+          const row = data as { state?: string; context?: Record<string, unknown> } | null;
+          if (typeof row?.state === "string" && row.state.trim()) keepState = row.state.trim();
+          if (row?.context && typeof row.context === "object") Object.assign(ctx, row.context);
+        } catch (readErr) {
+          console.warn("[AdminHandoff] baca state untuk preserve gagal:", readErr);
+        }
+      }
+      await markHumanHandoff(db, input.phone, ctx, keepState ? { state: keepState } : undefined);
     } catch (e) {
       console.warn("[AdminHandoff] flag handoff gagal:", e);
     }

@@ -206,7 +206,31 @@ for (const message of ["belum bayar dp kak", "tadi belum transfer", "nanti aku b
 }
 assert.match(COMPLETED_PAYMENT_PROOF_REQUEST, /foto bukti transfer/);
 assert.doesNotMatch(COMPLETED_PAYMENT_PROOF_REQUEST, /sudah (?:terverifikasi|diterima)|50%|lunas/i);
-assert.equal(planPaymentProofGuestReply({ body: "sudah transfer dp kak", mediaType: "image", mimeType: "image/jpeg", staffSilenceActive: false }), PAYMENT_PROOF_ACK_REPLY, "lampiran tetap memakai alur bukti yang sudah ada");
+assert.equal(
+  planPaymentProofGuestReply({ body: "sudah transfer dp kak", mediaType: "image", mimeType: "image/jpeg", staffSilenceActive: false }),
+  null,
+  "lampiran tanpa OCR tidak langsung diakui sebagai bukti transfer",
+);
+assert.equal(
+  planPaymentProofGuestReply({
+    body: "sudah transfer dp kak",
+    mediaType: "image",
+    mimeType: "image/jpeg",
+    staffSilenceActive: false,
+    ocrStatus: "ok",
+    hasOpenBooking: true,
+    ocr: {
+      nominal: 250_000,
+      bank_tujuan: "BCA",
+      nama_penerima: "FAIZAL ABDURACHMAN",
+      rekening_tujuan: "0095584379",
+      nomor_referensi: "REF250001",
+      raw_text: "Transfer berhasil BCA 0095584379 FAIZAL ABDURACHMAN",
+    },
+  }),
+  PAYMENT_PROOF_ACK_REPLY,
+  "setelah OCR dan booking terbuka, lampiran tetap memakai alur bukti yang sudah ada",
+);
 
 // Notifier asli dengan penyimpanan tiruan: push saja, termasuk bila saklar WA aktif.
 const notificationRows: Record<string, unknown>[] = [];

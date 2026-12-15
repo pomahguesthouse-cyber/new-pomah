@@ -7,7 +7,12 @@
  */
 import { saveMessageMetadata } from "@/repositories/message.repository";
 import type { PaymentProofResult } from "@/services/payment-proof.service";
-import { formatPaymentProofSummary } from "@/services/payment-proof-match";
+import {
+  formatPaymentProofSummary,
+  paymentDestinationOk,
+  receivedTransferAmount,
+  type PaymentProofOcrInput,
+} from "@/services/payment-proof-match";
 import { isOurBrochureFilename } from "@/services/wa-autoreply/brochure-source";
 
 export const WA_INBOUND_BUCKET = "wa-inbound";
@@ -18,6 +23,10 @@ export const PAYMENT_PROOF_PLACEHOLDER = "[Tamu mengirim lampiran bukti transfer
 
 export const PAYMENT_PROOF_ACK_REPLY =
   "Terima kasih 🙏 Bukti transfernya sudah kami terima. Kami cek terlebih dahulu ya, Kak. Begitu terverifikasi, langsung kami kabari di chat ini.";
+
+/** Bukti sudah terbaca, tetapi belum ada booking yang boleh dicocokkan. Tidak mengklaim lunas. */
+export const PAYMENT_PROOF_STAFF_CHECK_REPLY =
+  "Terima kasih 🙏 Bukti transfernya sudah kami terima. Tim kami akan mengeceknya langsung ya, Kak.";
 
 /** Notifikasi staf + balasan tamu hanya untuk media yang baru masuk. */
 export const PAYMENT_PROOF_FRESH_MS = 15 * 60 * 1000;
@@ -234,6 +243,33 @@ export function ocrLooksLikeTransfer(
   );
 }
 
+function filledRail(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length >= 3;
+}
+
+/**
+ * Struk transfer, bukan sekadar angka di screenshot chat/harga.
+ * Nominal saja (atau kata "transfer" di teks chat) tidak cukup.
+ * Perlu nominal diterima plus rel transfer (bank, referensi, nama, rekening)
+ * atau rekening resmi Pomah yang terbaca di bukti.
+ */
+export function ocrConfirmsTransferReceipt(
+  ocr: PaymentProofOcrInput | null | undefined,
+): boolean {
+  if (!ocr) return false;
+  const received = receivedTransferAmount(ocr);
+  if (received == null || received <= 0) return false;
+  const rail =
+    filledRail(ocr.bank_pengirim) ||
+    filledRail(ocr.bank_tujuan) ||
+    filledRail(ocr.nomor_referensi) ||
+    filledRail(ocr.nama_pengirim) ||
+    filledRail(ocr.nama_penerima) ||
+    filledRail(ocr.rekening_tujuan);
+  if (rail) return true;
+  return paymentDestinationOk(ocr);
+}
+
 export function shouldNotifyPaymentProof(input: {
   candidate: boolean;
   ocrDetectsTransfer: boolean;
@@ -298,10 +334,19 @@ export function planPaymentProofGuestReply(input: {
   staffSilenceActive?: boolean;
   sentAt?: string | Date | null;
   now?: Date;
+  /** Kosong / `pending` = OCR belum selesai. Jangan mengaku bukti transfer. */
+  ocrStatus?: string | null;
+  ocr?: PaymentProofOcrInput | null;
+  /** false = belum ada booking terbuka. Teks tidak boleh mengimplikasikan cocok/lunas. */
+  hasOpenBooking?: boolean | null;
 }): string | null {
   if (input.staffSilenceActive) return null;
   if (!isPaymentProofCandidate(input)) return null;
   if (!isFreshPaymentProof(input.sentAt, input.now)) return null;
+  const status = input.ocrStatus ?? null;
+  if (status == null || status === "" || status === "pending") return null;
+  if (status !== "ok" || !ocrConfirmsTransferReceipt(input.ocr)) return null;
+  if (input.hasOpenBooking === false) return PAYMENT_PROOF_STAFF_CHECK_REPLY;
   return PAYMENT_PROOF_ACK_REPLY;
 }
 
@@ -536,6 +581,17 @@ export interface InboundMediaJobInput {
   now?: Date;
 }
 
+export interface AwaitingProofConfirmResult {
+  created: boolean;
+  alreadyCreated: boolean;
+  rematch: boolean;
+  reply: string | null;
+  bookingCode: string | null;
+  reason: string | null;
+  /** proceed_confirm | staff_check | continue_confirm | ack_existing | not_transfer */
+  action: string;
+}
+
 export interface InboundMediaDeps {
   download: (mediaId: string) => Promise<MetaMediaFetchResult>;
   upload: (
@@ -553,6 +609,13 @@ export interface InboundMediaDeps {
    * Hanya dipanggil untuk bukti segar dengan OCR ok. Atomik & idempoten di DB.
    */
   autoApply?: (input: { messageId: string; phone: string; result: PaymentProofResult }) => Promise<{ status: string; [k: string]: unknown }>;
+  /**
+   * OCR sudah memastikan struk transfer. Boleh membuat booking dari state
+   * CONFIRMING_BOOKING lewat jalur tulis yang sudah ada, lalu pencocokan diulang.
+   * Tidak boleh mengosongkan state booking.
+   */
+  confirmAwaitingBooking?: (input: { ocr: PaymentProofResult["ocr"] }) => Promise<AwaitingProofConfirmResult>;
+  rematch?: (ocr: PaymentProofResult["ocr"]) => Promise<PaymentProofResult["match"] | null>;
 }
 
 export interface InboundMediaJobResult {
@@ -702,6 +765,42 @@ export async function processInboundMedia(
       ocr_status: ocrStatus,
       ocr_reason: ocrReason,
     });
+
+    if (
+      candidate &&
+      ocrStatus === "ok" &&
+      ocrResult &&
+      deps.confirmAwaitingBooking &&
+      ocrConfirmsTransferReceipt(ocrResult.ocr)
+    ) {
+      try {
+        const prepared = await deps.confirmAwaitingBooking({ ocr: ocrResult.ocr });
+        await deps.saveMetadata(input.messageId, {
+          payment_proof_confirm: {
+            created: prepared.created,
+            alreadyCreated: prepared.alreadyCreated,
+            bookingCode: prepared.bookingCode,
+            reason: prepared.reason,
+            action: prepared.action,
+          },
+          ...(prepared.reply
+            ? { payment_proof_guest_reply: prepared.reply, payment_proof_guest_action: prepared.action }
+            : {}),
+        });
+        if (prepared.rematch && deps.rematch) {
+          const match = await deps.rematch(ocrResult.ocr);
+          if (match) {
+            ocrResult = { ...ocrResult, match };
+            await deps.saveMetadata(input.messageId, { ocr_match: match });
+          }
+        }
+      } catch (e) {
+        console.warn(
+          "[wa-inbound] konfirmasi booking dari bukti gagal (state tidak direset):",
+          e instanceof Error ? e.message : e,
+        );
+      }
+    }
 
     let applyOutcome: { status: string; [k: string]: unknown } | null = null;
     if (
@@ -999,7 +1098,7 @@ export async function runInboundMediaJob(
     return emptyMediaResult(mediaDownloadStatus(false, "import"), reason);
   }
 
-  return processInboundMedia(input, {
+  const result = await processInboundMedia(input, {
     download: (mediaId) => modules.fetchMetaMediaBytes(mediaId, WA_INBOUND_MAX_BYTES),
     upload: (path, bytes, mime) => uploadInboundBytes(admin, path, bytes, mime),
     readMetadata: async (messageId) => {
@@ -1013,6 +1112,14 @@ export async function runInboundMediaJob(
     saveMetadata: (messageId, patch) => saveMessageMetadata(admin as never, { messageId, metadata: patch }),
     analyze: (dataUri, phone, messageId) => modules.analyzePaymentProof(admin, dataUri, phone, messageId),
     loadPaymentContext: (phone) => loadAwaitingPaymentContext(admin, phone),
+    confirmAwaitingBooking: async ({ ocr }) => {
+      const { confirmAwaitingBookingForPhone } = await import("./payment-proof-confirm");
+      return confirmAwaitingBookingForPhone(admin, input.phone, ocr);
+    },
+    rematch: async (ocr) => {
+      const { matchPaymentProof } = await import("./payment-proof.service");
+      return matchPaymentProof(admin as never, input.phone, ocr);
+    },
     autoApply: async ({ messageId, phone, result }) => {
       const { handleFreshPaymentProof } = await import("./bank-mutation-match");
       const { productionMutationDeps } = await import("./moota-runtime-deps");
@@ -1037,6 +1144,16 @@ export async function runInboundMediaJob(
         });
       }),
   });
+  try {
+    const { queueLatePaymentProofFollowup } = await import("./payment-proof-confirm");
+    await queueLatePaymentProofFollowup(admin, input);
+  } catch (e) {
+    console.warn(
+      "[wa-inbound] jadwal ulang balasan bukti gagal:",
+      e instanceof Error ? e.message : e,
+    );
+  }
+  return result;
 }
 
 export interface InboundMediaSweepReport {
