@@ -1,3 +1,4 @@
+import { isMultiBedroom, roomBedLine, roomSpecLabel, roomSpecParts } from "@/public/lib/room-spec-label";
 /**
  * /rooms/$slug — dedicated booking page for one room type.
  *
@@ -6,6 +7,7 @@
  * times, guest details, hotel policy, payment method) that creates the
  * reservation directly.
  */
+import { effectivePublicRate, struckStandardRate } from "@/public/lib/today-rate";
 import { Suspense, useMemo, useState } from "react";
 import { createFileRoute, Link, useNavigate, notFound, redirect } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -46,7 +48,13 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { canonicalHeadTags, publicSeoMeta, resolveRoomPublicSeo } from "@/public/lib/public-seo";
-import { omitPublicHotWaterAmenities, publicRoomBlurb } from "@/public/content/approved-seo";
+import {
+  omitPublicHotWaterAmenities,
+  publicRoomBlurb,
+  UNNES_LP_PATH,
+  UNNES_ROOM_ANCHOR,
+  UNNES_ROOM_LINK_SLUGS,
+} from "@/public/content/approved-seo";
 import { buildStorageImageUrl, buildStorageImageSrcSet } from "@/lib/storage-image";
 import { roomPageGraph } from "@/public/lib/structured-data";
 
@@ -122,8 +130,12 @@ export type RoomRow = {
   slug: string;
   description: string | null;
   base_rate: number | string | null;
+  today_rate?: number | null;
+  standard_rate?: number | null;
   capacity: number | null;
   bed_type: string | null;
+  bedrooms?: number | null;
+  bathrooms?: number | null;
   floor_info: string | null;
   size_sqm: number | null;
   amenities: string[] | null;
@@ -286,6 +298,9 @@ function RoomBookingPage() {
         ...room,
         base_rate: resolvedRates[room.id].base_rate,
         extrabed_rate: resolvedRates[room.id].extrabed_rate,
+        // Tanggal dipilih: harga tanggal itu menggantikan harga hari ini.
+        today_rate: null,
+        standard_rate: null,
       };
     }
     return room;
@@ -301,6 +316,8 @@ function RoomBookingPage() {
           ...o,
           base_rate: rateInfo.base_rate,
           extrabed_rate: rateInfo.extrabed_rate,
+          today_rate: null,
+          standard_rate: null,
         };
       }
       return o;
@@ -405,6 +422,15 @@ function RoomBookingPage() {
                 {publicRoomBlurb(room.slug, room.description)}
               </p>
             )}
+            {(UNNES_ROOM_LINK_SLUGS as readonly string[]).includes(room.slug) && (
+              <p className="mt-3 max-w-2xl leading-relaxed text-stone-500">
+                Cocok untuk tamu yang ingin{" "}
+                <a href={UNNES_LP_PATH} className="font-semibold text-amber-800 hover:underline">
+                  {UNNES_ROOM_ANCHOR}
+                </a>
+                .
+              </p>
+            )}
 
             {tour && tour.scenes.length > 0 && (
               <section className="mt-8">
@@ -465,6 +491,13 @@ function RoomBookingPage() {
                   label="Ukuran Kamar"
                   value={room.size_sqm ? `${room.size_sqm} m²` : "—"}
                 />
+                {roomBedLine(room) && (
+                  <Spec
+                    icon={<BedDouble className="h-4 w-4" />}
+                    label={isMultiBedroom(room) ? `${roomSpecParts(room).filter((p) => /kamar (tidur|mandi)/.test(p)).join(" · ")}` : "Kasur"}
+                    value={roomBedLine(room) ?? ""}
+                  />
+                )}
                 <Spec
                   icon={<BedDouble className="h-4 w-4" />}
                   label="Kamar Tersedia"
@@ -485,8 +518,13 @@ function RoomBookingPage() {
           <aside className="lg:sticky lg:top-6 lg:self-start">
             <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
               <p className="text-xs font-medium text-stone-500">Harga Kamar</p>
+              {struckStandardRate(displayRoom) != null && (
+                <p className="mt-1 text-sm text-stone-400 line-through">
+                  {formatIDR(Number(struckStandardRate(displayRoom)), "text-sm", "font-sans tabular-nums")}
+                </p>
+              )}
               <p className="mt-1 text-3xl font-bold text-amber-700">
-                {formatIDR(Number(displayRoom?.base_rate ?? 0), "text-3xl", "font-sans font-bold text-amber-700 tabular-nums")}
+                {formatIDR(Number(effectivePublicRate(displayRoom) ?? 0), "text-3xl", "font-sans font-bold text-amber-700 tabular-nums")}
               </p>
               <p className="text-xs text-stone-400">per malam</p>
 
@@ -587,9 +625,17 @@ function RoomBookingPage() {
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="font-bold">{o.name}</h3>
                         <span className="text-sm font-semibold text-amber-700">
-                          {formatIDR(Number(o.base_rate), "text-sm", "font-sans font-bold text-amber-700 tabular-nums")}
+                          {struckStandardRate(o) != null && (
+                            <span className="mr-1 text-xs font-normal text-stone-400 line-through">
+                              {formatIDR(Number(struckStandardRate(o)), "text-xs", "font-sans tabular-nums")}
+                            </span>
+                          )}
+                          {formatIDR(Number(effectivePublicRate(o) ?? 0), "text-sm", "font-sans font-bold text-amber-700 tabular-nums")}
                         </span>
                       </div>
+                      {roomSpecLabel(o) && (
+                        <p className="mt-1 text-xs text-stone-500">{roomSpecLabel(o)}</p>
+                      )}
                       {publicRoomBlurb(o.slug, o.description) && (
                         <p className="mt-2 line-clamp-2 text-sm text-stone-500">
                           {publicRoomBlurb(o.slug, o.description)}

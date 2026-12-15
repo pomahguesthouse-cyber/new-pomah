@@ -1,14 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { Json } from "@/integrations/supabase/types";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { stripSecretKeys } from "@/public/lib/public-settings";
 import { resolveGeminiApiKey } from "./gemini-key";
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/;
 
 export const updateExploreConfig = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -53,7 +53,7 @@ export const updateExploreConfig = createServerFn({ method: "POST" })
 
     const { error } = await context.supabase
       .from("properties")
-      .update({ explore_config: incoming as Json })
+      .update({ explore_config: incoming as NonNullable<Json> })
       .eq("id", updateId);
 
     if (error) throw error;
@@ -61,7 +61,7 @@ export const updateExploreConfig = createServerFn({ method: "POST" })
   });
 
 export const getAdminExploreData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("properties")
@@ -83,7 +83,7 @@ export const getAdminExploreData = createServerFn({ method: "GET" })
   });
 
 export const getDistanceBetweenPlaces = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -162,7 +162,7 @@ export const getDistanceBetweenPlaces = createServerFn({ method: "POST" })
   });
 
 export const autoFillFromGoogleMaps = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({

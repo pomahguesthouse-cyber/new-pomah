@@ -70,28 +70,43 @@ export type CityGuideArticle = {
 };
 
 
-/**
- * Public "mulai" rates per room slug. Must equal `room_types.base_rate`
- * (single source of truth; checked by scripts/test-seo-room-prices.ts).
- * Room pages also re-sync "mulai RpX" in title/meta to the live DB rate.
- */
-export const ROOM_FROM_RATES = {
-  "kamar-single": 150000,
-  deluxe: 230000,
-  "grand-deluxe": 300000,
-  "family-room-222": 500000,
-  "family-suite-100": 500000,
-} as const satisfies Record<string, number>;
-
 export function formatRupiah(amount: number): string {
   return `Rp${Math.round(amount).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".")}`;
 }
 
-function rp(slug: keyof typeof ROOM_FROM_RATES): string {
-  return formatRupiah(ROOM_FROM_RATES[slug]);
+/**
+ * Penanda harga kamar di copy approved. Tidak ada angka harga di kode:
+ * penanda diisi harga live (today_rate ?? base_rate) atau kalimatnya dihapus.
+ */
+function rp(slug: string): string {
+  return `{harga:${slug}}`;
 }
 
-const RP_FROM_MIN = formatRupiah(Math.min(...Object.values(ROOM_FROM_RATES)));
+type RoomRateLookup = (slug: string) => number | string | null | undefined;
+
+function validRate(value: number | string | null | undefined): number | null {
+  const rate = Number(value);
+  return value != null && Number.isFinite(rate) && rate > 0 ? rate : null;
+}
+
+const PRICE_PHRASE_RE = /(\s*[,.]?\s*\b[Mm]ulai(?: dari)?\s+)\{harga:([a-z0-9_-]+)\}((?:\/malam| per malam)?)/g;
+const PRICE_TOKEN_RE = /\{harga:([a-z0-9_-]+)\}((?:\/malam| per malam)?)/g;
+
+/** Isi penanda harga dengan harga live; bila tidak ada harga, frasa harga dihapus rapi. */
+export function fillRoomPrices(text: string, rateFor: RoomRateLookup): string {
+  if (!text || !text.includes("{harga:")) return text;
+  return text
+    .replace(PRICE_PHRASE_RE, (_m, pre: string, slug: string, suffix: string) => {
+      const rate = validRate(rateFor(slug));
+      return rate ? `${pre}${formatRupiah(rate)}${suffix}` : "";
+    })
+    .replace(PRICE_TOKEN_RE, (_m, slug: string, suffix: string) => {
+      const rate = validRate(rateFor(slug));
+      return rate ? `${formatRupiah(rate)}${suffix}` : "";
+    })
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
 
 /**
  * Hand-trimmed meta descriptions (150–160 chars) for explore places whose
@@ -116,11 +131,35 @@ export const CITY_GUIDE_META_OVERRIDES: Record<string, string> = {
 
 export type ApprovedRoomSeo = { title: string; meta: string; h1: string };
 
+/**
+ * Homepage title, meta description, and H1. One place to edit.
+ * Copy is Dewi's (SEO writer). og:description and twitter description
+ * reuse `meta`. Do not put a price in these three fields.
+ */
 export const APPROVED_HOME = {
-  title: "Pomah Guesthouse – Guesthouse Keluarga & Penginapan Semarang",
-  meta: `Guesthouse keluarga di Sampangan, Semarang. Kamar bersih mulai ${RP_FROM_MIN}, family room 2 kamar tidur, WiFi & parkir gratis. Dekat kampus UNNES.`,
-  h1: "Guesthouse Keluarga di Semarang yang Terasa Seperti Rumah",
+  title: "Guest House Semarang di Sampangan | Pomah Guesthouse",
+  meta: "Pomah Guesthouse, guest house keluarga di Sampangan, Semarang. Dekat Akpelni dan UNNES, WiFi dan parkir gratis. Cek kamar yang tersedia via WhatsApp.",
+  h1: "Guest House Keluarga di Semarang, Nyaman di Sampangan",
+  intro:
+    "Pomah adalah guest house keluarga di Semarang, tepatnya di Jl. Dewi Sartika IV No. 71, Sampangan. Lokasinya sekitar 4,5 km dari UNNES Sekaran (kurang lebih 10–15 menit) dan sekitar 1,2 km dari Akpelni (kurang lebih 5 menit). Tersedia WiFi dan parkir gratis, serta Family Room dan Family Suite dengan dua kamar tidur untuk maksimal empat tamu.",
+  heroSubheading: "Guest house keluarga di Sampangan",
 } as const;
+
+/** Homepage copy that was live before the "guest house semarang" revision (18 Nov 2026). */
+const LIVE_2026_11_HOME_TITLE = "Pomah Guesthouse – Guesthouse Keluarga & Penginapan Semarang";
+const LIVE_2026_11_HOME_H1 = "Guesthouse Keluarga di Semarang yang Terasa Seperti Rumah";
+/** 18 Nov 2026 homepage copy. Still the stored CMS value on 28 Nov, so Dewi's sentences replace it. */
+const LIVE_2026_11_18_HOME_TITLE = "Guest House Semarang | Pomah Guesthouse";
+const LIVE_2026_11_18_HOME_H1 = "Guest House Keluarga di Semarang yang Terasa Seperti Rumah";
+const LIVE_2026_11_18_HOME_META =
+  "Guest house keluarga di Sampangan, Semarang. WiFi & parkir gratis, family room 2 kamar tidur. Cocok untuk wisata dan wisuda. Pesan via WhatsApp.";
+/** Old meta with any "mulai RpX" price (syncFromPrice rewrote the number). */
+const LIVE_2026_11_HOME_META_RE =
+  /^Guesthouse keluarga di Sampangan, Semarang\. Kamar bersih mulai Rp\s?\d{1,3}(?:[.,]\d{3})+, family room 2 kamar tidur, WiFi & parkir gratis\. Dekat kampus UNNES\.$/;
+/** Homepage meta must not carry a static price any more; stored copy with "mulai Rp…" is replaced. */
+const HOME_META_STATIC_PRICE_RE = /\bmulai\s+Rp\s?\d/i;
+/** Older CMS default hero subheading (claims a price level). */
+const LEGACY_HOME_HERO_SUBHEADINGS = new Set(["Penginapan Murah di Kota Semarang"]);
 
 const PREVIOUS_HOME_H1 = "Guesthouse Keluarga di Semarang, Dekat UNNES";
 const PREVIOUS_HOME_TITLE = "Pomah Guesthouse | Penginapan Dekat UNNES Semarang";
@@ -178,6 +217,13 @@ export const UNNES_SAMPANGAN_NEARBY: NearbyPlace = {
   time: "~8–10 menit",
 };
 
+/** Internal-link anchors approved 15 Nov 2026 for the UNNES landing. */
+export const UNNES_LP_PATH = "/lp/penginapan-dekat-unnes";
+export const UNNES_HOME_ANCHOR = "penginapan dekat UNNES";
+export const UNNES_ROOM_ANCHOR = "menginap dekat UNNES Sekaran";
+export const UNNES_ROOM_LINK_SLUGS = ["deluxe", "family-room-222"] as const;
+export const UNNES_WISUDA_GUIDE_SENTENCE = "Datang untuk wisuda UNNES? Lihat penginapan dekat UNNES";
+
 export type ApprovedLpRoom = {
   name: string;
   capacity: string;
@@ -189,14 +235,14 @@ export type ApprovedLpRoom = {
 
 export const APPROVED_LP = {
   slug: "penginapan-dekat-unnes",
-  title: "Penginapan Dekat UNNES Semarang – Pomah Guesthouse",
-  meta: `Penginapan & homestay dekat UNNES di Sampangan, Semarang. Cocok untuk wisuda, tes masuk, dan keluarga. Kamar mulai ${RP_FROM_MIN}/malam. Pesan langsung.`,
-  h1: "Penginapan Dekat UNNES untuk Orang Tua, Wisudawan & Peserta Tes",
+  title: "Homestay Dekat UNNES Sekaran, Semarang | Pomah",
+  meta: "Homestay dekat UNNES Sekaran di Sampangan, sekitar 4,5 km, kurang lebih 10–15 menit. Cocok untuk wisuda dan tes masuk. Cek kamar via WhatsApp.",
+  h1: "Homestay Dekat UNNES Sekaran untuk Orang Tua dan Wisudawan",
   cardIntro:
     "Penginapan keluarga di Sampangan, sekitar 4,5 km dari kampus UNNES Sekaran. Pilihan tepat untuk orang tua wisudawan, peserta tes, dan keluarga yang ingin menginap tenang dekat kampus.",
   tagline: "Penginapan keluarga yang nyaman & terjangkau di Sampangan, Semarang.",
   intro:
-    'Datang ke Semarang untuk wisuda anak, mengantar tes masuk, atau urusan kampus lainnya? Pomah Guesthouse adalah penginapan keluarga di Jl. Dewi Sartika IV No. 71, Sampangan, Semarang, yang bisa dijangkau dengan mudah dari kampus UNNES di Sekaran maupun Sampangan. "Pomah" dalam bahasa Jawa berarti rumah, dan suasana itulah yang ingin kami hadirkan: tenang, bersih, dan hangat, seperti menginap di rumah keluarga sendiri.',
+    "Pomah Guesthouse adalah penginapan keluarga di Sampangan, Semarang, sekitar 4,5 km atau kurang lebih 10–15 menit berkendara dari kampus UNNES Sekaran. Banyak orang tua memilih menginap di sini saat wisuda, tes masuk, atau mengantar putra-putrinya kuliah.",
   why: {
     heading: "Kenapa memilih Pomah sebagai penginapan dekat UNNES",
     paragraphs: [
@@ -313,7 +359,12 @@ export const APPROVED_LP = {
     },
     {
       question: "Berapa harga kamar termurah?",
-      answer: `Kamar Single mulai ${rp("kamar-single")} per malam.`,
+      answer: `Kamar termurah adalah Kamar Single, mulai ${rp("kamar-single")} per malam.`,
+    },
+    {
+      question: "Apakah Pomah termasuk hotel dekat UNNES?",
+      answer:
+        "Pomah adalah guesthouse keluarga di Sampangan, sekitar 4,5 km dari UNNES Sekaran (±10–15 menit berkendara). Pilihan kamarnya mulai dari Single sampai Family Room dengan 2 kamar tidur untuk maksimal 4 tamu.",
     },
   ] satisfies ApprovedFaq[],
 };
@@ -338,8 +389,15 @@ export type ApprovedLandingContent = Omit<typeof APPROVED_LP, "slug" | "booking"
  * /lp/penginapan-dekat-akpelni. Approved 25 Oct 2026 from
  * drafts/lp-akpelni-2026-10-23.md (Hero through CTA only; the
  * unverified and keyword sections are not included). Room prices come
- * from ROOM_FROM_RATES / live room_types.base_rate, never hardcoded.
+ * from live room_types rates via fillRoomPrices, never hardcoded.
+ *
+ * Last copy edit: commit 23da2add, 2026-10-30T07:59:05+07:00
+ * (travel time "kurang lebih 5 menit berkendara").
+ * Bump AKPELNI_LP_CONTENT_UPDATED_AT when this article changes.
+ * Do not substitute `new Date()` — sitemap `<lastmod>` must stay stable.
  */
+export const AKPELNI_LP_CONTENT_UPDATED_AT = "2026-10-30T00:59:05.000Z";
+
 export const APPROVED_AKPELNI_LP: ApprovedLandingContent = {
   slug: "penginapan-dekat-akpelni",
   breadcrumbName: "Penginapan dekat Akpelni",
@@ -437,7 +495,7 @@ export const CITY_GUIDE_ARTICLES: CityGuideArticle[] = [
     canonicalSlug: "lawang-sewu-semarang",
     names: ["Lawang Sewu", "Lawang Sewu Semarang"],
     title: "Lawang Sewu: Jam Buka & Harga Tiket 2026 | Pomah",
-    meta: "Lawang Sewu umumnya buka 08.00–20.00 WIB, Sabtu sampai 22.00. Tiket dewasa Rp20.000, anak Rp10.000. Plus rute 6 km dari Pomah Guesthouse Sampangan.",
+    meta: "Panduan Lawang Sewu di Tugu Muda: jam buka, tiket, dan rute 6 km dari Pomah Guesthouse di Sampangan. Siap-siap menginap setelah keliling kota.",
     h1: "Lawang Sewu Semarang: Jam Buka, Harga Tiket 2026 & Rute dari Pomah",
     cardIntro:
       'Gedung "seribu pintu" di Tugu Muda ini dulu kantor perusahaan kereta api zaman Belanda, sekarang jadi museum yang selalu ramai pengunjung. Dari Pomah cukup sekali jalan lewat pusat kota, dan paling enak didatangi pagi atau menjelang sore.',
@@ -513,7 +571,8 @@ export const CITY_GUIDE_ARTICLES: CityGuideArticle[] = [
       {
         heading: "Menginap di Pomah setelah ke Lawang Sewu",
         paragraphs: [
-          `Setelah seharian keliling kota, kembali ke tempat yang tenang itu terasa melegakan. Pomah Guesthouse ada di Sampangan, di sisi kota yang lebih teduh, dan Lawang Sewu hanya sekitar 6 km atau 15–25 menit berkendara. Untuk rombongan keluarga, **Family Room 222** punya dua kamar tidur dan dua kamar mandi untuk hingga empat tamu, mulai ${rp("family-room-222")}/malam. Kalau datang sendiri, ada **Kamar Single** mulai ${rp("kamar-single")}/malam. Check-in mulai pukul 14.00, jadi setelah menaruh barang masih sempat ke Lawang Sewu sore harinya. Cek ketersediaan dan pesan langsung lewat halaman kamar atau WhatsApp kami.`,
+          "Setelah seharian keliling kota, istirahat di [guest house di Semarang](/) yang tenang terasa melegakan. Pomah Guesthouse ada di Sampangan; Lawang Sewu hanya sekitar 6 km atau 15–25 menit berkendara, dan check-in mulai pukul 14.00, jadi setelah menaruh barang masih sempat berkunjung sore harinya. Untuk keluarga, [Family Room 222](/rooms/family-room-222) dan [Family Suite 100](/rooms/family-suite-100) masing-masing punya 2 kamar tidur untuk hingga 4 tamu. Cek ketersediaan lalu pesan lewat [halaman kamar](/rooms) atau WhatsApp 0851-9098-6169.",
+          "Datang untuk wisuda UNNES? Lihat [penginapan dekat UNNES](/lp/penginapan-dekat-unnes).",
         ],
       },
     ],
@@ -534,7 +593,9 @@ export const CITY_GUIDE_ARTICLES: CityGuideArticle[] = [
       },
     ],
     links: [
+      { anchor: "guest house di Semarang", href: "/" },
       { anchor: "Family Room 222 untuk keluarga", href: "/rooms/family-room-222" },
+      { anchor: "Family Suite 100 untuk keluarga", href: "/rooms/family-suite-100" },
       { anchor: "Kamar Single", href: "/rooms/kamar-single" },
       { anchor: "jalan kaki keliling Kota Lama Semarang", href: "/explore/kota-lama-semarang" },
       { anchor: "lunpia khas Semarang untuk oleh-oleh", href: "/explore/lcm-lunpia-cik-me-me" },
@@ -544,7 +605,7 @@ export const CITY_GUIDE_ARTICLES: CityGuideArticle[] = [
     canonicalSlug: "nasi-ayam-bu-wido",
     names: ["Nasi Ayam Bu Wido"],
     title: "Nasi Ayam Bu Wido Semarang: Lokasi, Jam Buka & Menu | Pomah",
-    meta: "Nasi Ayam Bu Wido di Jl. Melati Selatan dekat Simpang Lima, buka 15.30–22.30. Nasi pincuk, ayam suwir, kuah opor & aneka sate. 8 km dari Pomah.",
+    meta: "Nasi Ayam Bu Wido di Jl. Melati Selatan dekat Simpang Lima, sudah lebih dari 60 tahun. Lihat jam buka, menu, dan rute 8 km dari Pomah Guesthouse.",
     h1: "Nasi Ayam Bu Wido Semarang: Lokasi, Jam Buka & Rute dari Pomah",
     cardIntro:
       "Nasi ayam legendaris Semarang yang diracik di pincuk daun pisang: nasi, ayam suwir, telur, tahu bacem, sayur labu siam, dan krecek, lalu disiram kuah opor. Warungnya di Jl. Melati Selatan dekat Simpang Lima, buka setiap hari sekitar pukul 15.30–22.30 WIB.",
@@ -615,7 +676,8 @@ export const CITY_GUIDE_ARTICLES: CityGuideArticle[] = [
       {
         heading: "Menginap di Pomah setelah kulineran malam",
         paragraphs: [
-          `Nasi Ayam Bu Wido baru buka sore, jadi jadwalnya pas dengan check-in di Pomah Guesthouse yang mulai pukul 14.00. Taruh barang, istirahat sebentar, lalu berangkat makan malam. Pomah ada di Sampangan, di sisi kota yang lebih tenang, sekitar 8 km atau 20–30 menit dari Jl. Melati Selatan. Untuk berdua ada **Kamar Deluxe** mulai ${rp("deluxe")}/malam. Untuk keluarga, **Family Room 222** adalah unit 50 m² di lantai 2 dengan dua kamar tidur, dua kamar mandi, dan ruang keluarga untuk hingga empat tamu, mulai ${rp("family-room-222")}/malam. Kalau datang sendiri, ada **Kamar Single** mulai ${rp("kamar-single")}/malam. Check-out sampai pukul 12.00, jadi besok paginya tidak perlu terburu-buru. Cek ketersediaan dan pesan langsung lewat halaman kamar atau WhatsApp kami.`,
+          "Nasi Ayam Bu Wido baru buka sore, jadi jadwalnya pas dengan check-in di Pomah yang mulai pukul 14.00. Taruh barang, istirahat sebentar, lalu berangkat makan malam di warung Jl. Melati Selatan; pulangnya ke [penginapan keluarga di Semarang](/) di Sampangan, sekitar 8 km atau 20–30 menit berkendara. Cek ketersediaan dan pesan lewat situs resmi atau WhatsApp 0851-9098-6169.",
+          "Datang untuk wisuda UNNES? Lihat [penginapan dekat UNNES](/lp/penginapan-dekat-unnes).",
         ],
       },
     ],
@@ -637,6 +699,7 @@ export const CITY_GUIDE_ARTICLES: CityGuideArticle[] = [
       },
     ],
     links: [
+      { anchor: "penginapan keluarga di Semarang", href: "/" },
       { anchor: "Kamar Deluxe untuk berdua", href: "/rooms/deluxe" },
       { anchor: "Family Room 222 untuk keluarga", href: "/rooms/family-room-222" },
       { anchor: "Kamar Single", href: "/rooms/kamar-single" },
@@ -958,15 +1021,29 @@ export function approvedRoomSeo(slug: string | null | undefined): ApprovedRoomSe
 }
 
 export function isLegacyHomepageH1(value: string): boolean {
-  return value === "Penginapan Dekat UNNES Semarang" || value === PREVIOUS_HOME_H1;
+  return (
+    value === "Penginapan Dekat UNNES Semarang" ||
+    value === PREVIOUS_HOME_H1 ||
+    value === LIVE_2026_11_HOME_H1 ||
+    value === LIVE_2026_11_18_HOME_H1
+  );
 }
 
 export function isLegacyHomepageTitle(value: string): boolean {
-  return value === PREVIOUS_HOME_TITLE;
+  return value === PREVIOUS_HOME_TITLE || value === LIVE_2026_11_HOME_TITLE || value === LIVE_2026_11_18_HOME_TITLE;
 }
 
 export function isLegacyHomepageMeta(value: string): boolean {
-  return value === PREVIOUS_HOME_META;
+  return (
+    value === PREVIOUS_HOME_META ||
+    value === LIVE_2026_11_18_HOME_META ||
+    LIVE_2026_11_HOME_META_RE.test(value) ||
+    HOME_META_STATIC_PRICE_RE.test(value)
+  );
+}
+
+export function isLegacyHomepageHeroSubheading(value: string): boolean {
+  return LEGACY_HOME_HERO_SUBHEADINGS.has(value.trim());
 }
 
 /** Public claim that a room has hot water. Denial copy ("belum menyediakan") is not a claim. */
@@ -993,9 +1070,9 @@ export function stripPublicHotWaterClaim(value: string | null | undefined): stri
       "Grand Deluxe Lantai 1 dengan Air Panas | Pomah Semarang",
       "Grand Deluxe Lantai 1 Lebih Lega | Pomah Semarang",
     )
-    .replaceAll(
-      "Grand Deluxe 20 m² di lantai 1 Pomah Guesthouse Semarang: kasur double, air panas, AC, dan WiFi. Kamar lebih lega untuk berdua, mulai Rp300.000/malam.",
-      "Grand Deluxe 20 m² di lantai 1 Pomah Guesthouse Semarang: kasur double, AC, dan WiFi. Kamar lebih lega untuk berdua, mulai Rp300.000/malam.",
+    .replace(
+      /(Grand Deluxe 20 m² di lantai 1 Pomah Guesthouse Semarang: kasur double), air panas, (AC, dan WiFi\. Kamar lebih lega untuk berdua, mulai Rp\s?\d{1,3}(?:[.,]\d{3})+\/malam\.)/g,
+      "$1, $2",
     )
     .replaceAll(
       "Kamar di lantai satu dengan kasur double dan air panas, untuk yang ingin sedikit lebih lega.",
@@ -1162,6 +1239,19 @@ export function applyApprovedHomepageSeo<T>(config: T): T {
     seo.targetKeyword = "";
   }
   cloned.seo = seo;
+  const hero = cloned.hero && typeof cloned.hero === "object" ? (cloned.hero as Record<string, unknown>) : null;
+  if (hero && Array.isArray(hero.slides)) {
+    cloned.hero = {
+      ...hero,
+      slides: hero.slides.map((slide) => {
+        if (!slide || typeof slide !== "object") return slide;
+        const row = slide as Record<string, unknown>;
+        return typeof row.subheading === "string" && isLegacyHomepageHeroSubheading(row.subheading)
+          ? { ...row, subheading: APPROVED_HOME.heroSubheading }
+          : row;
+      }),
+    };
+  }
   return cloned as T;
 }
 

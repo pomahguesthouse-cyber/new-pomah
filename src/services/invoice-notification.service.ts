@@ -1,5 +1,8 @@
 import { SupabaseClient } from "@supabase/supabase-js";
+import { readStaffPropertyProfile } from "@/admin/lib/staff-property";
+import { guestNameSafeForThreadDisplay } from "@/ai/state-machine/booking-summary-text";
 import { isOnsitePaymentMethod, requiresFullPayment } from "@/lib/deposit-policy";
+import { buildOnsiteInvoicePaymentLines, formatGuestRupiah, ONSITE_GUEST_PAYMENT_LINE, ONSITE_STATUS_LABEL } from "@/lib/guest-payment-copy";
 import { fmtDateID } from "@/lib/date";
 import { formatTransferAccountLine, resolveBotTransferAccount, type PropertyPaymentFields } from "@/lib/payment-account";
 import { findNotificationThreadId } from "./notification-thread-resolver";
@@ -20,11 +23,18 @@ export function buildInvoicePaymentLines(opts: {
   bankDetails?: string;
   paymentMethod?: string | null;
 }): string {
-  if (opts.paymentStatus !== "paid" && opts.paymentStatus !== "partial" && isOnsitePaymentMethod(opts.paymentMethod)) {
-    return (
-      `• Status Pembayaran: Bayar di tempat saat check-in 🏨\n` +
-      `• Jumlah dibayar saat check-in: Rp ${Math.max(0, opts.totalAmount).toLocaleString("id-ID")}`
-    );
+  if (opts.paymentStatus !== "paid" && isOnsitePaymentMethod(opts.paymentMethod)) {
+    if (opts.paymentStatus === "partial" && opts.paidAmount > 0) {
+      const remainingAmount = Math.max(0, opts.totalAmount - opts.paidAmount);
+      return (
+        `• Status Pembayaran: ${ONSITE_STATUS_LABEL}\n` +
+        `• DP Dibayar: Rp ${opts.paidAmount.toLocaleString("id-ID")}\n` +
+        `• Sisa saat check-in: ${formatGuestRupiah(remainingAmount)}\n` +
+        `• ${ONSITE_GUEST_PAYMENT_LINE}\n` +
+        `• Total: ${formatGuestRupiah(opts.totalAmount)}`
+      );
+    }
+    return buildOnsiteInvoicePaymentLines(opts.totalAmount);
   }
   const isDP = opts.paymentStatus === "partial" && opts.paidAmount > 0;
   const remainingAmount = Math.max(0, opts.totalAmount - opts.paidAmount);
@@ -66,15 +76,17 @@ export async function resolveOrCreateNotificationThread({
   /** Set `meta` hanya saat thread baru dibuat untuk kiriman Meta. */
   provider?: "meta" | null;
 }): Promise<string | null> {
+  // Jangan timpa nama profil WhatsApp dengan hasil parser yang masih
+  // berisi label template ("lengkap tamu HUSNI HARIS").
+  const safeName = guestNameSafeForThreadDisplay(displayName);
   const existingId = await findNotificationThreadId(supabase, phone);
   if (existingId) {
-    await (supabase as any)
-      .from("whatsapp_threads")
-      .update({
-        display_name: displayName,
-        ...(guestId ? { guest_id: guestId } : {}),
-      })
-      .eq("id", existingId);
+    const patch: Record<string, unknown> = {};
+    if (safeName) patch.display_name = safeName;
+    if (guestId) patch.guest_id = guestId;
+    if (Object.keys(patch).length > 0) {
+      await (supabase as any).from("whatsapp_threads").update(patch).eq("id", existingId);
+    }
     return existingId;
   }
 
@@ -83,7 +95,7 @@ export async function resolveOrCreateNotificationThread({
     .insert({
       phone,
       canonical_phone: phone,
-      display_name: displayName,
+      display_name: safeName,
       ...(guestId ? { guest_id: guestId } : {}),
       status: "open",
       unread_count: 0,
@@ -185,7 +197,7 @@ export async function generateAndSendInvoiceNotification({
     }
 
     const guest = booking.guests as any;
-    const property = booking.properties as any;
+    const property = (booking.properties ?? await readStaffPropertyProfile(supabase)) as any;
 
     if (!skipWhatsApp && !guest?.phone) {
       return { ok: false, error: "Guest has no phone number, cannot send notification", pdf_url: null, wa_sent: false };
@@ -461,7 +473,7 @@ export async function sendExtraBedUpdateSummary({
       return { ok: false, wa_sent: false, error: bErr?.message ?? "Booking not found" };
     }
     const guest = (booking as any).guests;
-    const property = (booking as any).properties;
+    const property = (booking as any).properties ?? await readStaffPropertyProfile(supabase);
     if (!guest?.phone) {
       return { ok: false, wa_sent: false, error: "Guest tanpa nomor HP" };
     }

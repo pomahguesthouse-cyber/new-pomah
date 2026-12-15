@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tansta
 import { toast } from "sonner";
 import { Plus, Search, X, ChevronLeft, ChevronRight, Trash2, Receipt, FileDown, Printer, Loader2, ArrowUpDown } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
 import { collectPages, downloadCsv, type ExportRow } from "@/admin/lib/booking-export";
 import { downloadBookingListPdf } from "@/admin/lib/booking-list-pdf-client";
 import { bookingListPdfMessage, describeBookingListFilters } from "@/admin/lib/booking-list-pdf-model";
@@ -115,7 +116,7 @@ function statusPillClass(status: BookingStatus) {
   }
 }
 
-const FULL_SELECT = "id, reference_code, check_in, check_out, created_at, status, source, total_amount, adults, children, payment_status, paid_amount, internal_notes, special_requests, guests(id, full_name, email, phone, country), booking_rooms(id, room_id, nightly_rate, extra_bed_count, extra_bed_rate, room_types(id, name), rooms(id, number))";
+const FULL_SELECT = "id, reference_code, check_in, check_out, created_at, status, source, total_amount, adults, children, payment_status, payment_method, paid_amount, internal_notes, special_requests, guests(id, full_name, email, phone, country), booking_rooms(id, room_id, nightly_rate, extra_bed_count, extra_bed_rate, room_types(id, name), rooms(id, number))";
 const BASE_SELECT = "id, check_in, check_out, created_at, status, source, total_amount, adults, children, special_requests, guests(id, full_name, email, phone), booking_rooms(id, room_id, nightly_rate, extra_bed_count, extra_bed_rate, room_types(id, name), rooms(id, number))";
 
 type BookingListRow = {
@@ -128,6 +129,7 @@ type BookingListRow = {
   source: string;
   total_amount: number;
   payment_status?: "unpaid" | "partial" | "paid" | null;
+  payment_method?: string | null;
   paid_amount?: number | null;
   guests?: { full_name?: string | null; email?: string | null; phone?: string | null } | null;
   booking_rooms?: {
@@ -598,6 +600,8 @@ function DateChip({ active, label, count, onClick }: { active: boolean; label: s
 }
 
 function MobileBookingCard({ booking: b, onEdit, onStatusChange, onDelete, onOpenInvoice }: { booking: BookingListRow; onEdit: () => void; onStatusChange: (status: BookingStatus) => void; onDelete: () => void; onOpenInvoice: () => void }) {
+  // Tombol hapus hanya untuk admin/staff; server dan database tetap menolak manager.
+  const canDelete = useStaffAccess().data === "full";
   const nights = nightsBetween(b.check_in, b.check_out);
   return (
     <article onClick={onEdit} className="relative cursor-pointer overflow-hidden rounded-3xl border border-border/80 bg-card p-4 shadow-sm transition hover:border-primary/35 hover:shadow-md lg:hidden">
@@ -636,13 +640,15 @@ function MobileBookingCard({ booking: b, onEdit, onStatusChange, onDelete, onOpe
 
       <div className="mt-4 flex items-center justify-between border-t border-border/70 pt-2.5">
         <p className="font-mono text-[11px] tabular-nums text-muted-foreground">{formatDateTimeID(b.created_at)}</p>
-        <Button variant="ghost" size="icon" className="h-10 w-10 text-muted-foreground hover:text-destructive" title="Hapus booking" onClick={(e) => { e.stopPropagation(); onDelete(); }}><Trash2 className="h-5 w-5" /></Button>
+        {canDelete && <Button variant="ghost" size="icon" className="h-10 w-10 text-muted-foreground hover:text-destructive" title="Hapus booking" onClick={(e) => { e.stopPropagation(); onDelete(); }}><Trash2 className="h-5 w-5" /></Button>}
       </div>
     </article>
   );
 }
 
 function DesktopBookingRow({ booking: b, onEdit, onStatusChange, onDelete, onOpenInvoice }: { booking: BookingListRow; onEdit: () => void; onStatusChange: (status: BookingStatus) => void; onDelete: () => void; onOpenInvoice: () => void }) {
+  // Tombol hapus hanya untuk admin/staff; server dan database tetap menolak manager.
+  const canDelete = useStaffAccess().data === "full";
   return (
     <div onClick={onEdit} className="hidden cursor-pointer gap-4 rounded-xl border border-border bg-card p-4 shadow-sm transition-all hover:border-primary/40 hover:shadow-md lg:grid lg:items-center lg:px-5" style={{ gridTemplateColumns: BOOKING_GRID }}>
       <div><span className="inline-block rounded-md bg-secondary px-2 py-1 font-mono text-xs font-semibold text-secondary-foreground">{b.reference_code ?? "—"}</span></div>
@@ -654,7 +660,7 @@ function DesktopBookingRow({ booking: b, onEdit, onStatusChange, onDelete, onOpe
       <div onClick={(e) => e.stopPropagation()}><Select value={b.status} onValueChange={(v) => onStatusChange(v as BookingStatus)}><SelectTrigger className={`h-7 w-fit gap-1 rounded-full border-0 px-3 text-xs font-semibold capitalize focus:ring-2 focus:ring-ring/50 ${statusPillClass(b.status)}`}><SelectValue /></SelectTrigger><SelectContent>{STATUSES.map((s) => <SelectItem key={s} value={s} className="text-xs">{s}</SelectItem>)}</SelectContent></Select></div>
       <div><span className="inline-block rounded-full border border-border bg-muted/40 px-3 py-1 text-xs text-muted-foreground">{b.source}</span></div>
       <div className="font-mono text-xs tabular-nums text-muted-foreground">{formatDateTimeID(b.created_at)}</div>
-      <div className="text-right" onClick={(e) => e.stopPropagation()}><Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" title="Hapus booking" onClick={onDelete}><Trash2 className="h-4 w-4" /></Button></div>
+      <div className="text-right" onClick={(e) => e.stopPropagation()}>{canDelete && <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" title="Hapus booking" onClick={onDelete}><Trash2 className="h-4 w-4" /></Button>}</div>
     </div>
   );
 }

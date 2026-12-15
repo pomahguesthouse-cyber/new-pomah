@@ -11,6 +11,7 @@ import { allowsDeposit } from "@/lib/deposit-policy";
 import { isDateString, fmtDateID } from "@/lib/date";
 import { computeBookingExpiryIso } from "@/lib/booking-expiry";
 import { toPaymentAccountFields } from "@/lib/payment-account";
+import { buildOnsiteInvoicePaymentLines, isOnsitePaymentChoice, ONSITE_STATUS_LABEL } from "@/lib/guest-payment-copy";
 import { getDailyRatesForRange, resolveRoomNightlyRates } from "@/services/pricing/daily-rate.service";
 import { resolveOrCreateGuest } from "@/services/guest-resolver.service";
 import { computeGrandTotal, toRupiah, totalsMatch } from "@/lib/booking-total";
@@ -909,11 +910,32 @@ export const createBooking: ToolHandler = async (args: Record<string, unknown>, 
   }
 
   // ── Assign rooms (resolved above, guaranteed non-null) ────────────────────────
-  const brRows = assignments.map((a) => ({
+  // Extra bed menempel di kamar penampung (yang sama dengan hitungan total):
+  // kamar pertama yang punya slot + tarif extra bed. Tanpa kolom ini
+  // booking_rooms.extra_bed_count tetap 0 walaupun args.extra_beds dikirim.
+  let extraBedHost = -1;
+  if (requestedExtraBeds > 0) {
+    extraBedHost = assignments.findIndex((a) => {
+      const rt = ctx.rooms.find((r) => r.id === a.roomTypeId);
+      const capacity = Number(rt?.extrabed_capacity ?? 0);
+      const rate =
+        resolvedByRoomType.get(a.roomTypeId)?.avgExtraBedRate ?? Number(rt?.extrabed_rate ?? 0);
+      return capacity > 0 && rate > 0;
+    });
+    if (extraBedHost < 0) {
+      extraBedHost = assignments.findIndex(
+        (a) => Number(ctx.rooms.find((r) => r.id === a.roomTypeId)?.extrabed_capacity ?? 0) > 0,
+      );
+    }
+    if (extraBedHost < 0) extraBedHost = 0;
+  }
+  const brRows = assignments.map((a, index) => ({
     booking_id: booking.id,
     room_id: a.roomId,
     room_type_id: a.roomTypeId,
     nightly_rate: a.rate,
+    extra_bed_count: index === extraBedHost ? requestedExtraBeds : 0,
+    extra_bed_rate: index === extraBedHost ? extraBedRate : 0,
   }));
   const { error: brErr } = await (ctx.supabaseAdmin as any).from("booking_rooms").insert(brRows);
 
@@ -1008,6 +1030,7 @@ export const createBooking: ToolHandler = async (args: Record<string, unknown>, 
     subtotal: s.rate * s.count * nights,
   }));
   const roomCount = assignments.length;
+  const payAtProperty = isOnsitePaymentChoice(paymentPlan.paymentMethod, str(args.payment_type));
 
   return JSON.stringify({
     ok: true,
@@ -1024,9 +1047,13 @@ export const createBooking: ToolHandler = async (args: Record<string, unknown>, 
     total,
     paid_amount: initialPaidAmount,
     payment_status: initialPaymentStatus,
+    payment_method: paymentPlan.paymentMethod,
+    pay_at_property: payAtProperty,
+    guest_payment_text: payAtProperty ? buildOnsiteInvoicePaymentLines(total) : null,
+    payment_label: payAtProperty ? ONSITE_STATUS_LABEL : null,
     remaining_amount: Math.max(0, total - initialPaidAmount),
     guest: { full_name: fullName, email, phone },
-    pembayaran: toPaymentAccountFields(ctx.property),
+    pembayaran: payAtProperty ? null : toPaymentAccountFields(ctx.property),
     invoice_url: (() => {
       const pDom = (ctx.property?.public_domain as string | undefined)?.trim();
       const base = pDom

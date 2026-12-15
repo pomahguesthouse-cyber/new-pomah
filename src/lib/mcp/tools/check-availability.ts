@@ -6,6 +6,8 @@ import {
   getDailyRatesForRange,
   resolveRoomNightlyRates,
 } from "@/services/pricing/daily-rate.service";
+import { buildRoomCombinationRecommendations } from "@/tools/availability.tool";
+import { partyExceedsLargestRoom } from "@/services/wa-autoreply/large-group-availability";
 
 /**
  * Klien minimal yang dipakai tool. Client anon (publishable key) boleh
@@ -21,6 +23,8 @@ export type RoomTypePublicRow = {
   slug: string;
   base_rate: number;
   max_occupancy: number | null;
+  extrabed_capacity?: number | null;
+  extrabed_rate?: number | null;
 };
 
 export type RoomTypeAvailabilityDetailRow = {
@@ -70,6 +74,30 @@ export type CheckAvailabilityRoom = {
   stop_sell_dates?: string[];
   /** Human-readable block reason. Present only when `stop_sell` is true. */
   reason?: string;
+  /** Kapasitas standar. Hanya pada mode rombongan (tamu > kamar terbesar). */
+  standard_occupancy?: number;
+  extra_bed_capacity?: number;
+  extra_bed_rate?: number;
+  /** Kalender harga bila ada, selain itu `base_rate`. Hanya mode rombongan. */
+  nightly_rate?: number;
+  price_source?: "daily_rate" | "base_rate";
+};
+
+export type SuggestedRoomCombination = {
+  rooms: Array<{
+    id: string;
+    name: string;
+    quantity: number;
+    standard_capacity: number;
+    offered_capacity: number;
+    extra_beds: number;
+    nightly_rate: number;
+    extra_bed_rate: number;
+    subtotal_per_night: number;
+  }>;
+  total_rooms: number;
+  offered_capacity: number;
+  total_per_night: number;
 };
 
 export type CheckAvailabilityResult = {
@@ -80,6 +108,13 @@ export type CheckAvailabilityResult = {
     check_out: string;
     guests?: number;
     rooms: CheckAvailabilityRoom[];
+    /** Hadir hanya bila `guests` lebih besar dari kapasitas satu kamar. */
+    party_mode?: "multi_room";
+    can_cover_party?: boolean;
+    max_units?: number;
+    max_capacity?: number;
+    suggested_combination?: SuggestedRoomCombination;
+    guest_note?: string;
   };
 };
 
@@ -106,7 +141,9 @@ function stopSellReason(dates: string[]): string {
  * Error RPC atau gagal baca tarif harian mengembalikan kegagalan — tidak pernah
  * diasumsikan semua kamar tersedia.
  * Tipe yang lolos filter tamu tetap dikembalikan, termasuk yang penuh,
- * dengan `available: false`.
+ * dengan `available: false`. Bila `guests` lebih besar dari kapasitas satu
+ * kamar (standar + extra bed), filter itu tidak dipakai: semua tipe
+ * dikembalikan plus kombinasi kamar untuk seluruh rombongan.
  */
 export async function handleCheckAvailability(
   input: CheckAvailabilityInput,
@@ -125,7 +162,7 @@ export async function handleCheckAvailability(
     const [typesResult, availResult] = await Promise.all([
       supabase
         .from("room_types")
-        .select("id, name, slug, base_rate, max_occupancy")
+        .select("id, name, slug, base_rate, max_occupancy, extrabed_capacity, extrabed_rate")
         .eq("is_published", true),
       supabase.rpc("room_type_availability_detail", {
         p_check_in: check_in,
@@ -173,8 +210,7 @@ export async function handleCheckAvailability(
     return fail(message);
   }
 
-  const filtered = published.filter((r) => !guests || (r.max_occupancy ?? 0) >= guests);
-  const result: CheckAvailabilityRoom[] = filtered.map((r) => {
+  const enriched = published.map((r) => {
     const inventory = Math.max(0, availableByType.get(r.id) ?? 0);
     const resolved = resolveRoomNightlyRates(
       {
@@ -184,6 +220,7 @@ export async function handleCheckAvailability(
         capacity: r.max_occupancy,
         bed_type: null,
         description: null,
+        extrabed_rate: r.extrabed_rate ?? null,
       },
       check_in,
       check_out,
@@ -191,7 +228,17 @@ export async function handleCheckAvailability(
     );
     const blocked = resolved.has_stop_sell;
     const unitsAvailable = blocked ? 0 : inventory;
-    return {
+    const standard = Math.max(0, Math.floor(Number(r.max_occupancy ?? 0) || 0));
+    const extraCap = Math.max(0, Math.floor(Number(r.extrabed_capacity ?? 0) || 0));
+    const extraRate = resolved.nightly.length > 0
+      ? Math.round(resolved.nightly.reduce((sum, night) => sum + night.extrabed_rate, 0) / resolved.nightly.length)
+      : Math.max(0, Number(r.extrabed_rate ?? 0) || 0);
+    const nightlyRate = resolved.nights > 0
+      ? Math.round(resolved.total / resolved.nights)
+      : Math.max(0, Number(r.base_rate ?? 0) || 0);
+    const priceSource: "daily_rate" | "base_rate" =
+      resolved.nights > 0 && !resolved.all_base ? "daily_rate" : "base_rate";
+    const room: CheckAvailabilityRoom = {
       id: r.id,
       name: r.name,
       slug: r.slug,
@@ -207,11 +254,103 @@ export async function handleCheckAvailability(
           }
         : {}),
     };
+    return { room, standard, extraCap, extraRate, nightlyRate, priceSource };
   });
 
+  // Tamu yang masih muat di satu tipe tetap difilter per kapasitas kamar
+  // (perilaku lama). Rombongan di atas kamar terbesar adalah total orang,
+  // bukan syarat kapasitas tiap unit — kalau difilter, hasilnya [] dan
+  // pemanggil mengira properti kosong (insiden 6 Des 2026, 21 tamu).
+  const largeParty = typeof guests === "number" && partyExceedsLargestRoom(
+    guests,
+    enriched.map((row) => ({ capacity: row.standard, extrabed_capacity: row.extraCap })),
+  );
+
+  if (!largeParty) {
+    const filtered = enriched
+      .filter((row) => !guests || (row.room.max_occupancy ?? 0) >= guests)
+      .map((row) => row.room);
+    return {
+      content: [{ type: "text", text: JSON.stringify(filtered, null, 2) }],
+      structuredContent: { check_in, check_out, guests, rooms: filtered },
+    };
+  }
+
+  const listedRooms: CheckAvailabilityRoom[] = enriched.map((row) => ({
+    ...row.room,
+    standard_occupancy: row.standard,
+    extra_bed_capacity: row.extraCap,
+    extra_bed_rate: row.extraRate,
+    nightly_rate: row.nightlyRate,
+    price_source: row.priceSource,
+  }));
+  const sellable = listedRooms.filter((room) => room.available && room.units_available > 0);
+  const maxUnits = sellable.reduce((sum, room) => sum + room.units_available, 0);
+  const maxCapacity = sellable.reduce(
+    (sum, room) => sum + room.units_available * ((room.standard_occupancy ?? 0) + (room.extra_bed_capacity ?? 0)),
+    0,
+  );
+  const combinations = buildRoomCombinationRecommendations(
+    sellable.map((room) => ({
+      room_type_id: room.id,
+      nama: room.name,
+      jumlah_kamar_tersedia: room.units_available,
+      kapasitas_tamu: Math.max(1, room.standard_occupancy ?? room.max_occupancy ?? 1),
+      kapasitas_extra_bed: room.extra_bed_capacity ?? 0,
+      tarif_extra_bed_per_malam: room.extra_bed_rate ?? 0,
+      harga_per_malam: room.nightly_rate ?? room.base_rate,
+    })),
+    guests,
+  );
+  const best = combinations[0];
+  const suggested = best
+    ? {
+        rooms: best.kamar.map((pick) => ({
+          id: pick.room_type_id,
+          name: pick.nama,
+          quantity: pick.jumlah_kamar,
+          standard_capacity: pick.kapasitas_standar,
+          offered_capacity: pick.kapasitas_ditawarkan,
+          extra_beds: pick.extra_bed,
+          nightly_rate: pick.jumlah_kamar > 0
+            ? Math.round(pick.harga_kamar_per_malam / pick.jumlah_kamar)
+            : 0,
+          extra_bed_rate: pick.tarif_extra_bed_per_malam,
+          subtotal_per_night: pick.subtotal_per_malam,
+        })),
+        total_rooms: best.total_kamar,
+        offered_capacity: best.total_kapasitas_ditawarkan,
+        total_per_night: best.total_per_malam,
+      }
+    : undefined;
+  const guestNote = suggested
+    ? `Untuk ${guests} tamu perlu ${suggested.total_rooms} kamar (kapasitas ${suggested.offered_capacity}). Total ${suggested.total_per_night}/malam dari kalender harga atau harga dasar. Pemesanan belum dibuat otomatis.`
+    : `Inventori tidak cukup untuk ${guests} tamu. Maksimal ${maxUnits} unit dengan kapasitas ${maxCapacity} orang.`;
+  const payload = {
+    rooms: listedRooms,
+    party_mode: "multi_room" as const,
+    guests,
+    can_cover_party: !!suggested,
+    max_units: maxUnits,
+    max_capacity: maxCapacity,
+    suggested_combination: suggested,
+    guest_note: guestNote,
+  };
+
   return {
-    content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-    structuredContent: { check_in, check_out, guests, rooms: result },
+    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    structuredContent: {
+      check_in,
+      check_out,
+      guests,
+      rooms: listedRooms,
+      party_mode: "multi_room",
+      can_cover_party: !!suggested,
+      max_units: maxUnits,
+      max_capacity: maxCapacity,
+      suggested_combination: suggested,
+      guest_note: guestNote,
+    },
   };
 }
 
@@ -219,7 +358,7 @@ export default defineTool({
   name: "check_availability",
   title: "Check room availability",
   description:
-    "Check published room types at Pomah Guesthouse for a check-in / check-out range (YYYY-MM-DD). Each room includes units_available and available (false when none are left, including sold-out types). If any night in the stay has room_daily_rates.stop_sell, that type is not available (units_available 0) and includes stop_sell, stop_sell_dates, and reason — a calendar block, not a booking. A failed inventory or daily-rate lookup is an error and must not be treated as free rooms.",
+    "Check published room types at Pomah Guesthouse for a check-in / check-out range (YYYY-MM-DD). Each room includes units_available and available (false when none are left, including sold-out types). If guests fit in one room, only types with max_occupancy >= guests are returned. If guests exceed the largest room (standard + extra bed), guests is the whole party: every type is returned with counts and capacities, plus a suggested multi-room combination priced from the rate calendar when a row exists, otherwise room_types.base_rate. If the inventory cannot cover the party, rooms stay listed and guest_note states the unit count and max capacity. If any night in the stay has room_daily_rates.stop_sell, that type is not available (units_available 0) and includes stop_sell, stop_sell_dates, and reason — a calendar block, not a booking. A failed inventory or daily-rate lookup is an error and must not be treated as free rooms.",
   inputSchema: {
     check_in: z
       .string()

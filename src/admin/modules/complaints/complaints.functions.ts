@@ -1,11 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 const STATUS = ["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"] as const;
 
 export const listComplaints = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (context.supabase as any)
       .from("guest_complaints")
@@ -17,7 +17,7 @@ export const listComplaints = createServerFn({ method: "GET" })
   });
 
 export const updateComplaintStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({

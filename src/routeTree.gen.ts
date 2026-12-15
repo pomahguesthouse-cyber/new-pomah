@@ -18,6 +18,7 @@ import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as NativeOauthReturnRouteImport } from './routes/native-oauth-return'
+import { Route as PromoRouteImport } from './routes/promo'
 import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as Char91DotmcpChar93ListToolsRouteImport } from './routes/[.mcp]/list-tools'
@@ -52,11 +53,9 @@ import { Route as AdminWalkthroughRouteImport } from './routes/admin/walkthrough
 import { Route as AdminWebchatRouteImport } from './routes/admin/webchat'
 import { Route as AdminWhatsappRouteImport } from './routes/admin/whatsapp'
 import { Route as AdminWhatsappCorrectionsRouteImport } from './routes/admin/whatsapp-corrections'
-import { Route as ApiDebugDbRouteImport } from './routes/api.debug-db'
 import { Route as ApiPlacePhotoRouteImport } from './routes/api.place-photo'
 import { Route as ApiPublicSiteRouteImport } from './routes/api.public-site'
 import { Route as ApiPublicSiteDataRouteImport } from './routes/api.public-site-data'
-import { Route as ApiQueueWorkerRouteImport } from './routes/api.queue-worker'
 import { Route as BookIndexRouteImport } from './routes/book.index'
 import { Route as ExploreIndexRouteImport } from './routes/explore.index'
 import { Route as ExploreSlugRouteImport } from './routes/explore.$slug'
@@ -71,11 +70,11 @@ import { Route as ApiCronBackfillTrainingEmbeddingsRouteImport } from './routes/
 import { Route as ApiCronBookingFormFollowupRouteImport } from './routes/api.cron.booking-form-followup'
 import { Route as ApiCronBookingStuckMonitorRouteImport } from './routes/api.cron.booking-stuck-monitor'
 import { Route as ApiCronExpireBookingsRouteImport } from './routes/api.cron.expire-bookings'
+import { Route as ApiCronGuestRetentionRouteImport } from './routes/api.cron.guest-retention'
 import { Route as ApiCronProcessWaQueueRouteImport } from './routes/api.cron.process-wa-queue'
 import { Route as ApiCronRecoverMissingInvoicesRouteImport } from './routes/api.cron.recover-missing-invoices'
 import { Route as ApiCronRecoverStaffBookingAlertsRouteImport } from './routes/api.cron.recover-staff-booking-alerts'
-import { Route as ApiCronRunArticleSchedulesRouteImport } from './routes/api.cron.run-article-schedules'
-import { Route as ApiCronSyncExploreRouteImport } from './routes/api.cron.sync-explore'
+import { Route as ApiCronReviewRequestsRouteImport } from './routes/api.cron.review-requests'
 import { Route as ApiCronWaQueueSafetyNetRouteImport } from './routes/api.cron.wa-queue-safety-net'
 import { Route as ApiCronWaSummaryRefreshRouteImport } from './routes/api.cron.wa-summary-refresh'
 import { Route as ApiPublicHealthCheckRouteImport } from './routes/api.public.health-check'
@@ -130,6 +129,11 @@ const McpRoute = McpRouteImport.update({
 const NativeOauthReturnRoute = NativeOauthReturnRouteImport.update({
   id: '/native-oauth-return',
   path: '/native-oauth-return',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PromoRoute = PromoRouteImport.update({
+  id: '/promo',
+  path: '/promo',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RobotsDottxtRoute = RobotsDottxtRouteImport.update({
@@ -306,11 +310,6 @@ const AdminWhatsappCorrectionsRoute =
     path: '/whatsapp-corrections',
     getParentRoute: () => AdminRoute,
   } as any)
-const ApiDebugDbRoute = ApiDebugDbRouteImport.update({
-  id: '/api/debug-db',
-  path: '/api/debug-db',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiPlacePhotoRoute = ApiPlacePhotoRouteImport.update({
   id: '/api/place-photo',
   path: '/api/place-photo',
@@ -324,11 +323,6 @@ const ApiPublicSiteRoute = ApiPublicSiteRouteImport.update({
 const ApiPublicSiteDataRoute = ApiPublicSiteDataRouteImport.update({
   id: '/api/public-site-data',
   path: '/api/public-site-data',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiQueueWorkerRoute = ApiQueueWorkerRouteImport.update({
-  id: '/api/queue-worker',
-  path: '/api/queue-worker',
   getParentRoute: () => rootRouteImport,
 } as any)
 const BookIndexRoute = BookIndexRouteImport.update({
@@ -405,6 +399,11 @@ const ApiCronExpireBookingsRoute = ApiCronExpireBookingsRouteImport.update({
   path: '/api/cron/expire-bookings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiCronGuestRetentionRoute = ApiCronGuestRetentionRouteImport.update({
+  id: '/api/cron/guest-retention',
+  path: '/api/cron/guest-retention',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiCronProcessWaQueueRoute = ApiCronProcessWaQueueRouteImport.update({
   id: '/api/cron/process-wa-queue',
   path: '/api/cron/process-wa-queue',
@@ -422,15 +421,9 @@ const ApiCronRecoverStaffBookingAlertsRoute =
     path: '/api/cron/recover-staff-booking-alerts',
     getParentRoute: () => rootRouteImport,
   } as any)
-const ApiCronRunArticleSchedulesRoute =
-  ApiCronRunArticleSchedulesRouteImport.update({
-    id: '/api/cron/run-article-schedules',
-    path: '/api/cron/run-article-schedules',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const ApiCronSyncExploreRoute = ApiCronSyncExploreRouteImport.update({
-  id: '/api/cron/sync-explore',
-  path: '/api/cron/sync-explore',
+const ApiCronReviewRequestsRoute = ApiCronReviewRequestsRouteImport.update({
+  id: '/api/cron/review-requests',
+  path: '/api/cron/review-requests',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiCronWaQueueSafetyNetRoute = ApiCronWaQueueSafetyNetRouteImport.update({
@@ -496,6 +489,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
   '/native-oauth-return': typeof NativeOauthReturnRoute
+  '/promo': typeof PromoRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/.mcp/list-tools': typeof Char91DotmcpChar93ListToolsRoute
@@ -529,11 +523,9 @@ export interface FileRoutesByFullPath {
   '/admin/webchat': typeof AdminWebchatRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/whatsapp-corrections': typeof AdminWhatsappCorrectionsRoute
-  '/api/debug-db': typeof ApiDebugDbRoute
   '/api/place-photo': typeof ApiPlacePhotoRoute
   '/api/public-site': typeof ApiPublicSiteRoute
   '/api/public-site-data': typeof ApiPublicSiteDataRoute
-  '/api/queue-worker': typeof ApiQueueWorkerRoute
   '/explore/$slug': typeof ExploreSlugRoute
   '/lp/$slug': typeof LpSlugRoute
   '/rooms/$slug': typeof RoomsSlugRoute
@@ -549,11 +541,11 @@ export interface FileRoutesByFullPath {
   '/api/cron/booking-form-followup': typeof ApiCronBookingFormFollowupRoute
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
+  '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
   '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
   '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
-  '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
-  '/api/cron/sync-explore': typeof ApiCronSyncExploreRoute
+  '/api/cron/review-requests': typeof ApiCronReviewRequestsRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
@@ -573,6 +565,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
   '/native-oauth-return': typeof NativeOauthReturnRoute
+  '/promo': typeof PromoRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/.mcp/list-tools': typeof Char91DotmcpChar93ListToolsRoute
@@ -606,11 +599,9 @@ export interface FileRoutesByTo {
   '/admin/webchat': typeof AdminWebchatRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/whatsapp-corrections': typeof AdminWhatsappCorrectionsRoute
-  '/api/debug-db': typeof ApiDebugDbRoute
   '/api/place-photo': typeof ApiPlacePhotoRoute
   '/api/public-site': typeof ApiPublicSiteRoute
   '/api/public-site-data': typeof ApiPublicSiteDataRoute
-  '/api/queue-worker': typeof ApiQueueWorkerRoute
   '/explore/$slug': typeof ExploreSlugRoute
   '/lp/$slug': typeof LpSlugRoute
   '/rooms/$slug': typeof RoomsSlugRoute
@@ -626,11 +617,11 @@ export interface FileRoutesByTo {
   '/api/cron/booking-form-followup': typeof ApiCronBookingFormFollowupRoute
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
+  '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
   '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
   '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
-  '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
-  '/api/cron/sync-explore': typeof ApiCronSyncExploreRoute
+  '/api/cron/review-requests': typeof ApiCronReviewRequestsRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
@@ -653,6 +644,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
   '/native-oauth-return': typeof NativeOauthReturnRoute
+  '/promo': typeof PromoRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/.mcp/list-tools': typeof Char91DotmcpChar93ListToolsRoute
@@ -686,11 +678,9 @@ export interface FileRoutesById {
   '/admin/webchat': typeof AdminWebchatRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/whatsapp-corrections': typeof AdminWhatsappCorrectionsRoute
-  '/api/debug-db': typeof ApiDebugDbRoute
   '/api/place-photo': typeof ApiPlacePhotoRoute
   '/api/public-site': typeof ApiPublicSiteRoute
   '/api/public-site-data': typeof ApiPublicSiteDataRoute
-  '/api/queue-worker': typeof ApiQueueWorkerRoute
   '/explore/$slug': typeof ExploreSlugRoute
   '/lp/$slug': typeof LpSlugRoute
   '/rooms/$slug': typeof RoomsSlugRoute
@@ -706,11 +696,11 @@ export interface FileRoutesById {
   '/api/cron/booking-form-followup': typeof ApiCronBookingFormFollowupRoute
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
+  '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
   '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
   '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
-  '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
-  '/api/cron/sync-explore': typeof ApiCronSyncExploreRoute
+  '/api/cron/review-requests': typeof ApiCronReviewRequestsRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
@@ -734,6 +724,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/native-oauth-return'
+    | '/promo'
     | '/robots.txt'
     | '/sitemap.xml'
     | '/.mcp/list-tools'
@@ -767,11 +758,9 @@ export interface FileRouteTypes {
     | '/admin/webchat'
     | '/admin/whatsapp'
     | '/admin/whatsapp-corrections'
-    | '/api/debug-db'
     | '/api/place-photo'
     | '/api/public-site'
     | '/api/public-site-data'
-    | '/api/queue-worker'
     | '/explore/$slug'
     | '/lp/$slug'
     | '/rooms/$slug'
@@ -787,11 +776,11 @@ export interface FileRouteTypes {
     | '/api/cron/booking-form-followup'
     | '/api/cron/booking-stuck-monitor'
     | '/api/cron/expire-bookings'
+    | '/api/cron/guest-retention'
     | '/api/cron/process-wa-queue'
     | '/api/cron/recover-missing-invoices'
     | '/api/cron/recover-staff-booking-alerts'
-    | '/api/cron/run-article-schedules'
-    | '/api/cron/sync-explore'
+    | '/api/cron/review-requests'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
@@ -811,6 +800,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/native-oauth-return'
+    | '/promo'
     | '/robots.txt'
     | '/sitemap.xml'
     | '/.mcp/list-tools'
@@ -844,11 +834,9 @@ export interface FileRouteTypes {
     | '/admin/webchat'
     | '/admin/whatsapp'
     | '/admin/whatsapp-corrections'
-    | '/api/debug-db'
     | '/api/place-photo'
     | '/api/public-site'
     | '/api/public-site-data'
-    | '/api/queue-worker'
     | '/explore/$slug'
     | '/lp/$slug'
     | '/rooms/$slug'
@@ -864,11 +852,11 @@ export interface FileRouteTypes {
     | '/api/cron/booking-form-followup'
     | '/api/cron/booking-stuck-monitor'
     | '/api/cron/expire-bookings'
+    | '/api/cron/guest-retention'
     | '/api/cron/process-wa-queue'
     | '/api/cron/recover-missing-invoices'
     | '/api/cron/recover-staff-booking-alerts'
-    | '/api/cron/run-article-schedules'
-    | '/api/cron/sync-explore'
+    | '/api/cron/review-requests'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
@@ -890,6 +878,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/native-oauth-return'
+    | '/promo'
     | '/robots.txt'
     | '/sitemap.xml'
     | '/.mcp/list-tools'
@@ -923,11 +912,9 @@ export interface FileRouteTypes {
     | '/admin/webchat'
     | '/admin/whatsapp'
     | '/admin/whatsapp-corrections'
-    | '/api/debug-db'
     | '/api/place-photo'
     | '/api/public-site'
     | '/api/public-site-data'
-    | '/api/queue-worker'
     | '/explore/$slug'
     | '/lp/$slug'
     | '/rooms/$slug'
@@ -943,11 +930,11 @@ export interface FileRouteTypes {
     | '/api/cron/booking-form-followup'
     | '/api/cron/booking-stuck-monitor'
     | '/api/cron/expire-bookings'
+    | '/api/cron/guest-retention'
     | '/api/cron/process-wa-queue'
     | '/api/cron/recover-missing-invoices'
     | '/api/cron/recover-staff-booking-alerts'
-    | '/api/cron/run-article-schedules'
-    | '/api/cron/sync-explore'
+    | '/api/cron/review-requests'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
@@ -970,15 +957,14 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRoute
   NativeOauthReturnRoute: typeof NativeOauthReturnRoute
+  PromoRoute: typeof PromoRoute
   RobotsDottxtRoute: typeof RobotsDottxtRoute
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   Char91DotmcpChar93ListToolsRoute: typeof Char91DotmcpChar93ListToolsRoute
   Char91DotwellKnownChar93OauthProtectedResourceRoute: typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
-  ApiDebugDbRoute: typeof ApiDebugDbRoute
   ApiPlacePhotoRoute: typeof ApiPlacePhotoRoute
   ApiPublicSiteRoute: typeof ApiPublicSiteRoute
   ApiPublicSiteDataRoute: typeof ApiPublicSiteDataRoute
-  ApiQueueWorkerRoute: typeof ApiQueueWorkerRoute
   LpSlugRoute: typeof LpSlugRoute
   RoomsSlugRoute: typeof RoomsSlugRoute
   TourSlugRoute: typeof TourSlugRoute
@@ -991,11 +977,11 @@ export interface RootRouteChildren {
   ApiCronBookingFormFollowupRoute: typeof ApiCronBookingFormFollowupRoute
   ApiCronBookingStuckMonitorRoute: typeof ApiCronBookingStuckMonitorRoute
   ApiCronExpireBookingsRoute: typeof ApiCronExpireBookingsRoute
+  ApiCronGuestRetentionRoute: typeof ApiCronGuestRetentionRoute
   ApiCronProcessWaQueueRoute: typeof ApiCronProcessWaQueueRoute
   ApiCronRecoverMissingInvoicesRoute: typeof ApiCronRecoverMissingInvoicesRoute
   ApiCronRecoverStaffBookingAlertsRoute: typeof ApiCronRecoverStaffBookingAlertsRoute
-  ApiCronRunArticleSchedulesRoute: typeof ApiCronRunArticleSchedulesRoute
-  ApiCronSyncExploreRoute: typeof ApiCronSyncExploreRoute
+  ApiCronReviewRequestsRoute: typeof ApiCronReviewRequestsRoute
   ApiCronWaQueueSafetyNetRoute: typeof ApiCronWaQueueSafetyNetRoute
   ApiCronWaSummaryRefreshRoute: typeof ApiCronWaSummaryRefreshRoute
   ApiPublicHealthCheckRoute: typeof ApiPublicHealthCheckRoute
@@ -1069,6 +1055,13 @@ declare module '@tanstack/react-router' {
       path: '/native-oauth-return'
       fullPath: '/native-oauth-return'
       preLoaderRoute: typeof NativeOauthReturnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/promo': {
+      id: '/promo'
+      path: '/promo'
+      fullPath: '/promo'
+      preLoaderRoute: typeof PromoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/robots.txt': {
@@ -1309,13 +1302,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminWhatsappCorrectionsRouteImport
       parentRoute: typeof AdminRoute
     }
-    '/api/debug-db': {
-      id: '/api/debug-db'
-      path: '/api/debug-db'
-      fullPath: '/api/debug-db'
-      preLoaderRoute: typeof ApiDebugDbRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/api/place-photo': {
       id: '/api/place-photo'
       path: '/api/place-photo'
@@ -1335,13 +1321,6 @@ declare module '@tanstack/react-router' {
       path: '/api/public-site-data'
       fullPath: '/api/public-site-data'
       preLoaderRoute: typeof ApiPublicSiteDataRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/queue-worker': {
-      id: '/api/queue-worker'
-      path: '/api/queue-worker'
-      fullPath: '/api/queue-worker'
-      preLoaderRoute: typeof ApiQueueWorkerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/book/': {
@@ -1442,6 +1421,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronExpireBookingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/cron/guest-retention': {
+      id: '/api/cron/guest-retention'
+      path: '/api/cron/guest-retention'
+      fullPath: '/api/cron/guest-retention'
+      preLoaderRoute: typeof ApiCronGuestRetentionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/cron/process-wa-queue': {
       id: '/api/cron/process-wa-queue'
       path: '/api/cron/process-wa-queue'
@@ -1463,18 +1449,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronRecoverStaffBookingAlertsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/cron/run-article-schedules': {
-      id: '/api/cron/run-article-schedules'
-      path: '/api/cron/run-article-schedules'
-      fullPath: '/api/cron/run-article-schedules'
-      preLoaderRoute: typeof ApiCronRunArticleSchedulesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/cron/sync-explore': {
-      id: '/api/cron/sync-explore'
-      path: '/api/cron/sync-explore'
-      fullPath: '/api/cron/sync-explore'
-      preLoaderRoute: typeof ApiCronSyncExploreRouteImport
+    '/api/cron/review-requests': {
+      id: '/api/cron/review-requests'
+      path: '/api/cron/review-requests'
+      fullPath: '/api/cron/review-requests'
+      preLoaderRoute: typeof ApiCronReviewRequestsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/cron/wa-queue-safety-net': {
@@ -1663,16 +1642,15 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   McpRoute: McpRoute,
   NativeOauthReturnRoute: NativeOauthReturnRoute,
+  PromoRoute: PromoRoute,
   RobotsDottxtRoute: RobotsDottxtRoute,
   SitemapDotxmlRoute: SitemapDotxmlRoute,
   Char91DotmcpChar93ListToolsRoute: Char91DotmcpChar93ListToolsRoute,
   Char91DotwellKnownChar93OauthProtectedResourceRoute:
     Char91DotwellKnownChar93OauthProtectedResourceRoute,
-  ApiDebugDbRoute: ApiDebugDbRoute,
   ApiPlacePhotoRoute: ApiPlacePhotoRoute,
   ApiPublicSiteRoute: ApiPublicSiteRoute,
   ApiPublicSiteDataRoute: ApiPublicSiteDataRoute,
-  ApiQueueWorkerRoute: ApiQueueWorkerRoute,
   LpSlugRoute: LpSlugRoute,
   RoomsSlugRoute: RoomsSlugRoute,
   TourSlugRoute: TourSlugRoute,
@@ -1686,11 +1664,11 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCronBookingFormFollowupRoute: ApiCronBookingFormFollowupRoute,
   ApiCronBookingStuckMonitorRoute: ApiCronBookingStuckMonitorRoute,
   ApiCronExpireBookingsRoute: ApiCronExpireBookingsRoute,
+  ApiCronGuestRetentionRoute: ApiCronGuestRetentionRoute,
   ApiCronProcessWaQueueRoute: ApiCronProcessWaQueueRoute,
   ApiCronRecoverMissingInvoicesRoute: ApiCronRecoverMissingInvoicesRoute,
   ApiCronRecoverStaffBookingAlertsRoute: ApiCronRecoverStaffBookingAlertsRoute,
-  ApiCronRunArticleSchedulesRoute: ApiCronRunArticleSchedulesRoute,
-  ApiCronSyncExploreRoute: ApiCronSyncExploreRoute,
+  ApiCronReviewRequestsRoute: ApiCronReviewRequestsRoute,
   ApiCronWaQueueSafetyNetRoute: ApiCronWaQueueSafetyNetRoute,
   ApiCronWaSummaryRefreshRoute: ApiCronWaSummaryRefreshRoute,
   ApiPublicHealthCheckRoute: ApiPublicHealthCheckRoute,

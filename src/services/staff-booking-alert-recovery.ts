@@ -5,6 +5,8 @@ import {
   STAFF_ALERT_RECOVERY_LOOKBACK_MS,
   STAFF_ALERT_RECOVERY_MIN_AGE_MS,
   selectStaffAlertRecoveryTargets,
+  selectStaffPushRecoveryBookings,
+  staffAlertWhatsAppEnabled,
   type StaffAlertRecoveryBooking,
   type StaffAlertRecoveryLog,
   type StaffAlertRecoveryManager,
@@ -59,6 +61,8 @@ export async function recoverStaffBookingAlerts(
     now?: () => number;
     notify?: Notify;
     limit?: number;
+    /** Untuk tes. Bawaan: `staffAlertWhatsAppEnabled()`. */
+    whatsappEnabled?: boolean;
   },
 ): Promise<StaffAlertRecoveryResult> {
   const now = deps?.now?.() ?? Date.now();
@@ -113,8 +117,12 @@ export async function recoverStaffBookingAlerts(
     logs = (logsResult.data ?? []) as StaffAlertRecoveryLog[];
   }
 
-  const targets = selectStaffAlertRecoveryTargets({ bookings, managers, logs, now });
-  const eligibleIds = [...new Set(targets.map((target) => target.bookingId))];
+  // Mode push saja: cukup satu log push per booking; log WA tidak akan pernah ada.
+  const pushOnly = !(deps?.whatsappEnabled ?? staffAlertWhatsAppEnabled());
+  const targets = pushOnly ? [] : selectStaffAlertRecoveryTargets({ bookings, managers, logs, now });
+  const eligibleIds = pushOnly
+    ? selectStaffPushRecoveryBookings({ bookings, logs, now })
+    : [...new Set(targets.map((target) => target.bookingId))];
   let invoked = 0;
   let failed = 0;
   for (const bookingId of eligibleIds) {
@@ -132,7 +140,7 @@ export async function recoverStaffBookingAlerts(
 
   if (eligibleIds.length > 0) {
     console.info(
-      `[recover-staff-booking-alerts] checked=${bookings.length} eligible=${eligibleIds.length} targets=${targets.length} invoked=${invoked} failed=${failed}`,
+      `[recover-staff-booking-alerts] checked=${bookings.length} eligible=${eligibleIds.length} targets=${pushOnly ? eligibleIds.length : targets.length} invoked=${invoked} failed=${failed}`,
     );
   }
 

@@ -61,6 +61,7 @@ import {
 } from "@/admin/functions/whatsapp.functions";
 import { getAiLabConfig, formatAgentBadge, type AiLabConfig } from "@/admin/modules/ai-lab/ai-lab.functions";
 import { supabase } from "@/integrations/supabase/client";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
 import { WA_KEYBOARD_TEXT_PROPS } from "./wa-keyboard";
 import { useRealtimeInvalidate } from "@/admin/hooks/use-realtime-invalidate";
 import { isLegacyReactionBubble, summarizeReactions } from "@/services/wa-reactions";
@@ -99,6 +100,8 @@ import {
 } from "@/services/wa-outbound-attachment";
 import { ReplyComposer } from "@/admin/modules/whatsapp/wa-reply-composer";
 import { canSendBrochure } from "@/admin/modules/whatsapp/wa-brochure-send";
+import { canSendThreadInvoice } from "@/admin/modules/whatsapp/wa-invoice-message";
+import { SendInvoiceDialog } from "@/admin/modules/whatsapp/wa-send-invoice-dialog";
 import {
   isWaChatFixtureRequest,
   waChatFixtureThread,
@@ -389,11 +392,13 @@ export function WhatsAppPage({
   const sendBrochureFn = useServerFn(sendBrochure);
   const [brochureSending, setBrochureSending] = useState(false);
   const brochureInflight = useRef(false);
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
   const markReadFn = useServerFn(markRead);
   const pinFn = useServerFn(togglePinned);
 
   const aiModeFn = useServerFn(setAiMode);
   const simulateFn = useServerFn(simulateInbound);
+  const canDeleteThread = useStaffAccess().data === "full";
   const deleteFn = useServerFn(deleteThread);
   const trainingFn = useServerFn(setTrainingExample);
   const updateSummaryFn = useServerFn(updateChatSummary);
@@ -578,6 +583,10 @@ export function WhatsAppPage({
   // benar-benar dibuka; dulu thread pertama ikut diunduh & ditandai terbaca walau
   // yang tampil daftar.
   const current = activeId ?? (isDesktop ? (filteredThreads[0]?.id ?? null) : null);
+
+  useEffect(() => {
+    setInvoiceOpen(false);
+  }, [current]);
 
   const threadOptions = threadQueryOptions(current ?? "", isDesktop);
   const { data: thread, isPending: threadPending, dataUpdatedAt: threadUpdatedAt } = useQuery({
@@ -1309,6 +1318,7 @@ export function WhatsAppPage({
                     </>
                   )}
                 </Button>
+                {canDeleteThread && (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1322,6 +1332,7 @@ export function WhatsAppPage({
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
+                )}
               </div>
             </header>
 
@@ -1365,7 +1376,20 @@ export function WhatsAppPage({
               fileAccept={WA_FILE_INPUT_ACCEPT}
               onSendBrochure={onSendBrochure}
               brochureSending={brochureSending}
+              onSendInvoice={() => setInvoiceOpen(true)}
+              invoiceDisabled={!canSendThreadInvoice({ hasThread: !!current, metaWindowClosed, sending: false })}
             />
+            {current && (
+              <SendInvoiceDialog
+                threadId={current}
+                open={invoiceOpen}
+                onOpenChange={setInvoiceOpen}
+                onSent={() => {
+                  void qc.invalidateQueries({ queryKey: ["wa-thread", current] });
+                  void qc.invalidateQueries({ queryKey: ["wa-threads"] });
+                }}
+              />
+            )}
           </>
         ) : (
           <div className="flex flex-1 items-center justify-center">

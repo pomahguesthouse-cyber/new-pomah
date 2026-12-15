@@ -1,0 +1,25 @@
+# Manager authorization and data visibility
+
+- [x] Diagnose live role/RLS, use the existing property, assign the missing manager role without creating another account.
+- [x] Add server guards, restricted manager database policies, protected RPCs and safe invoice property reads.
+- [ ] Verify manager reads and forbidden actions safely, run related/full regressions, and commit. No publish if tests fail.
+
+# Jawaban pengembalian kunci saat check-out
+
+- [x] Tambahkan FAQ deterministik, pengecualian check-in/komplain/multi-intent, dan prompt Front Office yang sinkron.
+- [x] Jalankan regresi kunci serta lima rangkaian tes terkait, lalu commit tanpa deploy.
+
+# Perbaikan chatbot 11 Desember 2026
+
+- [x] Pisahkan fasilitas make up dari pengunjung dan layanan kamar dari ketersediaan; booking aktif mendapat jawaban hati-hati dan push staf; 13 tes terkait exit 0, tanpa deploy.
+
+- [x] Pertahankan daftar kamar untuk pertanyaan ketersediaan dan hasil tool.
+- [x] Konfirmasi daftar tunggu tanpa menarik janji sebelumnya.
+- [x] Pisahkan pernyataan sudah bayar dari FAQ DP; minta bukti dan push staf.
+- [x] Tambahkan dan jalankan regresi baru serta tes terkait (12 tes, seluruh exit code 0).
+
+# Model ringkasan hemat kredit
+
+- [x] Selaraskan default ringkasan otomatis, cron, dan manual ke Flash-Lite yang tersedia, tanpa mengganti model balasan tamu.
+- [x] Jalankan regresi konfigurasi, transport, dan ringkasan; seluruh test:wa-refactor exit 0.
+- [x] Ukur perbandingan kredit dengan prompt ringkasan identik: sampel terkontrol hemat 62,6%, kedua model 3/3 valid; produksi belum diukur. Bukti dan batasan di docs/wa-summary-cost-measurement.md.

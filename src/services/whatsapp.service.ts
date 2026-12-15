@@ -46,13 +46,3 @@ export async function sendWhatsAppMessage(
 ): Promise<SendResult> {
   return asSendResult(await sendMetaMessage(phone, message, fileUrl, filename, hint?.mediaType));
 }
-
-/** Meta connector has no read-receipt API here. Best-effort no-op. */
-export async function markWaSeen(_token: string, _phone: string): Promise<void> {}
-
-/** Meta connector has no typing indicator here. Best-effort no-op. */
-export async function setWaTyping(
-  _token: string,
-  _phone: string,
-  _value: boolean,
-): Promise<void> {}

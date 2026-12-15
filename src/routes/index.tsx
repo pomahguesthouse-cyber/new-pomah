@@ -1,12 +1,16 @@
+import { PromoSection } from "@/public/components/promo-section";
+import { roomSpecLabel } from "@/public/lib/room-spec-label";
+import { compactPlaceLocation } from "@/public/lib/city-guide";
 // LOCKED: Halaman utama "/" WAJIB merender landing Pomah Guesthouse.
 // JANGAN mengganti file ini dengan landing lain (mis. Baboo / template generik)
 // kecuali diminta eksplisit oleh pemilik. Lihat mem://constraints/homepage-pomah-lock.
+import { effectivePublicRate, struckStandardRate } from "@/public/lib/today-rate";
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { buildStorageImageUrl, buildStorageImageSrcSet, heroPreloadLinks } from "@/lib/storage-image";
+import { buildStorageImageUrl, buildStorageImageSrcSet } from "@/lib/storage-image";
 import { mountCustomHead } from "@/public/lib/defer-analytics";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -77,25 +81,20 @@ const BookingDialog = lazy(() =>
 );
 import { BrandLogo, PomahNav, PomahFooter, HeroSlider, PbZone } from "@/public/components/public-shell";
 import { GuideTextLinks, exploreHrefForName } from "@/public/components/guide-links";
-import { AreaNeedsSection } from "@/public/components/area-needs";
-import type { IndexableLandingLink } from "@/public/lib/lp-dynamic";
-import { cardIntroForName, omitPublicHotWaterAmenities, publicRoomBlurb } from "@/public/content/approved-seo";
+import { APPROVED_HOME, UNNES_HOME_ANCHOR, UNNES_LP_PATH, cardIntroForName, omitPublicHotWaterAmenities, publicRoomBlurb } from "@/public/content/approved-seo";
 import { filterPublicExploreEvents } from "@/lib/explore-event-date";
 import { DateRangePickerID } from "@/public/components/lazy-public-widgets";
 
 export const Route = createFileRoute("/")({
   loader: async () => {
-    const { loadCityGuidePlaces } = await import("@/public/lib/city-guide.server");
-    const { listIndexableLandingPages } = await import("@/public/lib/landing-catalog.server");
-    const [site, guidePlaces, reviews, areaPages] = await Promise.all([
+    const [site, guidePlaces, reviews] = await Promise.all([
       getPublicSiteData(),
-      loadCityGuidePlaces(),
+      import("@/public/lib/city-guide.server").then((m) => m.loadCityGuidePlaces()),
       getGoogleReviews().catch(
         (): GoogleReviewsResult => ({ rating: null, total: null, reviews: [], status: "ERROR" }),
       ),
-      listIndexableLandingPages().catch(() => [] as IndexableLandingLink[]),
     ]);
-    return { ...site, guidePlaces, reviews, areaPages };
+    return { ...site, guidePlaces, reviews };
   },
   // Data property + room types jarang berubah; cache 1 jam mengurangi
   // beban server dan mempercepat navigasi balik ke home.
@@ -141,7 +140,9 @@ export const Route = createFileRoute("/")({
         ...(useShareImage ? shareOgImageTags() : []),
         ...canonical.meta,
       ],
-      links: [...canonical.links, ...heroPreloadLinks(heroImageRaw)],
+      // Hero preload is registered once in PublicShell (preloadHeroLcp);
+      // a second head copy only duplicated the <link rel=preload> tags.
+      links: [...canonical.links],
     };
   },
   component: PomahHome,
@@ -339,7 +340,7 @@ export function PomahHomeView({
     [];
 
   const destinationItems = (exploreCfg.destinations ?? []).map((d: any) => ({
-    date: d.nearby_distance || d.address || "",
+    date: compactPlaceLocation({ address: d.address, distanceFromPomah: d.nearby_distance }),
     category: "Wisata",
     title: d.name,
     excerpt: cardIntroForName(d.name, d.desc ?? ""),
@@ -349,7 +350,7 @@ export function PomahHomeView({
   }));
 
   const culinaryItems = (exploreCfg.culinary ?? []).map((c: any) => ({
-    date: c.address || "",
+    date: compactPlaceLocation({ address: c.address, distanceFromPomah: c.nearby_distance }),
     category: c.category ? `Kuliner • ${c.category}` : "Kuliner",
     title: c.name,
     excerpt: cardIntroForName(c.name, c.desc ?? ""),
@@ -535,10 +536,13 @@ export function PomahHomeView({
     return rooms.map((rt: any) => {
       const rateInfo = resolvedRates[rt.id];
       if (rateInfo) {
+        // Tanggal dipilih: harga tanggal itu menggantikan harga hari ini.
         return {
           ...rt,
           base_rate: rateInfo.base_rate,
           extrabed_rate: rateInfo.extrabed_rate,
+          today_rate: null,
+          standard_rate: null,
         };
       }
       return rt;
@@ -677,6 +681,7 @@ export function PomahHomeView({
                       emptyValue={1}
                       value={guests}
                       onValueChange={setGuests}
+                      aria-label="Jumlah tamu"
                       className="h-11 w-full rounded-md border border-stone-200 bg-background py-0 pl-8 pr-3 text-xs shadow-none outline-none focus-visible:ring-amber-500 md:h-10 md:pl-9 md:pr-4 md:text-sm"
                     />
                   </div>
@@ -700,6 +705,17 @@ export function PomahHomeView({
           </div>
         </PbZone>
       )}
+
+      <section className="mx-auto max-w-3xl px-6 pb-4 pt-10 md:pt-14" aria-label="Tentang Pomah Guesthouse">
+        <p className="text-base leading-relaxed text-stone-700 md:text-lg">{APPROVED_HOME.intro}</p>
+        <p className="mt-4 text-base leading-relaxed text-stone-700 md:text-lg">
+          Datang untuk wisuda UNNES? Lihat{" "}
+          <a href={UNNES_LP_PATH} className="font-semibold text-amber-800 hover:underline">
+            {UNNES_HOME_ANCHOR}
+          </a>
+          .
+        </p>
+      </section>
 
       {cfg.sectionOrder.map((key) => (
         <Fragment key={key}>{renderHomeSection(key)}</Fragment>
@@ -730,13 +746,6 @@ export function PomahHomeView({
         }}
       />
 
-      <AreaNeedsSection
-        pages={
-          (
-            initialData as { areaPages?: IndexableLandingLink[] } | undefined
-          )?.areaPages ?? []
-        }
-      />
       <GuideTextLinks places={guidePlaces} />
 
       <PomahFooter name={propertyName} property={property} rooms={rooms} />
@@ -933,6 +942,7 @@ export function PomahHomeView({
         );
       case "rooms":
         return (
+          <>
           <PbZone id="carousel" label="Our Room" pb={pb} layout={cfg.sectionLayouts?.carousel}>
             <section
               id="rooms"
@@ -1059,6 +1069,8 @@ export function PomahHomeView({
               </div>
             </section>
           </PbZone>
+          <PromoSection compact whatsappNumber={property?.whatsapp_number} />
+          </>
         );
       case "facilities": {
         const fac = cfg.facilities;
@@ -1528,6 +1540,11 @@ function NewsEventSlider({ items }: { items: NewsEventItem[] }) {
               key={`${n.title}-${n.date}-${idx}`}
               className="shrink-0 px-2"
               style={{ width: `${100 / cardsPerView}%` }}
+              // Edge clones exist only for the seamless loop: hide them from
+              // crawlers' outline and screen readers so headings aren't duplicated.
+              {...(isLoopable && (idx < cardsPerView || idx >= cardsPerView + items.length)
+                ? { "aria-hidden": true as const, inert: true }
+                : {})}
             >
               <a
                 href={n.href || "/explore"}
@@ -1538,7 +1555,10 @@ function NewsEventSlider({ items }: { items: NewsEventItem[] }) {
                     <img
                       src={getDisplayImageUrl(n.image)}
                       alt={n.title}
+                      width={640}
+                      height={480}
                       loading="lazy"
+                      decoding="async"
                       onError={(e) => handleImageError(e, n.category.toLowerCase().includes("event") ? "event" : "news")}
                       className="h-full w-full object-cover"
                     />
@@ -1606,8 +1626,13 @@ type RoomType = {
   slug: string;
   description?: string | null;
   base_rate: number | string;
+  today_rate?: number | null;
+  standard_rate?: number | null;
   capacity?: number | null;
   size_sqm?: number | null;
+  bed_type?: string | null;
+  bedrooms?: number | null;
+  bathrooms?: number | null;
   hero_image_url?: string | null;
   extrabed_rate?: number | string | null;
   extrabed_capacity?: number | null;
@@ -2367,21 +2392,18 @@ function RoomCarousel({
                     <div>
                       <h3 className={`font-serif font-semibold text-stone-900 ${cartOpen ? "text-base" : "text-xl"}`}>{rt.name}</h3>
                       <p className={`mt-1 font-mono uppercase tracking-wider text-stone-400 ${cartOpen ? "text-[9px]" : "text-[11px]"}`}>
-                        {[
-                          rt.capacity && `${rt.capacity} TAMU`,
-                          rt.size_sqm && `${rt.size_sqm} M²`,
-                          (rt as any).bed_type,
-                        ]
-                           .filter(Boolean)
-                           .join(" · ")}
+                        {roomSpecLabel(rt)}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
                       <p className={cartOpen ? "text-[9px] text-stone-400" : "text-[10px] text-stone-400"}>
                         {usingDateFilter ? "Harga" : "Harga Hari Ini"}
                       </p>
+                      {struckStandardRate(rt) != null && (
+                        <span className="block text-stone-400 line-through">{formatIDR(Number(struckStandardRate(rt)), "text-xs", "font-sans tabular-nums")}</span>
+                      )}
                       <p className="text-amber-700">
-                        {formatIDR(Number(rt.base_rate), cartOpen ? "text-sm" : "text-lg", "font-sans font-bold tabular-nums")}
+                        {formatIDR(Number(effectivePublicRate(rt) ?? 0), cartOpen ? "text-sm" : "text-lg", "font-sans font-bold tabular-nums")}
                       </p>
                     </div>
                   </div>

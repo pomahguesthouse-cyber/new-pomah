@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { embedTrainingExample } from "@/ai/training-rag.service";
 import { loadTrainingAiConfig } from "@/services/training-ai-config";
@@ -21,7 +21,7 @@ async function reembedTrainingExampleAsync(logId: string): Promise<void> {
 }
 
 export const listConversationLogs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({ rating: z.enum(["all", "good", "bad", "unrated"]).default("all") })
@@ -41,7 +41,7 @@ export const listConversationLogs = createServerFn({ method: "GET" })
   });
 
 export const rateConversationLog = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -75,7 +75,7 @@ export const rateConversationLog = createServerFn({ method: "POST" })
  * future answers; rejected ones are kept as negative examples.
  */
 export const saveTrainingExample = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -104,7 +104,7 @@ export const saveTrainingExample = createServerFn({ method: "POST" })
   });
 
 export const deleteConversationLog = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase
@@ -116,7 +116,7 @@ export const deleteConversationLog = createServerFn({ method: "POST" })
   });
 
 export const updateConversationLog = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -146,7 +146,7 @@ export const updateConversationLog = createServerFn({ method: "POST" })
   });
 
 export const exportTrainingData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await context.supabase
       .from("ai_conversation_logs")
@@ -162,7 +162,7 @@ export const exportTrainingData = createServerFn({ method: "GET" })
  * `embedding IS NULL`. Berhenti setelah `maxRows` agar request tidak timeout.
  */
 export const backfillTrainingEmbeddings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ maxRows: z.number().int().min(1).max(200).default(50) }).parse(d ?? {}),
   )

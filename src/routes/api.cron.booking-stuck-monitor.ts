@@ -13,7 +13,7 @@ import { runBookingStuckMonitor } from "@/services/booking-stuck-monitor";
  * menghitung pengiriman yang benar-benar sukses.
  *
  * Akses: tidak ada secret — sama dengan endpoint cron lain di project
- * ini (drain-wa-queue, run-article-schedules) yang hanya menjalankan
+ * ini (drain-wa-queue, expire-bookings) yang hanya menjalankan
  * pekerjaan internal berdasarkan data DB, tidak ada vektor input dari luar.
  */
 

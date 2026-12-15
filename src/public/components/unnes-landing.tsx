@@ -11,7 +11,7 @@ import {
   Wifi,
   Wind,
 } from "lucide-react";
-import { APPROVED_LANDINGS, APPROVED_LP, formatRupiah, type ApprovedLandingContent } from "@/public/content/approved-seo";
+import { APPROVED_LANDINGS, APPROVED_LP, fillRoomPrices, type ApprovedLandingContent } from "@/public/content/approved-seo";
 import { HeroSlider } from "@/public/components/public-shell";
 import type { HomepageConfig } from "@/admin/modules/homepage/homepage.config";
 import { buildStorageImageUrl } from "@/lib/storage-image";
@@ -50,11 +50,29 @@ const FACILITY_ICONS = [Wifi, Wind, Car, Utensils, Building2, Clock] as const;
 
 type LandingRoom = SchemaRoom & { hero_image_url?: string | null };
 
-/** Live "mulai" price from room_types.base_rate; approved copy is the fallback. */
-function roomPrice(href: string, fallback: string, rooms?: LandingRoom[] | null): string {
+function liveRate(slug: string, rooms?: LandingRoom[] | null): unknown {
+  const found = rooms?.find((room) => room.slug === slug) as { base_rate?: unknown; today_rate?: unknown } | undefined;
+  return found?.today_rate ?? found?.base_rate;
+}
+
+function rateLookup(rooms?: LandingRoom[] | null) {
+  return (slug: string) => {
+    const value = liveRate(slug, rooms);
+    return typeof value === "number" || typeof value === "string" ? value : null;
+  };
+}
+
+/** Harga "mulai" live (today_rate ?? base_rate); null bila tidak tersedia (tanpa angka cadangan). */
+function roomPrice(href: string, priceCopy: string, rooms?: LandingRoom[] | null): string | null {
   const slug = href.replace(/^\/rooms\//, "").replace(/\/$/, "");
-  const rate = Number((rooms?.find((room) => room.slug === slug) as { base_rate?: unknown } | undefined)?.base_rate);
-  return Number.isFinite(rate) && rate > 0 ? `${formatRupiah(rate)}/malam` : fallback;
+  const text = fillRoomPrices(priceCopy.replace(/\{harga:[a-z0-9_-]+\}/g, `{harga:${slug}}`), rateLookup(rooms));
+  return /Rp\d/.test(text) ? text : null;
+}
+
+/** Isi harga live di jawaban FAQ; frasa harga dihapus bila harga tidak tersedia. */
+function faqsWithLiveRates(faqs: FaqItem[], rooms?: LandingRoom[] | null): FaqItem[] {
+  const lookup = rateLookup(rooms);
+  return faqs.map((faq) => ({ ...faq, answer: fillRoomPrices(faq.answer, lookup) }));
 }
 
 function roomImage(href: string, rooms?: LandingRoom[] | null) {
@@ -93,13 +111,14 @@ export function UnnesLanding({
   const isUnnes = page.slug === APPROVED_LP.slug;
   const waDigits = String(property?.whatsapp_number || "6285190986169").replace(/\D/g, "") || "6285190986169";
   const waHref = `https://wa.me/${waDigits}`;
+  const faqs = faqsWithLiveRates(page.faq as FaqItem[], rooms);
   const graph = approvedLandingGraph({
     path: `/lp/${page.slug}`,
     breadcrumbName: page.breadcrumbName,
     rooms,
     property,
     reviews,
-    faqs: page.faq as FaqItem[],
+    faqs,
   });
   const heroConfig: HomepageConfig["hero"] | null = hero
     ? {
@@ -239,10 +258,12 @@ export function UnnesLanding({
                             </a>
                           </h3>
                         </div>
-                        <div className="shrink-0 text-right">
-                          <p className="text-[11px] font-medium text-stone-400">Harga mulai dari</p>
-                          <p className="text-lg font-bold text-amber-700">{roomPrice(room.href, room.price, rooms)}</p>
-                        </div>
+                        {roomPrice(room.href, room.price, rooms) ? (
+                          <div className="shrink-0 text-right">
+                            <p className="text-[11px] font-medium text-stone-400">Harga mulai dari</p>
+                            <p className="text-lg font-bold text-amber-700">{roomPrice(room.href, room.price, rooms)}</p>
+                          </div>
+                        ) : null}
                       </div>
                       <dl className="mt-3 grid grid-cols-2 gap-3 border-t border-stone-100 pt-3 text-sm">
                         <div>
@@ -343,7 +364,7 @@ export function UnnesLanding({
           <SectionHeading>{page.faqTitle}</SectionHeading>
           <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(graph) }} />
           <dl className="mt-8 space-y-4">
-            {page.faq.map((item) => (
+            {faqs.map((item) => (
               <div key={item.question} className="rounded-2xl border border-stone-200 bg-white px-5 py-4 shadow-sm">
                 <dt className="font-semibold text-stone-900">{item.question}</dt>
                 <dd className="mt-1 text-sm leading-relaxed text-stone-600 md:text-base">{item.answer}</dd>

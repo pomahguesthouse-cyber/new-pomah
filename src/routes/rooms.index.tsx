@@ -1,3 +1,4 @@
+import { roomSpecLabel } from "@/public/lib/room-spec-label";
 /**
  * /rooms — daftar tipe kamar (SSR). Target item breadcrumb "Kamar" di halaman
  * kamar dan masuk sitemap. Harga = room_types.base_rate (sumber kebenaran).
@@ -13,9 +14,12 @@ type ListedRoom = {
   name: string | null;
   slug: string | null;
   base_rate: number | string | null;
+  today_rate?: number | null;
   capacity: number | null;
   size_sqm: number | null;
   bedrooms?: number | null;
+  bathrooms?: number | null;
+  bed_type?: string | null;
   hero_image_url?: string | null;
 };
 
@@ -77,7 +81,7 @@ function RoomsIndexPage() {
         <div className="mt-10 grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
           {rooms.map((room) => {
             const href = `/rooms/${room.slug}`;
-            const price = roomsIndexPriceLabel(room.base_rate);
+            const price = roomsIndexPriceLabel(room.today_rate ?? room.base_rate);
             return (
               <article key={room.id} className="flex h-full flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm transition hover:shadow-xl">
                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-amber-50">
@@ -120,6 +124,9 @@ function RoomsIndexPage() {
                       <dd className="text-stone-700">{room.size_sqm ? `${room.size_sqm} m²` : "-"}</dd>
                     </div>
                   </dl>
+                  {roomSpecLabel(room) && (
+                    <p className="mt-2 text-xs text-stone-500">{roomSpecLabel(room)}</p>
+                  )}
                   <a href={href} className="mt-5 inline-flex items-center justify-center rounded-full border border-amber-700 px-4 py-2 text-sm font-semibold text-amber-800 transition hover:bg-amber-700 hover:text-white">
                     Lihat kamar
                   </a>

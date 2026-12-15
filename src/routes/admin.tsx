@@ -1,7 +1,10 @@
 import { useEffect } from "react";
-import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
+import { createFileRoute, Outlet, redirect, useNavigate, useRouterState } from "@tanstack/react-router";
 import { AdminShell } from "@/admin/components/admin-shell";
 import { supabase } from "@/integrations/supabase/client";
+import { Button } from "@/components/ui/button";
+import { canOpenAdminPath } from "@/admin/lib/staff-access";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
 import {
   clearAdminAssignFlag,
   clearStaffSessionHint,
@@ -94,6 +97,16 @@ export const Route = createFileRoute("/admin")({
  * Supabase RLS.
  */
 function AdminLayout() {
+  // Gerbang tampilan berdasarkan role; penegakan izin tetap di server dan database.
+  const fixture = isPbFixtureRequest() || isCalendarFixtureRequest() || isWaChatFixtureRequest();
+  const path = useRouterState({ select: (s) => s.location.pathname });
+  const navigate = useNavigate();
+  const { data: staffAccess } = useStaffAccess();
+  const blockedPath = !fixture && staffAccess === "manager" && !canOpenAdminPath("manager", path);
+  useEffect(() => {
+    if (blockedPath) void navigate({ to: "/admin", replace: true });
+  }, [blockedPath, navigate]);
+
   useEffect(() => {
     if (isPbFixtureRequest() || isCalendarFixtureRequest() || isWaChatFixtureRequest()) return;
     let cancelled = false;
@@ -203,9 +216,36 @@ function AdminLayout() {
     };
   }, []);
 
+  if (!fixture && !staffAccess) return <p className="p-6 text-sm text-muted-foreground">Memeriksa akses…</p>;
+  if (!fixture && staffAccess === "none") return <NoStaffAccess />;
+  if (blockedPath) return null;
+
   return (
     <AdminShell>
       <Outlet />
     </AdminShell>
+  );
+}
+
+function NoStaffAccess() {
+  const signOut = () => {
+    void supabase.auth.signOut().finally(() => {
+      clearStaffSessionHint();
+      window.location.assign("/login");
+    });
+  };
+  return (
+    <main className="flex min-h-dvh items-center justify-center bg-background p-6">
+      <div className="max-w-sm space-y-4 text-center">
+        <h1 className="text-xl font-semibold text-foreground">Akun belum memiliki akses</h1>
+        <p className="text-sm text-muted-foreground">
+          Akun ini belum terdaftar sebagai tim Pomah Guesthouse. Hubungi admin untuk meminta akses,
+          lalu masuk kembali.
+        </p>
+        <Button variant="outline" onClick={signOut}>
+          Keluar
+        </Button>
+      </div>
+    </main>
   );
 }

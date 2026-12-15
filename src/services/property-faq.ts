@@ -24,6 +24,7 @@ import {
   buildPaymentPolicyAnswer,
   findMentionedRooms,
   isGuestPaymentQuestion,
+  isGuestCompletedPaymentStatement,
   parseStayNightsFromMessage,
   type FacilityRoom,
 } from "@/ai/state-machine/booking-inline-answers";
@@ -33,12 +34,19 @@ import { buildRoomSharingReply } from "@/services/room-sharing-policy";
 import { detectFacilityTopic } from "@/services/room-facility-kb";
 import { findNearbyCategory, formatNearbyReply } from "./nearby-places";
 import { buildRoomComparisonReply, isRoomComparisonQuestion } from "./room-comparison";
+import {
+  planGuestArrivalTurn,
+  type ArrivalStaffAlert,
+  type PendingStaffCheck,
+} from "./wa-autoreply/arrival-time-request";
 
 export interface PropertyFaqReply {
   reply: string;
   intent: string;
   /** Pertanyaan fasilitas umum: kirim brosur bersama teks ini. */
   sendBrochure?: boolean;
+  /** Diisi bila balasan menjanjikan konfirmasi tim dan alert belum terkirim. */
+  staffAlert?: ArrivalStaffAlert | null;
 }
 
 export interface PropertyFaqInput {
@@ -51,6 +59,17 @@ export interface PropertyFaqInput {
   /** Nama tamu lama terverifikasi dari tabel guests (bukan display name mentah). */
   guestName?: string;
   mode: "early" | "late";
+  /** Konfirmasi staf yang masih terbuka. Terima kasih tidak boleh menutupnya. */
+  pendingStaffCheck?: PendingStaffCheck | null;
+  /** Kamar yang sudah ditawarkan di turn sebelumnya. */
+  offeredRoom?: string | null;
+  /** Jam acuan untuk uji regresi. Default: sekarang. */
+  now?: Date;
+  /**
+   * true bila jalur ketersediaan sudah dapat kesempatan. Pesan "kamar ready
+   * + jam" baru dijawab di sini kalau ketersediaan tidak menghasilkan balasan.
+   */
+  availabilityAttempted?: boolean;
 }
 
 // ─── Guard patterns ──────────────────────────────────────────────────────────
@@ -61,7 +80,39 @@ export const FAQ_BLOCK_RE =
 
 /** Sinyal komplain/kerusakan — template FAQ dilarang menjawab keluhan. */
 export const COMPLAINT_SIGNAL_RE =
-  /\b(rusak|mati|lemot|lambat|putus|bocor|kotor|bau|berisik|bising|tidak bisa|ga bisa|gak bisa|nggak bisa|gabisa|g bisa|gbs|error|eror|bermasalah|komplain|keluhan|kecewa|baret|lecet|hilang|kemalingan|denda)\b/i;
+  /\b(rusak|patah|mati|lemot|lambat|putus|bocor|kotor|bau|berisik|bising|tidak bisa|ga bisa|gak bisa|nggak bisa|gabisa|g bisa|gbs|error|eror|bermasalah|komplain|keluhan|kecewa|baret|lecet|hilang|kemalingan|denda)\b/i;
+
+const KEY_RETURN_ACTION = String.raw`(?:taruh|taro|taroh|ditaruh|naruh|simpan|tinggal|di\s*tinggal|balikin|kembalikan|dikembalikan|serahkan|kasih|titip|dimana|di\s+mana|dmn|kemana|ke\s+mana|gimana|bagaimana|where|how|leave|put|return|hand\s+in|drop\s+off)`;
+const KEY_CHECKOUT_CONTEXT = String.raw`(?:(?:check|ceck|cek)\s*[- ]?\s*out|checkout|co|keluar|pulang)`;
+
+/** Topik penarikan/pengembalian kunci; kata "terkunci" dan "dikunci" tidak cocok. */
+export const KEY_RETURN_RE = new RegExp(
+  `(?:\\b(?:kunci(?:\\s*nya)?|keys?)\\b.{0,120}\\b(?:${KEY_RETURN_ACTION}|${KEY_CHECKOUT_CONTEXT})\\b|\\b(?:${KEY_RETURN_ACTION}|${KEY_CHECKOUT_CONTEXT})\\b.{0,120}\\b(?:kunci(?:\\s*nya)?|keys?)\\b)`,
+  "i",
+);
+
+const CHECKIN_KEY_CONTEXT_RE =
+  /\b(?:(?:check|ceck|cek)\s*[- ]?\s*in|checkin|cekin|datang\s+(?:malam|pagi)|tiba\s+(?:malam|pagi)|baru\s+(?:datang|tiba|sampai))\b/i;
+const KEY_RETURN_MULTI_INTENT_RE =
+  /\b(?:late\s*(?:check|ceck|cek)\s*[- ]?\s*out|perpanjang|extend|tambah\s+malam|harga|tarif|rate|kamar\s+kosong|ada\s+kamar|booking|reservasi)\b/i;
+
+export const KEY_RETURN_REPLY =
+  "Untuk check-out, kuncinya cukup dibiarkan menempel di pintu kamar saja ya, Kak. Terima kasih sudah menginap di Pomah Guesthouse 🙏";
+
+/** Topik kunci check-out harus lolos dari KB titik check-in, termasuk saat multi-intent. */
+export function isCheckoutKeyTopic(message: string): boolean {
+  const text = String(message ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  return KEY_RETURN_RE.test(text) && !CHECKIN_KEY_CONTEXT_RE.test(text);
+}
+
+/** Hanya pertanyaan kunci saat check-out satu topik yang boleh dijawab template. */
+export function isKeyReturnQuestion(message: string): boolean {
+  const text = String(message ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  if (!isCheckoutKeyTopic(text)) return false;
+  // Tanda tanya berulang pada satu kalimat ("???") tetap satu pertanyaan.
+  if ((text.match(/\?+/g) ?? []).length >= 2) return false;
+  return !KEY_RETURN_MULTI_INTENT_RE.test(text);
+}
 
 /** Sinyal tanggal/durasi menginap — pesan begini adalah jawaban tanggal. */
 const DATE_SIGNAL_RE =
@@ -69,7 +120,10 @@ const DATE_SIGNAL_RE =
 
 /** Tanggal angka, kata relatif, atau nama hari — termasuk yang hanya resolver yang kenali (malam minggu). */
 function hasStayDateSignal(raw: string): boolean {
-  return DATE_SIGNAL_RE.test(raw) || mentionsExplicitDateSignal(raw);
+  // "04.00 - 05.00" bukan rentang tanggal. Angka jam dilepas dulu supaya
+  // "00 - 05" tidak kena pola tanggal `\d{1,2}-\d{1,2}`.
+  const withoutClocks = raw.replace(/\b\d{1,2}[.:]\d{2}\b/g, " ");
+  return DATE_SIGNAL_RE.test(withoutClocks) || mentionsExplicitDateSignal(raw);
 }
 
 /** Pertanyaan kamar mandi harus dijawab deterministik karena ini fakta bisnis tetap. */
@@ -81,7 +135,11 @@ const BATHROOM_TOPIC_RE =
  * pesan seperti ini sebagai guest_count / adults / children booking.
  */
 const VISITOR_PICKUP_TOPIC_RE =
-  /\b(keluarga|teman|saudara|rombongan|orang tua|ortu).{0,80}\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung)\b|\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung).{0,80}\b(keluarga|teman|saudara|rombongan|orang tua|ortu)\b|\b(sebelum\s+check\s*[- ]?out|sebelum\s+checkout|make\s*up|makeup|menunggu\s+di\s+kamar)\b/i;
+  /\b(keluarga|teman|saudara|rombongan|orang tua|ortu).{0,80}\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung)\b|\b(datang|dtg|jemput|menjemput|menunggu|nunggu|mampir|berkunjung).{0,80}\b(keluarga|teman|saudara|rombongan|orang tua|ortu)\b|\b(sebelum\s+check\s*[- ]?out|sebelum\s+checkout|menunggu\s+di\s+kamar)\b|\b(mua|perias|tukang\s+rias)\b.{0,80}\b(datang|dtg|masuk|ke\s+kamar)\b|\b(datang|dtg|masuk|ke\s+kamar)\b.{0,80}\b(mua|perias|tukang\s+rias)\b/i;
+
+export function isVisitorPickupTopic(message: string): boolean {
+  return VISITOR_PICKUP_TOPIC_RE.test(String(message ?? "").toLowerCase());
+}
 
 /**
  * Tamu berencana datang ke lokasi untuk survey/lihat kamar. Jangan dianggap
@@ -89,6 +147,30 @@ const VISITOR_PICKUP_TOPIC_RE =
  */
 const VISIT_SURVEY_TOPIC_RE =
   /\b(?:nanti\s+)?(?:pagi|siang|sore|malam)?\s*(?:ini)?\s*(?:saya|kami|aku|kita)?\s*(?:akan|mau|ingin|rencana|kemungkinan)?\s*(?:ke|datang\s+ke|dtg\s+ke|menuju\s+ke)\s+(?:lokasi|penginapan|pomah|guesthouse|gh)\b|\b(?:survey|survei|lihat\s+kamar|cek\s+kamar|lihat\s+lokasi|cek\s+lokasi|mampir\s+ke\s+lokasi|datang\s+survey|datang\s+survei)\b/i;
+
+/**
+ * Tamu minta titik/share lokasi, termasuk ejaan chat yang tidak baku.
+ * "Nt minta sharelooknya kak" = nanti minta share lokasinya (22 Nov 2026).
+ * Bukan pertanyaan "kode booking dimana" / rekening.
+ */
+export function isLocationShareRequest(message: string): boolean {
+  const text = message.toLowerCase().replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (
+    /\b(kode|booking(?:nya)?|reservasi(?:nya)?|pesanan(?:nya)?|invoice(?:nya)?|rekening|norek|no\.?\s*rek|pembayaran|bayar(?:nya)?|transfer(?:nya)?|tagihan(?:nya)?)\b/i.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  if (/\bshare\s*l(?:ook|ok|oc)(?:asi)?(?:nya)?\b/i.test(text)) return true;
+  if (/\b(?:kirim(?:kan)?|minta|kasih(?:in|kan)?|kasi)\s+(?:share\s*)?(?:lokasi|maps?|google\s*maps|pin|titik)(?:nya)?\b/i.test(text)) return true;
+  if (/\btitik\s+lokasi(?:nya)?\b/i.test(text)) return true;
+  if (/\b(?:share|kirim(?:kan)?)\s+(?:pin|titik)(?:\s+lokasi(?:nya)?)?\b/i.test(text)) return true;
+  if (/\bgoogle\s*maps(?:nya)?\b/i.test(text)) return true;
+  if (/\b(?:minta|share|kirim(?:kan)?|kasih(?:in|kan)?)\s+maps?(?:nya)?\b/i.test(text)) return true;
+  return false;
+}
 
 /** Filler ekor: "kak", "min", "yaa", "dong", dst. — boleh berulang. */
 const FILLER = "(?:\\s+(?:kak|kakak|ka|min|admin|pak|bu|y+a+h?|dong|banget|banyak|deh|nih|loh|lho))*";
@@ -251,6 +333,9 @@ export function isArrivedNobodyOnDuty(raw: string): boolean {
 export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply | null {
   const raw = input.message.toLowerCase().replace(/\s+/g, " ").trim();
   if (!raw) return null;
+  if (isGuestCompletedPaymentStatement(raw)) return null;
+  const checkoutKeyTopic = isCheckoutKeyTopic(raw);
+  const keyReturnQuestion = isKeyReturnQuestion(raw);
 
   // Aturan satu kamar (suami-istri / keluarga / teman sesama jenis) dijawab
   // sebelum FAQ_BLOCK dan sebelum batas 260 karakter. Pesan seperti
@@ -263,7 +348,8 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
 
   // WiFi password, dapur/alat masak, handuk, hairdryer, titik check-in dijawab
   // dari knowledge base fasilitas (room-facility-kb), bukan template di sini.
-  if (detectFacilityTopic(raw)) return null;
+  // Pertanyaan kunci saat check-out bukan pertanyaan titik check-in.
+  if (detectFacilityTopic(raw) && !checkoutKeyTopic) return null;
 
   // Tamu sudah tiba & tidak ada yang jaga → arahkan ke bel di pintu masuk.
   // Sebelum COMPLAINT_SIGNAL ("gak bisa masuk") dan FAQ_BLOCK ("tamu", "check in").
@@ -288,6 +374,13 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
   }
 
   if (COMPLAINT_SIGNAL_RE.test(raw)) return null;
+
+  // Kunci yang ditinggal saat check-out tidak perlu diserahkan ke resepsionis.
+  // Kandidat yang ternyata check-in/multi-intent dikembalikan ke AI utuh.
+  if (KEY_RETURN_RE.test(raw)) {
+    if (!keyReturnQuestion) return null;
+    return { reply: KEY_RETURN_REPLY, intent: "faq_key_return" };
+  }
 
   // Guard khusus: keluarga/teman yang datang menjemput atau menunggu sebentar
   // sebelum check-out adalah PENGUNJUNG, bukan penambahan tamu menginap.
@@ -351,7 +444,31 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
     };
   }
 
-  if (input.mode === "early" && FAQ_BLOCK_RE.test(raw)) return null;
+  // Jam datang / early check-in operasional (cekin pukul 04.00, check-in pagi
+  // ini, datang jam …). Sebelum blocklist "check-in"/"kamar" dan sebelum
+  // cabang tarif per jam, supaya permintaan hari ini tidak dijanjikan bisa
+  // atau dikenai biaya yang tidak diminta.
+  const arrivalPlan = planGuestArrivalTurn({
+    message: input.message,
+    property: input.property,
+    now: input.now,
+    pending: input.pendingStaffCheck ?? null,
+    offeredRoom: input.offeredRoom ?? input.pendingStaffCheck?.room ?? null,
+    availabilityAttempted: input.availabilityAttempted === true,
+  });
+  if (arrivalPlan.applies && arrivalPlan.reply && arrivalPlan.intent) {
+    return {
+      reply: arrivalPlan.reply,
+      intent: arrivalPlan.intent,
+      staffAlert: arrivalPlan.alert,
+    };
+  }
+
+  const standardCheckoutTimeQuestion =
+    /\b(?:jam|waktu|pukul)\b/i.test(raw) &&
+    /\b(?:(?:check|ceck|cek)\s*[- ]?\s*out|checkout)\b/i.test(raw) &&
+    !hasStayDateSignal(raw);
+  if (input.mode === "early" && FAQ_BLOCK_RE.test(raw) && !standardCheckoutTimeQuestion) return null;
   // ≥2 pertanyaan dalam satu pesan ("Lokasi dimana? Ke UNNES jauh?") — branch
   // template hanya menjawab satu topik dan menelan sisanya. Serahkan ke AI.
   if ((raw.match(/\?/g) ?? []).length >= 2) return null;
@@ -418,7 +535,8 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
 
   // — Alamat / lokasi —
   if (
-    /\b(alamat|lokasi|dimana|di mana|dmn|maps?|map|lokasinya|rute|arah|arahan|posisi|google maps)\b/i.test(raw) &&
+    (isLocationShareRequest(raw) ||
+      /\b(alamat|lokasi|dimana|di mana|dmn|maps?|map|lokasinya|rute|arah|arahan|posisi|google maps)\b/i.test(raw)) &&
     !/\b(kode|booking(?:nya)?|reservasi(?:nya)?|pesanan(?:nya)?|invoice(?:nya)?|rekening|norek|no\.?\s*rek|pembayaran|bayar(?:nya)?|transfer(?:nya)?|tf|dp|lunas|pelunasan|tagihan(?:nya)?|nota|bukti|kwitansi|kuitansi|voucher|qris)\b/i.test(raw)) {
     const mapsLink =
       mapUrl ||

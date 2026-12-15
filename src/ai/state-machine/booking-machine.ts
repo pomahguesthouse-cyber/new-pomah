@@ -9,11 +9,21 @@ import { runDeferred } from "@/lib/cf-context";
 import { getDailyRatesForRange, resolveRoomNightlyRates } from "@/services/pricing/daily-rate.service";
 import { formatNightlyBreakdownLines, hasVaryingRates } from "@/services/pricing/price-quote";
 import { mentionsPayAtCheckin, requiresFullPayment } from "@/lib/deposit-policy";
+import { buildBookingCreatedGuestReply } from "@/lib/guest-payment-copy";
+import { buildPropertyFaqReply, isLocationShareRequest } from "@/services/property-faq";
 import { capAvailabilityWithStopSell } from "@/services/pricing/stop-sell-availability";
 import { getSubmittedBookingForm, type BookingFormSubmission } from "@/services/booking-form.service";
 import type { RoomTypeRow } from "@/ai/context-builder";
 import type { ToolContext } from "@/tools/types";
-import { extractAllSlots, getMissingSlots, formatPartialBookingSummary, TRAILING_FILLER_RE } from "./flexible-slot-extractor";
+import {
+  extractAllSlots,
+  extractGuestNameFromMessage,
+  formatPartialBookingSummary,
+  getMissingSlots,
+  isEchoedBookingTemplate,
+  isTemplateGuestName,
+  sanitizeGuestNameLine,
+} from "./flexible-slot-extractor";
 import { buildPaymentPolicyAnswer, isGuestPaymentQuestion } from "./booking-inline-answers";
 import {
   bookingSummaryLead,
@@ -53,6 +63,22 @@ import {
   stripLeadingQuantity,
   type BookingSummarySnapshot,
 } from "./booking-stay-guard";
+import {
+  buildArrivalTimeAck,
+  isArrivalTimeNote,
+  isBookingConfirmationMessage,
+  isBookingNegationOrCorrection,
+  isThanksOnlyMessage,
+  rememberArrivalNote,
+} from "./booking-confirm-lexicon";
+
+export {
+  isArrivalTimeNote,
+  isBookingConfirmationMessage,
+  isBookingNegationOrCorrection,
+  isThanksOnlyMessage,
+  SUMMARY_AFFIRMATIVE_WORDS,
+} from "./booking-confirm-lexicon";
 
 export type BookingState =
   | "IDLE"
@@ -227,61 +253,11 @@ const USE_THIS_PHONE_PATTERN =
 const CONFIRM_PATTERN =
   /\b(ya|iya|iyaa+|yes|yess+|yup|yoi|lanjut|lanjutkan|benar|bener|bnr|bner|betul|btul|setuju|oke|okey|okay|ok+|sip|siap|mantap|gas|fix|deal|cocok|boleh|monggo|correct|sesuai)\b/i;
 
-/**
- * Konfirmasi ringkasan booking (insiden Syahrul Alwi 5 Nov 2026).
- * Bot sendiri bilang "Kalau datanya sudah sesuai…", tapi pola lama tidak
- * mengenali "sudah sesuai" / "sesuai" — jadi write tidak pernah jalan.
- * Diekspor agar staff-silence bisa melewatkan konfirmasi aktif.
- */
-export function isBookingConfirmationMessage(message: string): boolean {
-  const text = (message ?? "").trim();
-  if (!text || text.includes("?")) return false;
-  // Negasi/koreksi SELALU didahulukan dari kata setuju: "belum sesuai kak",
-  // "tidak sesuai", "ok tanggalnya 22 Juni", "iya, jumlah tamu 5" BUKAN
-  // persetujuan ringkasan — jangan pernah membuat booking/invoice dari data lama.
-  if (isBookingNegationOrCorrection(text)) return false;
-  // Hanya persetujuan murni (seluruh pesan) yang dihitung, bukan substring.
-  return PURE_BOOKING_APPROVAL_RE.test(text);
-}
-
-/** Kata sapaan/partikel yang boleh menempel pada persetujuan murni. */
-const APPROVAL_FILLER =
-  "(?:ya|iya|yaa+|betul|benar|bener|kak|ka|kk|kakak|min|mba?k|mas|bang|pak|bu|deh|aja|saja|dong|sih|banget|sesuai|lanjut|lanjutkan|terima\\s*kasih|makasih|trims?|thanks?)";
-const PURE_BOOKING_APPROVAL_RE = new RegExp(
-  "^(?:(?:ya|iya|oke|ok|baik)[\\s,.!]+)*(?:(?:sudah|udah)\\s+)?" +
-    "(?:ya|iya|iyaa+|yes|yess+|yup|yoi|lanjut|lanjutkan|ok+|oke|okey|okay|setuju|betul|btul|benar|bener|bnr|bner|sip|siap|mantap|gas|fix|deal|cocok|boleh|monggo|correct|sesuai|baik)" +
-    `(?:[\\s,.!]+${APPROVAL_FILLER})*[\\s.!,🙏👍]*$`,
-  "i",
-);
-
-/**
- * True bila pesan menolak atau mengoreksi ringkasan: negasi (belum/tidak/
- * bukan/salah/…), kata koreksi (ganti/ubah/tapi/…), atau menyebut slot baru
- * (angka, tanggal, tamu, kamar, malam). Diekspor untuk regresi.
- */
-export function isBookingNegationOrCorrection(message: string): boolean {
-  const text = (message ?? "").trim().toLowerCase();
-  if (!text) return false;
-  if (
-    /\b(belum|blm|blom|tidak|tdk|tak|gak|ga|gk|nggak|ngga|enggak|engga|bukan|bkn|jangan|salah|keliru|kurang|no|nope|not)\b/i.test(
-      text,
-    )
-  ) {
-    return true;
-  }
-  if (/\b(ganti|ubah|diubah|rubah|koreksi|revisi|tapi|tp|tetapi|namun|seharusnya|harusnya|mestinya|maksud(?:nya)?|ralat|batal|cancel)\b/i.test(text)) {
-    return true;
-  }
-  if (/\d/.test(text)) return true;
-  if (
-    /\b(tanggal|tgl|check[-\s]?in|check[-\s]?out|checkin|checkout|malam|tamu|orang|dewasa|anak|kamar|room|extra\s*bed|extrabed|deluxe|single|family|suite|grand|nama|email|hp|nomor|jan|feb|mar|apr|mei|jun|jul|agu|agt|sep|okt|nov|des)\w*/i.test(
-      text,
-    )
-  ) {
-    return true;
-  }
-  return false;
-}
+// Konfirmasi ringkasan ("Ya", "sudah sesuai", "oke kak", …) dan penolakan/
+// koreksi ada di booking-confirm-lexicon.ts — satu daftar, konservatif.
+// CONFIRM_PATTERN di atas hanya menandai jawaban yang diharapkan di tengah
+// alur supaya tidak jatuh ke LLM; yang menulis booking adalah
+// isBookingConfirmationMessage.
 
 /** Persetujuan singkat, bukan pertanyaan yang kebetulan memuat kata "ya". */
 function affirmsRecordedStay(message: string): boolean {
@@ -306,11 +282,6 @@ const CANCEL_PATTERN = /\b(tidak|batal|salah|ubah|ganti|cancel|no|nggak|ngga)\b/
 const NON_NAME_TOKENS =
   /\b(aja|biar|buat|tolong|kalo|kalau|yang|sama|sebelahan|samping|atas|bawah|deket|dekat|atau|tapi|cuma|sih|nih|dong|deh|nya|kamar|room|wifi|ac|sarapan|breakfast|pusing|bingung|embuh|ribet|capek|cape|penipuan|scam|email|nomor|hp|bukan)\b/i;
 
-// Honorifik / panggilan umum yang sering ditempel di awal/akhir nama
-// (contoh: "Ratih Asmarani kak", "kak Budi", "mas Joko"). Dibersihkan
-// sebelum validasi nama supaya tidak salah-tolak.
-const HONORIFIC_TOKEN = /\b(kak|kakak|mba|mbak|mas|pak|bu|bro|sis|bang|kk)\b/gi;
-
 /**
  * Detect "this looks like a request about the booking itself (room
  * preference, payment, etc.), not a name". Used inside CONFIRMING_NAME
@@ -322,27 +293,20 @@ const ROOM_PREFERENCE_OR_QUESTION =
   /(?:\d{2,3}\s*[\/\-]\s*\d{2,3})|\b(sebelahan|samping|sebelah|depan|belakang|atas|bawah|deket|dekat|view|pemandangan|pojok)\b|\?/i;
 
 /**
- * Bersihkan kandidat nama: ambil baris pertama (tamu sering menulis
- * "Ratih Asmarani\n28 Juni kak, single"), buang honorifik di awal/akhir,
- * dan rapikan whitespace. Mengembalikan string siap-validasi.
+ * Bersihkan kandidat nama dari seluruh baris (bukan hanya baris pertama).
+ * "1. Susilo Yuwono" dan "• Nama: Susilo Yuwono" lolos; baris template
+ * ("Data booking sementara", "Mohon lengkapi data", "Nama lengkap tamu") tidak.
  */
 function cleanNameCandidate(candidate: string): string {
-  const firstLine = candidate.split(/\r?\n/)[0] ?? candidate;
-  return firstLine
-    .replace(/^(?:atas\s+nama|a\s*\/\s*n|nama\s+saya|namaku|nama|name)\s*:?\s*/i, "")
-    .replace(/^saya\s+/i, "")
-    // Buang nomor HP dari kandidat — tamu sering menjawab "Dian, 082175341673"
-    // sesuai contoh yang bot berikan; tanpa ini digit membuat nama ditolak
-    // (insiden 4 Jul 2026).
-    .replace(/(?:\+?62|0)[\s\-().]*8(?:[\s\-().]*\d){6,12}/g, " ")
-    .replace(/\b(?:nomor|no\.?|hp|wa|telp)\s*:?\s*/gi, " ")
-    .replace(/[,;]+/g, " ")
-    .replace(HONORIFIC_TOKEN, " ")
-    .replace(/[,.\-–—!]+$/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(TRAILING_FILLER_RE, "")
-    .trim();
+  const lines = candidate.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (const line of lines) {
+    const stripped = line.replace(/^[•\-\*\u2022·]+\s*/, "").replace(/^\d+[\.\)]\s*/, "");
+    if (isTemplateGuestName(line) || isTemplateGuestName(stripped)) continue;
+    const cleaned = sanitizeGuestNameLine(line);
+    if (!cleaned || isTemplateGuestName(cleaned)) continue;
+    if (looksLikePersonName(cleaned)) return cleaned;
+  }
+  return "";
 }
 
 // Kata kerja / kata tanya / kata fungsi yang TIDAK mungkin jadi nama orang.
@@ -643,6 +607,23 @@ function resolveRoomExtraBedPolicy(
  * Build the pre-confirmation booking summary once all guest details are set.
  * Versi sync — fallback ketika daily-rate dynamic tidak bisa di-resolve.
  */
+/** Prompt data yang masih kosong. Bukan ringkasan yang bisa dikunci dengan "Ya". */
+function buildMissingDataReply(context: BookingContext): string {
+  const missing: string[] = [];
+  if (!context.checkIn || !context.checkOut) missing.push("Tanggal check-in & check-out");
+  if (!context.roomName) missing.push("Tipe kamar");
+  if (!context.guestName || context.guestName.trim().length < 2) missing.push("Nama lengkap tamu");
+  if (!((context.adults ?? 0) >= 1)) missing.push("Jumlah tamu (dewasa & anak)");
+  const summary = formatPartialBookingSummary(context);
+  let reply = `Data booking sementara:\n${summary}\n\n`;
+  reply += `Mohon lengkapi data berikut untuk melanjutkan reservasi:\n`;
+  missing.forEach((item, idx) => {
+    reply += `${idx + 1}. ${item}\n`;
+  });
+  reply += `\nKakak bisa mengetikkan data di atas sekaligus (contoh: "booking Deluxe, atas nama Budi, tanggal 25-27 Juni, 2 dewasa 1 anak").`;
+  return reply;
+}
+
 function buildBookingSummary(
   context: BookingContext,
   roomsCatalog?: RoomCatalogEntry[],
@@ -652,8 +633,15 @@ function buildBookingSummary(
     displayRatePerNight?: number;
     hasDynamicBreakdown?: boolean;
     nightlyBreakdown?: string[];
+    /** Tarif extra bed dari kalender (fallback extrabed_rate tipe kamar). */
+    extraBedRate?: number;
   },
 ): StateMachineResult {
+  // Nama kosong tidak boleh jadi ringkasan yang dikunci "Ya" / "sudah sesuai".
+  if (!context.guestName?.trim()) {
+    return { handled: true, reply: buildMissingDataReply(context) };
+  }
+
   // --- Room line ---
   const summaryRooms = overrides?.rooms ?? context.rooms;
   const roomsDisplay = formatRoomsDisplay(summaryRooms, context.roomName);
@@ -685,9 +673,11 @@ function buildBookingSummary(
   // --- Format currency IDR ---
   const fmtRp = (n: number) => `Rp${n.toLocaleString("id-ID")}`;
 
-  // --- Resolve extra-bed policy & jumlah extra bed dari DB ---
+  // --- Resolve extra-bed policy & jumlah extra bed dari DB / kalender ---
   const policy = resolveRoomExtraBedPolicy(context, roomsCatalog);
-  const resolvedExtraBedRate = policy.extrabedRate;
+  const resolvedExtraBedRate =
+    overrides?.extraBedRate && overrides.extraBedRate > 0 ? overrides.extraBedRate : policy.extrabedRate;
+  if (resolvedExtraBedRate > 0) context.extraBedRate = resolvedExtraBedRate;
 
   const totalRooms = summaryRooms?.reduce((s, r) => s + r.quantity, 0) ?? 1;
   const eb = resolveExtraBedPolicy(policy, totalRooms, totalGuests, context);
@@ -697,8 +687,26 @@ function buildBookingSummary(
   const extraBedTotal = nights && extraBeds > 0 && hasRate ? computeExtraBedTotal(extraBeds, resolvedExtraBedRate, nights) : 0;
 
   // Subtotal kamar: pakai dynamic (jika tersedia), kalau tidak fallback rata.
+  // totalPrice yang sudah memuat extra bed tidak boleh dipakai lagi sebagai
+  // subtotal kamar — itu yang membuat total dobel atau, sebaliknya, yang
+  // menimpa quotedTotal jadi harga kamar saja.
   const fallbackSubtotal = nights && pricePerNight ? nights * pricePerNight * totalRooms : 0;
-  const roomSubtotal = overrides?.roomSubtotal ?? context.totalPrice ?? fallbackSubtotal;
+  const storedTotal = context.totalPrice ?? 0;
+  const roomRounded = toRupiah(fallbackSubtotal);
+  const storedIncludesExtra =
+    extraBedTotal > 0 && storedTotal === roomRounded + extraBedTotal;
+  const storedRoom = storedIncludesExtra ? storedTotal - extraBedTotal : storedTotal;
+  const roomSubtotal =
+    overrides?.roomSubtotal ??
+    (extraBedTotal > 0 &&
+    context.quotedTotal != null &&
+    context.quotedTotal === storedTotal &&
+    storedTotal > extraBedTotal &&
+    roomRounded > storedTotal
+      ? storedTotal - extraBedTotal
+      : storedRoom > 0
+        ? storedRoom
+        : fallbackSubtotal);
   // Satu sumber angka (integer rupiah) — sama dengan yang dipakai create_booking.
   const grandTotal = computeGrandTotal({
     roomSubtotal,
@@ -706,8 +714,9 @@ function buildBookingSummary(
     extraBedRate: hasRate ? resolvedExtraBedRate : 0,
     nights: nights ?? 0,
   });
-  // Catat angka yang DITAMPILKAN ke tamu; dicocokkan dengan hitungan server sebelum write.
+  // Angka yang DITAMPILKAN dan total state harus sama (kamar + extra bed).
   context.quotedTotal = grandTotal > 0 ? grandTotal : undefined;
+  if (grandTotal > 0) context.totalPrice = grandTotal;
   const shown = snapshotFromStay({
     checkIn: context.checkIn,
     checkOut: context.checkOut,
@@ -809,6 +818,8 @@ async function resolveBookingSummaryRates(
   hasDynamicBreakdown: boolean;
   nightlyBreakdown: string[];
   stopSellDates: string[];
+  /** Rata-rata tarif extra bed/malam dari kalender (fallback extrabed_rate). */
+  extraBedRate: number;
 } | null> {
   if (!context.checkIn || !context.checkOut) return null;
   const items = context.rooms ?? [];
@@ -824,6 +835,7 @@ async function resolveBookingSummaryRates(
   const stopSellDates: string[] = [];
   let roomSubtotal = 0;
   let hasDynamicBreakdown = false;
+  let calendarExtraBedRate = 0;
   const nightlyBreakdown: string[] = [];
   let firstAvg: number | null = null;
   let sameRate = true;
@@ -840,6 +852,14 @@ async function resolveBookingSummaryRates(
     const resolved = resolveRoomNightlyRates(rt, context.checkIn, context.checkOut, overrides.get(item.roomTypeId));
     if (resolved.has_stop_sell) stopSellDates.push(...resolved.stop_sell_dates);
     if (!resolved.all_base) hasDynamicBreakdown = true;
+    const avgExtra =
+      resolved.nights > 0
+        ? resolved.nightly.reduce((sum, night) => sum + night.extrabed_rate, 0) / resolved.nights
+        : Number(rt.extrabed_rate ?? 0);
+    const extraCapacity = Number(rt.extrabed_capacity ?? 0);
+    if (calendarExtraBedRate <= 0 && extraCapacity > 0 && avgExtra > 0) {
+      calendarExtraBedRate = avgExtra;
+    }
     // Kalender harga beda per malam → tampilkan rincian supaya total transparan.
     if (hasVaryingRates(resolved.nightly)) {
       const label = items.length > 1 ? `${item.roomTypeName}${item.quantity > 1 ? ` ×${item.quantity}` : ""}` : "";
@@ -864,6 +884,7 @@ async function resolveBookingSummaryRates(
     hasDynamicBreakdown,
     nightlyBreakdown,
     stopSellDates: Array.from(new Set(stopSellDates)),
+    extraBedRate: calendarExtraBedRate,
   };
 }
 
@@ -886,6 +907,16 @@ async function buildBookingSummaryFromResolved(
   context: BookingContext,
   resolved: ResolvedBookingRates,
 ): Promise<StateMachineResult> {
+  if (!context.guestName?.trim()) {
+    if (ctx.phone) {
+      try {
+        await updateBookingState(ctx.supabaseAdmin, ctx.phone, "COLLECTING_DATA", context);
+      } catch (e) {
+        console.warn("[BookingState] gagal menyimpan permintaan nama (non-fatal):", e);
+      }
+    }
+    return { handled: true, reply: buildMissingDataReply(context) };
+  }
   const previousQuote = context.quotedTotal;
   const result = buildBookingSummaryFromResolvedSync(ctx, context, resolved);
   // Simpan total yang ditampilkan agar langkah konfirmasi bisa membandingkannya
@@ -923,6 +954,7 @@ function buildBookingSummaryFromResolvedSync(
       displayRatePerNight: resolved.displayRatePerNight,
       hasDynamicBreakdown: resolved.hasDynamicBreakdown,
       nightlyBreakdown: resolved.nightlyBreakdown,
+      extraBedRate: resolved.extraBedRate,
     });
   }
   return buildBookingSummary(context, ctx.rooms);
@@ -942,6 +974,23 @@ export async function buildBookingSummaryAsync(ctx: ToolContext, context: Bookin
  * Resolve rates SEKALI, apply ke context, dan kembalikan hasil resolve agar
  * caller bisa langsung pakai buildBookingSummaryFromResolved tanpa query ulang.
  */
+/** Total menginap = subtotal kamar + extra bed (tarif sistem, bukan angka tetap). */
+function assignStayTotal(
+  context: BookingContext,
+  nights: number,
+  roomCount: number,
+  extraBedRate?: number,
+): void {
+  if (!(nights > 0)) return;
+  const rate = extraBedRate ?? context.extraBedRate ?? 0;
+  context.totalPrice = computeGrandTotal({
+    roomSubtotal: nights * (context.pricePerNight ?? 0) * Math.max(1, roomCount),
+    extraBeds: context.extraBeds ?? 0,
+    extraBedRate: rate,
+    nights,
+  });
+}
+
 async function applyResolvedRatesToContext(
   ctx: ToolContext,
   context: BookingContext,
@@ -951,7 +1000,15 @@ async function applyResolvedRatesToContext(
     if (!resolved || resolved.stopSellDates.length > 0) return resolved;
     context.rooms = resolved.rooms;
     context.pricePerNight = resolved.displayRatePerNight;
-    context.totalPrice = resolved.roomSubtotal;
+    if (resolved.extraBedRate > 0) context.extraBedRate = resolved.extraBedRate;
+    const nights =
+      context.checkIn && context.checkOut ? countNights(context.checkIn, context.checkOut) : 0;
+    context.totalPrice = computeGrandTotal({
+      roomSubtotal: resolved.roomSubtotal,
+      extraBeds: context.extraBeds ?? 0,
+      extraBedRate: context.extraBedRate ?? resolved.extraBedRate ?? 0,
+      nights,
+    });
     return resolved;
   } catch (e) {
     console.warn("[BookingState] applyResolvedRatesToContext failed (non-fatal):", e);
@@ -1015,7 +1072,7 @@ function bookingFormSubmissionToContext(
   }
   if (policy.extrabedRate > 0) context.extraBedRate = policy.extrabedRate;
   if (context.checkIn && context.checkOut && context.pricePerNight) {
-    context.totalPrice = countNights(context.checkIn, context.checkOut) * context.pricePerNight * quantity;
+    assignStayTotal(context, countNights(context.checkIn, context.checkOut), quantity, policy.extrabedRate);
   }
   return context;
 }
@@ -1261,6 +1318,12 @@ function isExpectedAnswer(state: BookingState, message: string): boolean {
     case "CONFIRMING_NAME":
       return USE_THIS_PATTERN.test(message) || USE_OTHER_PATTERN.test(message);
     case "CONFIRMING_BOOKING":
+      // Afirmasi murni, termasuk "Sudah betul, bayar di lokasi nanti saat
+      // check in". Kata "lokasi"/"check in" di frasa bayar bukan pertanyaan.
+      if (isBookingConfirmationMessage(message)) return true;
+      // Jam tiba ("datang jam 7 malam", "check in agak malam") tetap di state
+      // machine. "check in" di QUESTION_PATTERN jangan mengirimnya ke LLM.
+      if (isArrivalTimeNote(message)) return true;
       // Pesan berupa pertanyaan (mis. "boleh ubah bookingan kah?") BUKAN
       // konfirmasi/pembatalan — walaupun mengandung kata "ubah"/"ganti".
       // Biarkan guard interupsi meneruskannya ke LLM agar dijawab, bukan
@@ -1346,6 +1409,13 @@ export function parseSlotCorrection(
   if (requestedExtraBeds !== undefined) {
     patch.extraBeds = requestedExtraBeds;
     patch.extraBedsDeclined = requestedExtraBeds <= 0;
+    changed = true;
+  }
+
+  // Nama di CONFIRMING_BOOKING: "Nama: Susilo Yuwono", "• Nama:", atau "1. Susilo Yuwono".
+  const guestName = extractGuestNameFromMessage(input, { awaitingName: true, rooms });
+  if (guestName) {
+    patch.guestName = guestName;
     changed = true;
   }
 
@@ -1957,6 +2027,10 @@ async function showSummaryFromState(
   phone: string,
   context: BookingContext,
 ): Promise<StateMachineResult> {
+  if (!context.guestName?.trim()) {
+    await updateBookingState(ctx.supabaseAdmin, phone, "COLLECTING_DATA", context);
+    return { handled: true, reply: buildMissingDataReply(context) };
+  }
   const resolvedRates = await applyResolvedRatesToContext(ctx, context).catch(() => null);
   await updateBookingState(ctx.supabaseAdmin, phone, "CONFIRMING_BOOKING", context);
   return buildBookingSummaryFromResolved(ctx, context, resolvedRates);
@@ -1975,6 +2049,24 @@ async function handleStayDateCorrection(
   const todayStr = ctx.today || todayWIB();
   const plan = planStayCorrection(message, context, todayStr);
   if (!plan) return null;
+
+  // Tanggal benar-benar berubah, tetapi nama belum ada dan pesan ini
+  // memuat nama. Jangan tampilkan ringkasan dulu — ekstraksi nama harus jalan.
+  const nameMissing = !context.guestName?.trim();
+  if (
+    nameMissing &&
+    extractGuestNameFromMessage(message, { awaitingName: true, rooms: ctx.rooms })
+  ) {
+    context.checkIn = plan.checkIn;
+    context.checkOut = plan.checkOut;
+    context.checkoutAssumed = false;
+    context.datesConfirmed = !plan.needsConfirm;
+    context.pendingDateConfirm = plan.needsConfirm;
+    context.lastSummary = undefined;
+    context.availabilityBlocked = false;
+    context.quotedTotal = undefined;
+    return null;
+  }
 
   context.checkIn = plan.checkIn;
   context.checkOut = plan.checkOut;
@@ -2029,6 +2121,26 @@ async function notifyStaffOfBookingChange(
 /** Sinyal tamu ingin mengubah/ganti tipe kamar (dipakai juga oleh orchestrator saat IDLE). */
 export const ROOM_CHANGE_INTENT_RE =
   /\b(ubah|diubah|ganti|diganti|pindah|dipindah|upgrade|tukar|switch)\b|\bjadi(?:nya)?\s+(?:ambil|pakai|pilih)\b/i;
+
+/**
+ * Persetujuan/penutup singkat. Bukan permintaan ubah booking.
+ * "Siap kak" setelah invoice (22 Nov 2026, PG-4BJ9F) tidak boleh jadi pindah kamar.
+ * "ya kak" yang menjawab penawaran pindah kamar yang SUDAH ditanya tetap ditangani
+ * di blok pendingRoomChange, sebelum fungsi ini dipakai.
+ */
+const SHORT_ACK_RE =
+  /^(?:siap|sip|noted|ok+|oke|okay|okey|baik(?:lah)?|makasih|terima\s*kasih|trims?|thanks?|thx|tq|ya|iya|iyaa+)(?:\s+(?:kak|ka|kk|kakak|ya|iya|dong|deh|min|mba?k|mas|pak|bu))*[\s.!,🙏👍]*$/iu;
+
+export function isShortAcknowledgement(message: string): boolean {
+  const text = (message ?? "").trim();
+  if (!text || text.includes("?") || text.length > 48) return false;
+  return SHORT_ACK_RE.test(text);
+}
+
+/** "ya" / "ya kak" setelah booking ada tetap diserahkan ke Finance, bukan dijawab di sini. */
+function isBareYes(message: string): boolean {
+  return /^(?:ya|iya|iyaa+|yes|yess+)(?:\s+(?:kak|ka|kk|kakak))*[\s.!,🙏👍]*$/iu.test((message ?? "").trim());
+}
 const ROOM_CHANGE_DENY_RE = /\b(tidak|tdk|gak|ga|nggak|ngga|enggak|engga|batal|gak jadi|nggak jadi|tidak jadi|cancel|no)\b/i;
 
 export interface RoomChangeDeps {
@@ -2086,6 +2198,11 @@ async function handleExistingBookingRoomChange(
     await updateBookingState(supabase, phone, "IDLE", {});
     return { handled: false };
   }
+
+  // Sapaan singkat bukan sinyal pindah kamar. Tanpa ini, draft yang masih
+  // menyimpan kamar + tanggal yang bertabrakan dengan booking aktif dianggap
+  // permintaan ubah kamar ("Siap kak" → "Untuk perubahan kamar booking …").
+  if (isShortAcknowledgement(message)) return null;
 
   // 2) Tentukan tipe kamar baru yang diminta.
   const rooms = (ctx.rooms ?? []) as RoomTypeRow[];
@@ -2217,6 +2334,41 @@ export async function processBookingState(
     } catch (e) {
       console.warn("[BookingState] gagal memperpanjang TTL (non-fatal):", e);
     }
+  }
+
+  // Share lokasi di tengah booking: jawab alamat yang sudah ada, jangan
+  // mengganti state dan jangan jatuh ke "saya tunggu kabarnya".
+  if (state !== "IDLE" && isLocationShareRequest(message)) {
+    const location = buildPropertyFaqReply({
+      message,
+      property: (ctx.property ?? null) as Record<string, unknown> | null,
+      rooms: ctx.rooms,
+      greetingUsed: true,
+      mode: "late",
+    });
+    if (location?.intent === "location_question" && location.reply) {
+      return { handled: true, reply: location.reply };
+    }
+  }
+
+  // Booking sudah tercatat: "Siap kak" / "makasih" cukup dibalas singkat.
+  // "ya"/"ya kak" tidak ikut — Finance yang menanggapinya, dan penawaran
+  // pindah kamar yang sedang menunggu "ya" sudah ditangani di atas.
+  if (
+    isShortAcknowledgement(message) &&
+    !isBareYes(message) &&
+    (context.bookingCode?.trim() || state === "PAYMENT_PENDING" || state === "COMPLETED")
+  ) {
+    const code = context.bookingCode?.trim();
+    if (state === "CONFIRMING_BOOKING") {
+      await updateBookingState(supabase, phone, "PAYMENT_PENDING", context);
+    }
+    return {
+      handled: true,
+      reply: code
+        ? `Siap Kak 🙏 Pemesanan ${code} sudah tercatat. Kalau ada yang perlu dibantu lagi, kabari kami ya.`
+        : `Siap Kak 🙏 Kalau ada yang perlu dibantu lagi, kabari kami ya.`,
+    };
   }
 
   const formSubmittedMatch = message.match(FORM_SUBMITTED_PATTERN);
@@ -2593,8 +2745,10 @@ export async function processBookingState(
     const capacityReply = await respondToOverCapacity(ctx, phone, context, message);
     if (capacityReply) return capacityReply;
   }
-  // Tamu memilih bayar di tempat saat ringkasan booking: catat lalu tampilkan
-  // ringkasan terbaru untuk dikonfirmasi (bukan langsung membuat booking).
+  // Tamu memilih bayar di tempat saat ringkasan booking.
+  // Afirmasi + bayar di tempat dalam SATU pesan ("Sudah betul, bayar di lokasi
+  // nanti saat check in") langsung lanjut createBooking di bawah — jangan
+  // tampilkan ringkasan kedua. Pilihan bayar di tempat saja tetap minta konfirmasi.
   if (
     state === "CONFIRMING_BOOKING" &&
     mentionsPayAtCheckin(message) &&
@@ -2602,13 +2756,16 @@ export async function processBookingState(
   ) {
     context.paymentType = "onsite";
     context.dpAmount = undefined;
-    const resolvedOnsite = await applyResolvedRatesToContext(ctx, context);
-    await updateBookingState(supabase, phone, "CONFIRMING_BOOKING", context);
-    const summary = await buildBookingSummaryFromResolved(ctx, context, resolvedOnsite);
-    if (summary.reply) {
-      summary.reply = `Bisa Kak, pembayarannya bayar di tempat saat check-in ya 🙏\n\n${summary.reply}`;
+    if (isArrivalTimeNote(message)) rememberArrivalNote(context, message);
+    if (!isBookingConfirmationMessage(message)) {
+      const resolvedOnsite = await applyResolvedRatesToContext(ctx, context);
+      await updateBookingState(supabase, phone, "CONFIRMING_BOOKING", context);
+      const summary = await buildBookingSummaryFromResolved(ctx, context, resolvedOnsite);
+      if (summary.reply) {
+        summary.reply = `Bisa Kak, pembayarannya bayar di tempat saat check-in ya 🙏\n\n${summary.reply}`;
+      }
+      return summary;
     }
-    return summary;
   }
   const paymentQuestion = isGuestPaymentQuestion(message);
   if (paymentQuestion && state === "CONFIRMING_BOOKING" && !CONFIRM_PATTERN.test(message)) {
@@ -2631,8 +2788,15 @@ export async function processBookingState(
   // Keputusan extra bed (minta atau tolak) bukan interupsi. "bayar kamarnya
   // saja" + tanda tanya tetap koreksi, bukan pertanyaan pembayaran ke LLM.
   const holdsExtraBedChoice = extractRequestedExtraBeds(message) !== undefined;
+  // Tempelan template / jawaban nama bukan pertanyaan, walaupun ada kata "check-in".
+  const echoedTemplate = isEchoedBookingTemplate(message);
+  const supplyingMissingName =
+    !context.guestName?.trim() &&
+    !!extractGuestNameFromMessage(message, { awaitingName: true, rooms: ctx.rooms });
   if (
     isDataEntryState(state) &&
+    !echoedTemplate &&
+    !supplyingMissingName &&
     !awaitingOverrideConfirm &&
     !paymentQuestion &&
     !holdsExtraBedChoice &&
@@ -2768,16 +2932,18 @@ export async function processBookingState(
     const extracted = extractAllSlots(message, roomsList, phone, todayStr);
     const trimmedMessage = message.trim();
 
-    // Fallback: If we specifically need a name and the user provides a short unlabelled string that looks like a name.
-    // Validasi dilakukan pada kandidat yang SUDAH dibersihkan (label, honorifik,
-    // filler ekor seperti "ya minn" dibuang) — pesan mentah "Lutfi Priyanti ya"
-    // dulu ditolak hanya karena token "ya" ada di NON_NAME_TOKEN.
+    // Nama tanpa label, jawaban bernomor ("1. Susilo Yuwono"), atau "Nama:"
+    // di baris mana pun. Tanggal/tipe kamar di pesan yang sama tidak boleh
+    // memblokir ini — itu yang membuat tempelan template kehilangan nama
+    // (insiden Susilo Yuwono, 22 Nov 2026). Baris template tetap ditolak.
     if (!context.guestName && !extracted.guest_name) {
-      if (!extracted.check_in && !extracted.room_type) {
-        const nameCandidate = cleanNameCandidate(trimmedMessage);
-        if (nameCandidate && looksLikePersonName(nameCandidate)) {
-          extracted.guest_name = nameCandidate;
-        }
+      const nameCandidate = extractGuestNameFromMessage(trimmedMessage, {
+        awaitingName: true,
+        allowUnlabeled: !extracted.check_in && !extracted.room_type && !isEchoedBookingTemplate(trimmedMessage),
+        rooms: roomsList,
+      });
+      if (nameCandidate && looksLikePersonName(nameCandidate)) {
+        extracted.guest_name = nameCandidate;
       }
     }
 
@@ -2851,7 +3017,9 @@ export async function processBookingState(
       context.lastSummary = undefined;
     }
 
-    if (extracted.room_type) {
+    // Tempelan ringkasan bot ("1x Single, 2x Deluxe") bukan perintah ganti kamar.
+    const preserveEchoedRooms = isEchoedBookingTemplate(trimmedMessage) && (context.rooms?.length ?? 0) > 0;
+    if (extracted.room_type && !preserveEchoedRooms) {
       context.roomName = extracted.room_type;
       context.roomId = extracted.room_type_id;
       const rt = roomsList.find((r) => r.id === extracted.room_type_id);
@@ -2860,7 +3028,7 @@ export async function processBookingState(
       }
     }
 
-    if (extracted.room_quantity) {
+    if (extracted.room_quantity && !preserveEchoedRooms) {
       if (context.roomId && context.roomName) {
         context.rooms = [
           {
@@ -3048,8 +3216,12 @@ export async function processBookingState(
       }
 
       if (context.checkIn && context.checkOut && context.pricePerNight) {
-        const nights = countNights(context.checkIn, context.checkOut);
-        context.totalPrice = nights * context.pricePerNight * totalRoomsCount;
+        assignStayTotal(
+          context,
+          countNights(context.checkIn, context.checkOut),
+          totalRoomsCount,
+          recomputePolicy.extrabedRate,
+        );
       }
 
       // Jalur "fast booking" (auto-create sebelum tamu konfirmasi) dinonaktifkan
@@ -3093,24 +3265,9 @@ export async function processBookingState(
     // Still missing details: update state to COLLECTING_DATA
     await updateBookingState(supabase, phone, "COLLECTING_DATA", context);
 
-    const missing: string[] = [];
-    if (!hasDates) missing.push("Tanggal check-in & check-out");
-    if (!hasRoom) missing.push("Tipe kamar");
-    if (!hasName) missing.push("Nama lengkap tamu");
-    if (!hasGuestCount) missing.push("Jumlah tamu (dewasa & anak)");
-    // guestPhone otomatis dari nomor WA — tidak perlu diminta ke tamu
-
-    const summary = formatPartialBookingSummary(context);
-    let reply = `${inlineAnswerPrefix}Data booking sementara:\n${summary}\n\n`;
-    reply += `Mohon lengkapi data berikut untuk melanjutkan reservasi:\n`;
-    missing.forEach((item, idx) => {
-      reply += `${idx + 1}. ${item}\n`;
-    });
-    reply += `\nKakak bisa mengetikkan data di atas sekaligus (contoh: "booking Deluxe, atas nama Budi, tanggal 25-27 Juni, 2 dewasa 1 anak").`;
-
     return {
       handled: true,
-      reply,
+      reply: `${inlineAnswerPrefix}${buildMissingDataReply(context)}`,
     };
   }
 
@@ -3121,6 +3278,18 @@ export async function processBookingState(
       console.info(`[BookingState] CONFIRMING_BOOKING → PAYMENT_PENDING: bookingCode sudah ada (${context.bookingCode}), skip createBooking.`);
       await updateBookingState(supabase, phone, "PAYMENT_PENDING", context);
       return { handled: false };
+    }
+
+    // Tempelan ulang ringkasan/template: ambil nama, jangan ubah kamar atau tanggal
+    // yang sama dengan draft (insiden Susilo Yuwono, 22 Nov 2026).
+    if (isEchoedBookingTemplate(message)) {
+      const echoedName = extractGuestNameFromMessage(message, { awaitingName: true, rooms: ctx.rooms });
+      if (echoedName) context.guestName = echoedName;
+      if (!context.guestName?.trim()) {
+        await updateBookingState(supabase, phone, "COLLECTING_DATA", context);
+        return { handled: true, reply: buildMissingDataReply(context) };
+      }
+      return showSummaryFromState(ctx, phone, context);
     }
 
     // Setelah write gagal tamu boleh minta dibantu staf. Data pesanan sudah
@@ -3199,6 +3368,7 @@ export async function processBookingState(
     if (!isPureConfirm && !isPureCancel) {
       const { patch, changed } = parseSlotCorrection(message, ctx.rooms);
       if (changed) {
+        if (patch.guestName) context.guestName = patch.guestName;
         if (patch.adults || patch.children !== undefined || patch.childAges?.length) {
           const guest = mergeGuestCountReading(context, {
             adults: patch.adults,
@@ -3248,10 +3418,14 @@ export async function processBookingState(
           };
         }
 
-        // Recompute total
+        // Recompute total (kamar + extra bed), supaya tidak jatuh ke harga kamar saja.
         if (context.checkIn && context.checkOut && context.pricePerNight) {
-          const nights = countNights(context.checkIn, context.checkOut);
-          context.totalPrice = nights * context.pricePerNight * totalRoomsCount;
+          assignStayTotal(
+            context,
+            countNights(context.checkIn, context.checkOut),
+            totalRoomsCount,
+            recomputePolicy.extrabedRate,
+          );
         }
         const resolvedRates = await applyResolvedRatesToContext(ctx, context);
         await updateBookingState(supabase, phone, "CONFIRMING_BOOKING", context);
@@ -3343,11 +3517,14 @@ export async function processBookingState(
       // dipakai setelah tamu mengonfirmasinya (pendingPhone ditangani di gate atas).
       // Selalu disimpan dalam format 62xxxx.
       context.guestPhone = normalizeWaNumber(context.guestPhone) ?? normalizeWaNumber(phone) ?? undefined;
+      if (!context.guestName?.trim()) {
+        await updateBookingState(supabase, phone, "COLLECTING_DATA", context);
+        return { handled: true, reply: buildMissingDataReply(context) };
+      }
       const missing: string[] = [];
       if (!context.guestPhone) missing.push("nomor telepon");
       if (!context.checkIn || !context.checkOut) missing.push("tanggal");
       if (!context.roomName) missing.push("tipe kamar");
-      if (!context.guestName) missing.push("nama");
       // Email opsional: hanya validasi format jika tamu mengisinya.
       if (context.guestEmail && !EMAIL_PATTERN.test(context.guestEmail)) missing.push("email");
       // Total harga wajib datang dari perhitungan resmi (tarif harian/base_rate
@@ -3386,7 +3563,9 @@ export async function processBookingState(
       // bila pesan "ya" diproses dua kali (retry webhook / tamu ketuk dua kali).
       const confirmNights =
         context.checkIn && context.checkOut ? countNights(context.checkIn, context.checkOut) : 0;
-      if (requiresFullPayment(confirmNights)) {
+      // Transfer 1–2 malam tetap lunas. Bayar di tempat (onsite) boleh untuk
+      // semua tamu sejak 31 Okt 2026 dan tidak diubah jadi transfer lunas.
+      if (requiresFullPayment(confirmNights) && context.paymentType !== "onsite") {
         context.paymentType = "full";
         context.dpAmount = undefined;
       }
@@ -3541,10 +3720,13 @@ export async function processBookingState(
 
       return {
         handled: true,
-        reply:
-          `Terima kasih, Kak ${context.guestName} 🙏 Pemesanan berhasil dibuat ` +
-          `dengan kode ${result.reference_code}. ` +
-          `Berikut invoice dan cara pembayarannya:`,
+        reply: buildBookingCreatedGuestReply({
+          guestName: context.guestName,
+          referenceCode: result.reference_code,
+          paymentType: context.paymentType,
+          totalAmount: context.quotedTotal,
+          invoiceUrl: typeof result.invoice_url === "string" ? result.invoice_url : null,
+        }),
         followUp: "send_invoice",
         followUpRef: result.reference_code,
       };
@@ -3559,6 +3741,12 @@ export async function processBookingState(
       };
     } else if (SUMMARY_REQUEST_RE.test(message)) {
       return await buildBookingSummaryAsync(ctx, context);
+    } else if (isArrivalTimeNote(message)) {
+      // Jam tiba bukan koreksi. Catat di specialRequests (tanpa kolom baru),
+      // ack singkat, minta "Ya" / "sudah sesuai". Jangan cetak ulang ringkasan.
+      rememberArrivalNote(context, message);
+      await updateBookingState(supabase, phone, "CONFIRMING_BOOKING", context);
+      return { handled: true, reply: buildArrivalTimeAck(message) };
     } else if (QUESTION_PATTERN.test(message)) {
       return { handled: false };
     } else if (!messageMentionsExtraBed(message) && isBookingNegationOrCorrection(message)) {
@@ -3581,13 +3769,17 @@ export async function processBookingState(
         if (capacityReply) return capacityReply;
       }
       if (context.checkIn && context.checkOut && context.pricePerNight) {
-        const nights = countNights(context.checkIn, context.checkOut);
-        context.totalPrice = nights * context.pricePerNight * totalRoomsCount;
+        assignStayTotal(
+          context,
+          countNights(context.checkIn, context.checkOut),
+          totalRoomsCount,
+          policy.extrabedRate,
+        );
       }
       const resolvedRates = await applyResolvedRatesToContext(ctx, context);
       await updateBookingState(supabase, phone, "CONFIRMING_BOOKING", context);
       return buildBookingSummaryFromResolved(ctx, context, resolvedRates);
-    } else if (/^(terima\s*kasih|makasih|trims?|thanks?|thank\s*you|thx|tq)([\s.!,🙏]*)$/i.test(message.trim())) {
+    } else if (isThanksOnlyMessage(message)) {
       // Insiden Syahrul: "terima kasih" setelah konfirmasi jangan membatalkan
       // maupun menggeser state. Tetap di CONFIRMING_BOOKING bila write belum jalan.
       return {
