@@ -18,8 +18,11 @@ import {
   normalizeGuestMediaText,
 } from "@/lib/guest-media-request";
 import {
+  guestsFromStoredSlots,
   isMediaRequest,
   isViewRoomRequest,
+  parseAvailabilityDateRange,
+  parseGuestCountFollowup,
   shouldAnswerMediaWithAi,
 } from "@/services/wa-autoreply/message-parsers";
 
@@ -311,6 +314,96 @@ export function planRoomPhotos(text: string, rooms: GalleryRoom[]): RoomPhotosPl
 /** Kalimat penutup baku balasan media — lihat konstanta di atas. */
 export const MEDIA_SLOT_QUESTION = "Rencana menginap tanggal berapa dan untuk berapa orang?";
 
+/** Ketersediaan sudah disebut: lanjut dari pilihan itu, jangan cek ulang. */
+export const MEDIA_CONTINUE_FROM_LISTED_OPTIONS =
+  "Kalau sudah cocok, mau lanjut dari pilihan kamar yang tadi?";
+
+/** "Ya" setelah brosur/foto yang sudah terkirim, bila daftar kamar sudah ada. */
+export const MEDIA_AFFIRM_AFTER_LISTED_OPTIONS =
+  "Baik Kak 😊 Pilihan kamar yang tadi masih berlaku. Kalau sudah cocok, mau saya bantu lanjutkan pemesanannya?";
+
+const BARE_AFFIRM_RE =
+  /^(?:(?:iya|iy|ya|yaa|yup|yes|y|boleh|bole|mau|oke|ok|okay|okey|siap|sip)[\s,!.]*){1,3}(?:(?:kak|ka|kakak|min|dong|ya|deh|aja|saja)[\s,!.]*)*$/i;
+const AFFIRM_NEGATIVE_RE = /\b(?:tidak|gak|ga|nggak|ngga|jangan|nanti)\b/i;
+const DELIVERED_MEDIA_RE =
+  /brosur pomah guesthouse|ini brosur|ini foto kamarnya|brosurnya sudah kami kirim|foto kamarnya sudah kami kirim/i;
+
+/** Balasan bot yang sudah menampilkan daftar kamar (bukan janji kosong). */
+export function outboundAlreadyListedRooms(body: string): boolean {
+  return /\bberikut pilihan\b|\bmasih tersedia\b/i.test(body ?? "");
+}
+
+export function isBareAffirmation(text: string): boolean {
+  const normalized = (text ?? "").replace(/\s+/g, " ").trim();
+  if (!normalized || normalized.length > 40 || AFFIRM_NEGATIVE_RE.test(normalized)) return false;
+  return BARE_AFFIRM_RE.test(normalized);
+}
+
+export function recentOutboundDeliveredMedia(
+  messages: Array<{ direction: string; body?: string }>,
+): boolean {
+  return messages.some((m) => m.direction === "out" && DELIVERED_MEDIA_RE.test(m.body ?? ""));
+}
+
+/**
+ * Slot yang sudah ada di percakapan untuk balasan media.
+ * `partialAdults` adalah kunci yang ditulis jalur ketersediaan; "ber 6" dibaca dari pesan.
+ */
+export function mediaSlotsFromContext(input: {
+  slots?: Record<string, unknown> | null;
+  summary?: { check_in?: unknown; check_out?: unknown; guest_count?: unknown } | null;
+  recentInbound: string[];
+  recentOutbound: string[];
+  today: string;
+}): { hasDates: boolean; hasGuests: boolean; availabilityAlreadyShown: boolean } {
+  const slots = input.slots ?? {};
+  const summary = input.summary ?? null;
+  const summaryCheckIn =
+    typeof summary?.check_in === "string" && summary.check_in >= input.today ? summary.check_in : null;
+  const hasDates =
+    (typeof slots.checkIn === "string" && slots.checkIn >= input.today) ||
+    !!summaryCheckIn ||
+    input.recentInbound.some((body) => !!parseAvailabilityDateRange(body, input.today));
+  const hasGuests =
+    guestsFromStoredSlots(slots) != null ||
+    (!!summaryCheckIn && Number(summary?.guest_count ?? 0) > 0) ||
+    input.recentInbound.some((body) => !!parseGuestCountFollowup(body));
+  return {
+    hasDates,
+    hasGuests,
+    availabilityAlreadyShown: input.recentOutbound.some((body) => outboundAlreadyListedRooms(body)),
+  };
+}
+
+/**
+ * "Ya" setelah brosur/foto yang sudah terkirim bukan permintaan media baru.
+ * Tawaran eksplisit ("Mau saya kirimkan foto ...?") tetap null supaya jalur brosur jalan.
+ * Balasan yang sama tidak diulang.
+ */
+export function planAffirmationAfterDeliveredMedia(input: {
+  message: string;
+  messages: Array<{ direction: string; body?: string }>;
+  explicitMediaOffer: boolean;
+}): string | null {
+  if (input.explicitMediaOffer || !isBareAffirmation(input.message)) return null;
+  let lastMedia = -1;
+  input.messages.forEach((m, i) => {
+    if (m.direction === "out" && DELIVERED_MEDIA_RE.test(m.body ?? "")) lastMedia = i;
+  });
+  if (lastMedia < 0) return null;
+  const movedOn = input.messages.slice(lastMedia + 1).some((m) => {
+    if (m.direction !== "out") return false;
+    const body = m.body ?? "";
+    if (DELIVERED_MEDIA_RE.test(body) || body.includes("Pilihan kamar yang tadi masih berlaku")) return false;
+    return /\?/.test(body) || /\b(?:nama lengkap|bukti transfer)\b/i.test(body);
+  });
+  if (movedOn) return null;
+  const listed = input.messages.some(
+    (m) => m.direction === "out" && outboundAlreadyListedRooms(m.body ?? ""),
+  );
+  return listed ? MEDIA_AFFIRM_AFTER_LISTED_OPTIONS : null;
+}
+
 /**
  * Invarian #5 ("satu slot ditanya sekali"). Insiden 28 Sep 2026: tamu sudah
  * menyebut "29-30" dan "dewasa 5 anak 2", lalu minta foto — balasan media
@@ -319,12 +412,14 @@ export const MEDIA_SLOT_QUESTION = "Rencana menginap tanggal berapa dan untuk be
  */
 export function adaptMediaSlotQuestion(
   reply: string,
-  known: { hasDates: boolean; hasGuests: boolean },
+  known: { hasDates: boolean; hasGuests: boolean; availabilityAlreadyShown?: boolean },
 ): string {
   if (!reply || !reply.includes(MEDIA_SLOT_QUESTION)) return reply;
   let question: string;
   if (known.hasDates && known.hasGuests) {
-    question = "Kalau sudah cocok, mau saya lanjutkan cek kamarnya untuk tanggal yang Kakak sebut?";
+    question = known.availabilityAlreadyShown
+      ? MEDIA_CONTINUE_FROM_LISTED_OPTIONS
+      : "Kalau sudah cocok, mau saya lanjutkan cek kamarnya untuk tanggal yang Kakak sebut?";
   } else if (known.hasDates) {
     question = "Untuk berapa orang ya Kak?";
   } else if (known.hasGuests) {

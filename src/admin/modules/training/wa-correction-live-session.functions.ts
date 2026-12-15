@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { embedSessionInline } from "@/admin/modules/training/wa-correction.functions";
 
@@ -33,7 +33,7 @@ const transcriptMessageSchema = z.object({
 });
 
 export const createWhatsappCorrectionLiveSession = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({
     canonicalPhone: z.string().trim().max(80).nullable().optional(),
     externalChatId: z.string().trim().max(160).nullable().optional(),

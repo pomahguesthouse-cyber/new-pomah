@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
 import { awaitInvoiceNotification } from "@/services/invoice-dispatch";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -180,7 +180,7 @@ async function resolveCalendarBookingRoomId({
 }
 
 export const getCalendarData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d: any) => d)
   .handler(async ({ context, data }: any) => {
     const { supabase } = context;
@@ -251,7 +251,7 @@ export const getCalendarData = createServerFn({ method: "GET" })
   });
 
 export const createBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => createBookingFromAdminSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { supabase } = context;
@@ -295,7 +295,7 @@ export const createBookingFromAdmin = createServerFn({ method: "POST" })
   });
 
 export const updateBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => updateBookingFromAdminSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { snapshotBookingForDiff, notifyBookingUpdated } = await import(
@@ -357,7 +357,7 @@ export const updateBookingFromAdmin = createServerFn({ method: "POST" })
   });
 
 export const cancelBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => bookingIdSchema.parse(d))
   .handler(async ({ data, context }) => {
     await updateBookingStatusWithLock({
@@ -370,7 +370,7 @@ export const cancelBookingFromAdmin = createServerFn({ method: "POST" })
   });
 
 export const checkInBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => bookingIdSchema.parse(d))
   .handler(async ({ data, context }) => {
     await updateBookingStatusWithLock({
@@ -383,7 +383,7 @@ export const checkInBookingFromAdmin = createServerFn({ method: "POST" })
   });
 
 export const checkOutBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => bookingIdSchema.parse(d))
   .handler(async ({ data, context }) => {
     await updateBookingStatusWithLock({

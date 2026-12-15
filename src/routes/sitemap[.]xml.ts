@@ -5,7 +5,8 @@ import { CITY_GUIDE_ARTICLES, CODE_ONLY_LANDING_SLUGS } from "@/public/content/a
 import { loadCityGuidePlaces } from "@/public/lib/city-guide.server";
 import { filterIndexableLandingRows } from "@/public/lib/landing-page-seo";
 import { isMissingSchemaError } from "@/public/lib/lp-slug-redirects";
-import { publicCacheHeaderRecord } from "@/public/lib/public-cache";
+import { privateNoStoreHeaderRecord, publicCacheHeaderRecord } from "@/public/lib/public-cache";
+import { PUBLIC_FETCH_TIMEOUT_MS, withTimeout } from "@/public/lib/resolved-data-cache";
 import { canonicalUrlForPath, collectSitemapPaths, sitemapLastmodForPath } from "@/public/lib/public-seo";
 
 type SitemapLanding = { slug: string; updated_at: string; noindex?: boolean | null };
@@ -32,21 +33,46 @@ export const Route = createFileRoute("/sitemap.xml")({
   server: {
     handlers: {
       GET: async () => {
-        const [{ data: pages }, { data: roomTypes }, landings, propertyResult, places] =
-          await Promise.all([
-            supabasePublic.from("seo_pages").select("slug, updated_at"),
-            supabasePublic.from("room_types").select("slug, updated_at").eq("is_published", true),
-            loadPublishedLandings(),
-            supabasePublic.rpc("get_public_property" as never),
-            loadCityGuidePlaces(),
-          ]);
+        let pages: { slug: string; updated_at: string | null }[] | null = [];
+        let roomTypes: { slug: string; updated_at: string | null }[] | null = [];
+        let landings: SitemapLanding[] = [];
+        let propertyUpdatedAt: string | null | undefined;
+        let places: Awaited<ReturnType<typeof loadCityGuidePlaces>> = [];
+        let degraded = false;
+        try {
+          const [pageResult, roomResult, landingRows, propertyResult, guidePlaces] =
+            await withTimeout(
+              Promise.all([
+                supabasePublic.from("seo_pages").select("slug, updated_at"),
+                supabasePublic
+                  .from("room_types")
+                  .select("slug, updated_at")
+                  .eq("is_published", true),
+                loadPublishedLandings(),
+                supabasePublic.rpc("get_public_property" as never),
+                loadCityGuidePlaces(),
+              ]),
+              PUBLIC_FETCH_TIMEOUT_MS,
+              "sitemap",
+            );
+          pages = pageResult.data;
+          roomTypes = roomResult.data;
+          landings = landingRows;
+          propertyUpdatedAt = (propertyResult.data as { updated_at?: string | null } | null)
+            ?.updated_at;
+          places = guidePlaces;
+        } catch (error) {
+          degraded = true;
+          console.warn(
+            "[sitemap] catalog load failed:",
+            error instanceof Error ? error.message : error,
+          );
+        }
         const paths = collectSitemapPaths({
           pageSlugs: (pages ?? []).map((p) => p.slug),
           roomSlugs: (roomTypes ?? []).map((r) => r.slug),
           landingSlugs: [...landings.map((p) => p.slug), ...CODE_ONLY_LANDING_SLUGS],
         });
-        const propertyUpdatedAt = (propertyResult.data as { updated_at?: string | null } | null)
-          ?.updated_at;
         const stamps = {
           propertyUpdatedAt,
           rooms: roomTypes ?? [],
@@ -70,7 +96,7 @@ export const Route = createFileRoute("/sitemap.xml")({
         return new Response(xml, {
           headers: {
             "Content-Type": "application/xml; charset=utf-8",
-            ...publicCacheHeaderRecord(),
+            ...(degraded ? privateNoStoreHeaderRecord() : publicCacheHeaderRecord()),
           },
         });
       },

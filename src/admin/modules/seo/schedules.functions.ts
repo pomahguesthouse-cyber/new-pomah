@@ -8,7 +8,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 function db(client: unknown): SupabaseClient {
   return client as SupabaseClient;
@@ -105,7 +105,7 @@ export type GeneratedArticleRow = {
 /* ─── Generated articles ──────────────────────────────────────────────────── */
 
 export const listGeneratedArticles = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -141,7 +141,7 @@ export const listGeneratedArticles = createServerFn({ method: "POST" })
   });
 
 export const deleteGeneratedArticle = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await db(context.supabase)
@@ -155,7 +155,7 @@ export const deleteGeneratedArticle = createServerFn({ method: "POST" })
 /* ─── Manual event creation (admin) ───────────────────────────────────────── */
 
 export const createManualEvent = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({

@@ -1,4 +1,5 @@
 import { SupabaseClient } from "@supabase/supabase-js";
+import { readStaffPropertyProfile } from "@/admin/lib/staff-property";
 import { guestNameSafeForThreadDisplay } from "@/ai/state-machine/booking-summary-text";
 import { isOnsitePaymentMethod, requiresFullPayment } from "@/lib/deposit-policy";
 import { buildOnsiteInvoicePaymentLines, formatGuestRupiah, ONSITE_GUEST_PAYMENT_LINE, ONSITE_STATUS_LABEL } from "@/lib/guest-payment-copy";
@@ -196,7 +197,7 @@ export async function generateAndSendInvoiceNotification({
     }
 
     const guest = booking.guests as any;
-    const property = booking.properties as any;
+    const property = (booking.properties ?? await readStaffPropertyProfile(supabase)) as any;
 
     if (!skipWhatsApp && !guest?.phone) {
       return { ok: false, error: "Guest has no phone number, cannot send notification", pdf_url: null, wa_sent: false };
@@ -472,7 +473,7 @@ export async function sendExtraBedUpdateSummary({
       return { ok: false, wa_sent: false, error: bErr?.message ?? "Booking not found" };
     }
     const guest = (booking as any).guests;
-    const property = (booking as any).properties;
+    const property = (booking as any).properties ?? await readStaffPropertyProfile(supabase);
     if (!guest?.phone) {
       return { ok: false, wa_sent: false, error: "Guest tanpa nomor HP" };
     }

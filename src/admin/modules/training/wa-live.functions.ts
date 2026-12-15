@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 /**
@@ -141,7 +141,7 @@ async function mirrorMessages(chatId: string, limit: number) {
 }
 
 export const listWaLiveChats = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ limit: z.number().int().min(1).max(500).default(200) }).parse(d ?? {}))
   .handler(async ({ data }) => {
     const rows = await mirrorChats(data.limit);
@@ -149,7 +149,7 @@ export const listWaLiveChats = createServerFn({ method: "GET" })
   });
 
 export const listWaLiveMessages = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ chatId: z.string().trim().min(1), limit: z.number().int().min(1).max(300).default(120) }).parse(d ?? {}))
   .handler(async ({ data }) => {
     const decodedChatId = decodeURIComponent(data.chatId.replace(/^live:/, ""));

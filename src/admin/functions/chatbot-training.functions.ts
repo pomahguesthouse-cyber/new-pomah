@@ -6,7 +6,7 @@
  */
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { loadTrainingAiConfig } from "@/services/training-ai-config";
 import {
   buildCuratedEmbeddingText,
@@ -48,7 +48,7 @@ const listInput = z
   });
 
 export const listTrainingExamples = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => listInput.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     let q = (context.supabase as any)
@@ -141,7 +141,7 @@ async function embedCuratedInline(ids: string[]): Promise<void> {
 }
 
 export const uploadTrainingExamples = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => uploadInput.parse(d))
   .handler(async ({ data, context }) => {
     const rows = data.examples.map((ex) => ({
@@ -177,7 +177,7 @@ const updateInput = z.object({
 });
 
 export const updateTrainingExample = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => updateInput.parse(d))
   .handler(async ({ data, context }) => {
     const patch: Record<string, unknown> = {};
@@ -203,7 +203,7 @@ export const updateTrainingExample = createServerFn({ method: "POST" })
 
 const deleteInput = z.object({ id: z.string().min(1) });
 export const deleteTrainingExample = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => deleteInput.parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await (context.supabase as any)
@@ -223,7 +223,7 @@ const backfillInput = z
   .object({ maxRows: z.number().int().min(1).max(200).default(50) });
 
 export const backfillCuratedEmbeddings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => backfillInput.parse(d ?? {}))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -253,7 +253,7 @@ const promoteInput = z.object({
 });
 
 export const promoteLogToCurated = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => promoteInput.parse(d))
   .handler(async ({ data, context }) => {
     // Cek apakah sudah pernah dipromosi

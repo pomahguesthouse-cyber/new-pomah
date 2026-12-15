@@ -1,3 +1,9 @@
+# Manager authorization and data visibility
+
+- [x] Diagnose live role/RLS, use the existing property, assign the missing manager role without creating another account.
+- [x] Add server guards, restricted manager database policies, protected RPCs and safe invoice property reads.
+- [ ] Verify manager reads and forbidden actions safely, run related/full regressions, and commit. No publish if tests fail.
+
 # Jawaban pengembalian kunci saat check-out
 
 - [x] Tambahkan FAQ deterministik, pengecualian check-in/komplain/multi-intent, dan prompt Front Office yang sinkron.

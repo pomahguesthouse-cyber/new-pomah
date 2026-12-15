@@ -10,7 +10,7 @@
 
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
 
 const listInput = z.object({
   search: z.string().trim().max(120).optional(),
@@ -21,7 +21,7 @@ const listInput = z.object({
 });
 
 export const listContacts = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => listInput.parse(d))
   .handler(async ({ data, context }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -55,7 +55,7 @@ export const listContacts = createServerFn({ method: "POST" })
 const detailInput = z.object({ id: z.string().uuid() });
 
 export const getContactDetail = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => detailInput.parse(d))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -106,7 +106,7 @@ const updateInput = z.object({
 });
 
 export const updateContact = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => updateInput.parse(d))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -129,7 +129,7 @@ const mergeInput = z.object({
 });
 
 export const mergeContacts = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => mergeInput.parse(d))
   .handler(async ({ data }) => {
     if (data.sourceId === data.targetId) throw new Error("Sumber dan tujuan sama");
@@ -155,7 +155,7 @@ const reminderInput = z.object({
 });
 
 export const sendPreArrivalReminder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => reminderInput.parse(d))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");

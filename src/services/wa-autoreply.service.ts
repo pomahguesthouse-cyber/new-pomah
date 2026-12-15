@@ -106,6 +106,8 @@ import {
   adaptMediaSlotQuestion,
   decideBrochureRepeat,
   inboundBurstText,
+  mediaSlotsFromContext,
+  planAffirmationAfterDeliveredMedia,
   planMediaFastPath,
   planRoomPhotos,
   roomsForPhotoPlan,
@@ -2664,6 +2666,28 @@ export async function executeAutoreplyForPhone(
   // gerbang training nanti dilonggarkan.
   const skipSopRetrieval = shouldSkipSopRetrieval(lastMessage ?? "");
 
+  // "Ya" setelah brosur yang sudah terkirim bukan permintaan foto baru
+  // (14 Des 2026: LLM memanggil send_room_photos pada "Ya").
+  if (!reply && !isManager && lastMessage) {
+    const continuation = planAffirmationAfterDeliveredMedia({
+      message: lastMessage,
+      messages: rollingMessages,
+      explicitMediaOffer: isMediaOfferAcceptance(rollingMessages),
+    });
+    if (continuation && !repeatsLastBotReply(continuation, rollingMessages)) {
+      adoptReply(continuation);
+      orchResult = {
+        agentKey: "front-office",
+        intent: "media_followup",
+        routingConfidence: 1,
+        escalated: false,
+        toolsUsed: ["media-context"],
+        fastPath: true,
+      };
+      console.info(`[Autoreply] Bare affirmation after media — no resend for ${phone.slice(-6)}`);
+    }
+  }
+
   // O1: retrieval training signals dimulai DI SINI, paralel dengan SOP
   // retrieval di bawah — keduanya independen (embedding + RPC masing-masing).
   // Dulu serial: SOP selesai dulu baru training mulai, menambah ~0,3-0,8s.
@@ -2854,7 +2878,6 @@ export async function executeAutoreplyForPhone(
   }
 
   // Booking-aware context (activeBookingContext) sudah dimuat sebelum fast path.
-
 
   for (let attempt = 1; attempt <= AI_MAX_ATTEMPTS && !reply; attempt++) {
     if (attempt > 1) await sleep(Math.min(1000 * attempt, 3000));
@@ -3324,24 +3347,22 @@ export async function executeAutoreplyForPhone(
   }
 
   // Invarian #5: balasan media jangan menanyakan ulang slot yang sudah
-  // disebut tamu di percakapan ini (insiden 28 Sep 2026).
+  // disebut tamu di percakapan ini (insiden 28 Sep 2026). Jumlah tamu
+  // memakai partialAdults dan "ber 6", bukan hanya adults/guestCount.
   try {
-    const todayIso = todayWIB();
     const slots = ((bookingState as any)?.slots ?? {}) as Record<string, unknown>;
     const recentInbound = rollingMessages.filter((m) => m.direction === "in").map((m) => m.body ?? "");
-    const summaryCheckIn =
-      typeof chatSummaryJson?.check_in === "string" && chatSummaryJson.check_in >= todayIso
-        ? chatSummaryJson.check_in
-        : null;
-    const hasDates =
-      (typeof slots.checkIn === "string" && (slots.checkIn as string) >= todayIso) ||
-      !!summaryCheckIn ||
-      recentInbound.some((b) => !!parseAvailabilityDateRange(b, todayIso));
-    const hasGuests =
-      Number(slots.adults ?? slots.guestCount ?? 0) > 0 ||
-      (!!summaryCheckIn && Number(chatSummaryJson?.guest_count ?? 0) > 0) ||
-      recentInbound.some((b) => !!parseGuestCountFollowup(b));
-    finalReply = adaptMediaSlotQuestion(finalReply, { hasDates, hasGuests });
+    const recentOutbound = rollingMessages.filter((m) => m.direction === "out").map((m) => m.body ?? "");
+    finalReply = adaptMediaSlotQuestion(
+      finalReply,
+      mediaSlotsFromContext({
+        slots,
+        summary: chatSummaryJson as { check_in?: unknown; check_out?: unknown; guest_count?: unknown } | null,
+        recentInbound,
+        recentOutbound,
+        today: todayWIB(),
+      }),
+    );
   } catch (e) {
     console.warn("[Autoreply] adaptMediaSlotQuestion failed (non-fatal):", e);
   }

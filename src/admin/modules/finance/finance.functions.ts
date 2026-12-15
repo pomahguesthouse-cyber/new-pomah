@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import {
   cashReceivedInPeriod,
   EXCLUDED_BOOKING_STATUS_FILTER,
@@ -70,7 +70,7 @@ function nightsOf(checkIn: string, checkOut: string): number {
 
 /** Laporan lengkap untuk satu periode. */
 export const getFinanceReport = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => rangeSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { supabase } = context;
@@ -247,7 +247,7 @@ export const getFinanceReport = createServerFn({ method: "GET" })
 
 /** Daftar pengeluaran untuk tabel admin. */
 export const listExpenses = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => rangeSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { data: rows, error } = await context.supabase
@@ -262,7 +262,7 @@ export const listExpenses = createServerFn({ method: "GET" })
   });
 
 export const createExpense = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => expenseInputSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { data: row, error } = await context.supabase
@@ -275,7 +275,7 @@ export const createExpense = createServerFn({ method: "POST" })
   });
 
 export const updateExpense = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => expenseInputSchema.extend({ id: z.string().min(1) }).parse(d))
   .handler(async ({ data, context }) => {
     const { id, ...patch } = data;
@@ -290,7 +290,7 @@ export const updateExpense = createServerFn({ method: "POST" })
   });
 
 export const deleteExpense = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().min(1) }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("expenses").delete().eq("id", data.id);
@@ -300,7 +300,7 @@ export const deleteExpense = createServerFn({ method: "POST" })
 
 /** Impor massal dari file CSV/Excel yang sudah di-parse di sisi browser. */
 export const importExpenses = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ rows: z.array(expenseInputSchema).min(1).max(1000) }).parse(d))
   .handler(async ({ data, context }) => {
     const payload = data.rows.map((r) => ({ ...r, created_by: context.userId }));

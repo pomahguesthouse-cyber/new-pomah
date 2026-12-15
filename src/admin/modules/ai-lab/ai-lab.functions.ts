@@ -6,7 +6,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
 import { normalizeAssistantName } from "@/ai/agents/persona";
 import {
   parseAutoPauseMinutes,
@@ -328,7 +328,7 @@ export async function resolveHumanTakeoverMs(client: SupabaseClient): Promise<nu
 
 /** Read the AI LAB configuration from the first property row. */
 export const getAiLabConfig = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("properties")
@@ -344,7 +344,7 @@ export const getAiLabConfig = createServerFn({ method: "GET" })
 
 /** Persist the AI LAB configuration onto the property row. */
 export const updateAiLabConfig = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().min(1), config: z.record(z.string(), z.unknown()) }).parse(d),
   )
@@ -368,7 +368,7 @@ export const updateAiLabConfig = createServerFn({ method: "POST" })
  * yang menentukan chatbot membalas otomatis atau tidak.
  */
 export const getGlobalAutoReply = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("properties")
@@ -385,7 +385,7 @@ export const getGlobalAutoReply = createServerFn({ method: "GET" })
 
 /** Aktif/nonaktifkan auto-reply chatbot secara global. */
 export const setGlobalAutoReply = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ enabled: z.boolean() }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: row } = await db(context.supabase)
@@ -439,7 +439,7 @@ export async function readTrainingRagConfig(
 
 /** Get retry hourly stats rollup. */
 export const getRetryStats = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (db(context.supabase) as any)
       .from("ai_retry_stats")
@@ -461,7 +461,7 @@ export const getRetryStats = createServerFn({ method: "GET" })
 
 /** Get recent retry logs details. */
 export const getRetryLogs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (db(context.supabase) as any)
       .from("ai_retry_audit")
@@ -489,7 +489,7 @@ export const getRetryLogs = createServerFn({ method: "GET" })
 
 /** Get queue latency and LLM call duration stats rollup. */
 export const getQueueMetricsStats = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (db(context.supabase) as any)
       .from("wa_queue_latency_stats")
@@ -524,7 +524,7 @@ export const getQueueMetricsStats = createServerFn({ method: "GET" })
 
 /** Get recent queue jobs list details. */
 export const getQueueJobs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (db(context.supabase) as any)
       .from("wa_conversation_queue")
