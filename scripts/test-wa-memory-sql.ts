@@ -83,8 +83,8 @@ assert.deepEqual(mergeSlots(null, { checkIn: "2026-10-03" }), { checkIn: "2026-1
 const wa = readFileSync(new URL("../src/services/wa-autoreply.service.ts", import.meta.url), "utf8");
 assert.equal(
   (wa.match(/const \w+ = availabilitySlotPatch\(/g) ?? []).length,
-  4,
-  "empat fast-path availability (malam ini, daftar, kontekstual, rombongan besar)",
+  5,
+  "lima fast-path availability (malam ini, daftar, kontekstual, rombongan besar, unit vs kamar)",
 );
 assert.match(wa, /partialAdults = result\.guests\.adults/, "jumlah tamu ikut disimpan bila sudah diketahui");
 assert.equal((wa.match(/MENGGABUNG slots/g) ?? []).length, 2);
