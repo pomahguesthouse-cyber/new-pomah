@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { inferTrainingIntent } from "../src/services/training-retrieval.service";
+import { findTrainingContext, inferTrainingIntent } from "../src/services/training-retrieval.service";
 
 type Case = {
   message: string;
@@ -52,6 +52,33 @@ for (const testCase of cases) {
     testCase.expected,
     `Intent mismatch for ${JSON.stringify(testCase.message)}: expected ${testCase.expected}, got ${actual}`,
   );
+}
+
+// ── Ambang contoh positif (7 Des 2026: 0 dari 2.903 balasan memakai contoh) ──
+{
+  const thresholds: number[] = [];
+  const curatedRows = [
+    { id: "hit", user_message: "ada kamar tgl 25?", ideal_assistant_response: "Ada Kak", intent: "availability_check", stage: "availability", similarity: 0.56 },
+    { id: "weak", user_message: "fasilitas apa saja", ideal_assistant_response: "AC, WiFi", intent: "facility_inquiry", stage: "facility", similarity: 0.42 },
+  ];
+  const fakeDb = {
+    rpc: async (name: string, args: { match_threshold: number }) => {
+      thresholds.push(args.match_threshold);
+      if (name === "match_chatbot_training_examples") return { data: curatedRows, error: null };
+      return { data: [], error: null };
+    },
+  } as never;
+  const silence = console.info;
+  console.info = () => {};
+  const found = await findTrainingContext(
+    fakeDb,
+    { userMessage: "masih ada kamar kosong tanggal 25?" },
+    { apiKey: "k", baseUrl: "http://x", model: "m" } as never,
+    { limit: 2, queryEmbedding: [0.1] },
+  );
+  console.info = silence;
+  assert.deepEqual(found.map((ex) => ex.id), ["hit"], "contoh relevan (raw 0,56 + boost) harus terpakai");
+  assert.ok(thresholds.every((t) => t <= 0.5), "RPC tidak boleh memotong di 0,72 lagi");
 }
 
 console.log(`✓ ${cases.length} training retrieval regression cases passed`);

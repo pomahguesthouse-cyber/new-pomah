@@ -5,7 +5,7 @@
  */
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 const STATUS_VALUES = ["open", "approved", "adjusted", "cancelled", "resolved"] as const;
 export type HandoffStatus = (typeof STATUS_VALUES)[number];
@@ -43,7 +43,7 @@ const listInput = z
   });
 
 export const listHandoffTickets = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => listInput.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     const supabase = context.supabase as unknown as {
@@ -75,7 +75,7 @@ const updateInput = z.object({
 });
 
 export const updateHandoffTicket = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => updateInput.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     const update: Record<string, unknown> = {

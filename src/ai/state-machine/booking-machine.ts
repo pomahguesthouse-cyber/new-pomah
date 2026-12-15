@@ -2129,7 +2129,7 @@ export const ROOM_CHANGE_INTENT_RE =
  * di blok pendingRoomChange, sebelum fungsi ini dipakai.
  */
 const SHORT_ACK_RE =
-  /^(?:siap|sip|noted|ok+|oke|okay|okey|baik(?:lah)?|makasih|terima\s*kasih|trims?|thanks?|thx|tq|ya|iya|iyaa+)(?:\s+(?:kak|ka|kk|kakak|ya|iya|dong|deh|min|mba?k|mas|pak|bu))*[\s.!,🙏👍]*$/i;
+  /^(?:siap|sip|noted|ok+|oke|okay|okey|baik(?:lah)?|makasih|terima\s*kasih|trims?|thanks?|thx|tq|ya|iya|iyaa+)(?:\s+(?:kak|ka|kk|kakak|ya|iya|dong|deh|min|mba?k|mas|pak|bu))*[\s.!,🙏👍]*$/iu;
 
 export function isShortAcknowledgement(message: string): boolean {
   const text = (message ?? "").trim();
@@ -2139,7 +2139,7 @@ export function isShortAcknowledgement(message: string): boolean {
 
 /** "ya" / "ya kak" setelah booking ada tetap diserahkan ke Finance, bukan dijawab di sini. */
 function isBareYes(message: string): boolean {
-  return /^(?:ya|iya|iyaa+|yes|yess+)(?:\s+(?:kak|ka|kk|kakak))*[\s.!,🙏👍]*$/i.test((message ?? "").trim());
+  return /^(?:ya|iya|iyaa+|yes|yess+)(?:\s+(?:kak|ka|kk|kakak))*[\s.!,🙏👍]*$/iu.test((message ?? "").trim());
 }
 const ROOM_CHANGE_DENY_RE = /\b(tidak|tdk|gak|ga|nggak|ngga|enggak|engga|batal|gak jadi|nggak jadi|tidak jadi|cancel|no)\b/i;
 

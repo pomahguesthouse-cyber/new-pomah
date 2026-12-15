@@ -509,6 +509,21 @@ export function formatAvailabilityForGuestCount(
       return `- ${pick.quantity} kamar ${pick.name}${priceText}`;
     });
 
+    // Hasil "kombinasi" berisi 1 kamar saja berarti kamar itu memang cukup
+    // sendiri. Log 7 Des 2026: "tidak ada satu kamar yang cukup sendiri, tapi
+    // ... kombinasi: - 1 kamar Family Room 222" — kalimatnya bertentangan.
+    if (combination.rooms === 1) {
+      return {
+        intent: "deterministic_availability_multi_room_combination",
+        reply: withLargeGroupHandoff(
+          `Untuk ${period} dengan ${guestLabel}, masih tersedia:\n` +
+            `${lines.join("\n")}\n\n` +
+            `Kamar ini cukup untuk ${guests.total} tamu. Kakak mau saya bantu proses?`,
+          guests.total,
+        ),
+      };
+    }
+
     return {
       intent: "deterministic_availability_multi_room_combination",
       reply: withLargeGroupHandoff(

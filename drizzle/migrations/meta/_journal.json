@@ -50,6 +50,48 @@
       "when": 1795563645966,
       "tag": "0006_lock_nov22_backup_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796655997322,
+      "tag": "0007_drop_unused_objects",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797165576889,
+      "tag": "0008_manager_least_privilege",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797165727046,
+      "tag": "0009_manager_booking_update_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797193316348,
+      "tag": "0010_manager_rpc_and_payment_validation",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797193508497,
+      "tag": "0011_manager_room_line_insert_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797193664672,
+      "tag": "0012_manager_private_read_boundaries",
+      "breakpoints": true
     }
   ]
 }

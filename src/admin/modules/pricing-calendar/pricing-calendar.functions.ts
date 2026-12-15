@@ -14,7 +14,7 @@
 
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 const ISO_DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD");
 const MAX_BATCH_DATES = 366;
@@ -23,7 +23,7 @@ const MAX_RATE        = 50_000_000;
 // ─── List room types ────────────────────────────────────────────────────────
 
 export const listRoomTypesForPricingCalendar = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("room_types")
@@ -41,7 +41,7 @@ export const listRoomTypesForPricingCalendar = createServerFn({ method: "GET" })
 // ─── Get one month of overrides for a single room type ─────────────────────
 
 export const getMonthDailyRates = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       room_type_id: z.string().uuid(),
@@ -77,7 +77,7 @@ export const getMonthDailyRates = createServerFn({ method: "GET" })
 // ─── Upsert overrides for a list of dates ──────────────────────────────────
 
 export const upsertDailyRates = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       room_type_id:  z.string().uuid(),
@@ -175,7 +175,7 @@ export const upsertDailyRates = createServerFn({ method: "POST" })
  * same thing for the WhatsApp managerial path.
  */
 export const updateRoomTypeRates = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       room_type_id:  z.string().uuid(),
@@ -204,7 +204,7 @@ export const updateRoomTypeRates = createServerFn({ method: "POST" })
 // ─── Delete overrides (= reset to base) ────────────────────────────────────
 
 export const deleteDailyRates = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       room_type_id: z.string().uuid(),

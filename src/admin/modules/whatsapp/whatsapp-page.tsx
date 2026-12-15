@@ -64,6 +64,7 @@ import {
 } from "@/admin/functions/whatsapp.functions";
 import { getAiLabConfig, formatAgentBadge, type AiLabConfig } from "@/admin/modules/ai-lab/ai-lab.functions";
 import { supabase } from "@/integrations/supabase/client";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
 import { WA_KEYBOARD_TEXT_PROPS } from "./wa-keyboard";
 import { useRealtimeInvalidate } from "@/admin/hooks/use-realtime-invalidate";
 import { isLegacyReactionBubble, summarizeReactions } from "@/services/wa-reactions";
@@ -412,6 +413,7 @@ export function WhatsAppPage({
 
   const aiModeFn = useServerFn(setAiMode);
   const simulateFn = useServerFn(simulateInbound);
+  const canDeleteThread = useStaffAccess().data === "full";
   const deleteFn = useServerFn(deleteThread);
   const trainingFn = useServerFn(setTrainingExample);
   const updateSummaryFn = useServerFn(updateChatSummary);
@@ -1375,6 +1377,7 @@ export function WhatsAppPage({
                     </>
                   )}
                 </Button>
+                {canDeleteThread && (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1388,6 +1391,7 @@ export function WhatsAppPage({
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
+                )}
               </div>
             </header>
 

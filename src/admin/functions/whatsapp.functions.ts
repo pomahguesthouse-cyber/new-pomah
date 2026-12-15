@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { laterPause } from "@/services/wa-autoreply/admin-handoff";
 import { z } from "zod";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   persistThreadSummary,
@@ -36,6 +37,7 @@ import {
 import { withSignedWhatsAppMedia } from "@/services/wa-signed-media";
 import { runDeferred } from "@/lib/cf-context";
 import { resolveHumanTakeoverMs } from "@/admin/modules/ai-lab/ai-lab.functions";
+import { DEFAULT_SUMMARY_LOVABLE_MODEL } from "@/services/wa-autoreply/summary-model";
 
 /**
  * Kolom daftar thread yang benar-benar dipakai UI inbox. Dulu `select("*")`
@@ -67,7 +69,7 @@ function sanitizeSearch(q: string | undefined): string {
 }
 
 export const listThreads = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => listThreadsInput.parse(d))
   .handler(async ({ data, context }) => {
     const limit = data?.limit ?? THREAD_LIST_DEFAULT_LIMIT;
@@ -143,7 +145,7 @@ export const listThreads = createServerFn({ method: "GET" })
 const seedingThreads = new Set<string>();
 
 export const getThread = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -218,7 +220,7 @@ export const getThread = createServerFn({ method: "GET" })
 
 /** Pesan lebih lama dari `before` (inklusif; klien membuang duplikat by id). */
 export const getOlderMessages = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -273,7 +275,7 @@ async function withOutboundMediaUrls<T extends { metadata?: unknown }>(messages:
 }
 
 export const sendMessage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => parseAdminSendInput(d))
   .handler(async ({ data, context }) => {
     const { data: thread } = await context.supabase
@@ -404,7 +406,7 @@ export const sendMessage = createServerFn({ method: "POST" })
  * Tidak dibatasi anti-spam bot; tetap dicatat supaya bot tidak mengirim ulang.
  */
 export const sendBrochure = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: thread } = await context.supabase
@@ -636,7 +638,7 @@ export const sendShareLocation = createServerFn({ method: "POST" })
   });
 
 export const markRead = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     await context.supabase
@@ -647,7 +649,7 @@ export const markRead = createServerFn({ method: "POST" })
   });
 
 export const togglePinned = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid(), pinned: z.boolean() }).parse(d))
   .handler(async ({ data, context }) => {
     await context.supabase
@@ -658,7 +660,7 @@ export const togglePinned = createServerFn({ method: "POST" })
   });
 
 export const setStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), status: z.enum(["open", "closed"]) }).parse(d),
   )
@@ -671,7 +673,7 @@ export const setStatus = createServerFn({ method: "POST" })
   });
 
 export const setAiMode = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), aiAuto: z.boolean() }).parse(d),
   )
@@ -699,6 +701,13 @@ export const setAiMode = createServerFn({ method: "POST" })
         console.warn("[Admin WhatsApp] gagal menutup tiket handoff:", e);
       }
       try {
+        // Balasan staf sebelum tombol ini ditekan tidak lagi membuat bot diam.
+        const { releaseStaffSilence } = await import("@/services/wa-autoreply/staff-silence");
+        await releaseStaffSilence(supabaseAdmin as any, data.threadId);
+      } catch (e) {
+        console.warn("[Admin WhatsApp] gagal melepas jeda balasan staf:", e);
+      }
+      try {
         const { clearHumanHandoffForThread } = await import("@/services/frustration-detector");
         await clearHumanHandoffForThread(context.supabase as any, data.threadId);
       } catch (e) {
@@ -709,7 +718,7 @@ export const setAiMode = createServerFn({ method: "POST" })
   });
 
 export const simulateInbound = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), body: z.string().min(1).max(4000) }).parse(d),
   )
@@ -738,7 +747,7 @@ async function callAI(messages: Array<{ role: string; content: string }>) {
 }
 
 export const draftAiReply = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: messages } = await context.supabase
@@ -775,7 +784,7 @@ export const draftAiReply = createServerFn({ method: "POST" })
   });
 
 export const summarizeThread = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: messages } = await context.supabase
@@ -788,7 +797,8 @@ export const summarizeThread = createServerFn({ method: "POST" })
       .map((m) => `${m.direction === "in" ? "Guest" : "Host"}: ${m.body}`)
       .join("\n");
 
-    const summary = await callAI([
+    const { generateGatewaySummaryText } = await import("@/services/wa-autoreply/summary-gateway.server");
+    const summary = await generateGatewaySummaryText([
       {
         role: "system",
         content:
@@ -802,7 +812,7 @@ export const summarizeThread = createServerFn({ method: "POST" })
 
     let summaryJson: Record<string, string | number | boolean | null> | null = null;
     try {
-      const jsonRaw = await callAI([
+      const jsonRaw = await generateGatewaySummaryText([
         {
           role: "system",
           content:
@@ -823,7 +833,7 @@ export const summarizeThread = createServerFn({ method: "POST" })
             '}',
         },
         { role: "user", content: transcript },
-      ]);
+      ], { json: true });
       if (jsonRaw) {
         const match = jsonRaw.match(/\{[\s\S]*\}/);
         if (match) {
@@ -849,7 +859,7 @@ export const summarizeThread = createServerFn({ method: "POST" })
   });
 
 export const deleteThread = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     await context.supabase
@@ -869,7 +879,7 @@ export const deleteThread = createServerFn({ method: "POST" })
   });
 
 export const classifyIntent = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: messages } = await context.supabase
@@ -948,7 +958,7 @@ export const classifyIntent = createServerFn({ method: "POST" })
   });
 
 export const setTrainingExample = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), value: z.boolean() }).parse(d),
   )
@@ -961,7 +971,7 @@ export const setTrainingExample = createServerFn({ method: "POST" })
   });
 
 export const toggleOverrideAutoReply = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), value: z.boolean() }).parse(d),
   )
@@ -974,7 +984,7 @@ export const toggleOverrideAutoReply = createServerFn({ method: "POST" })
   });
 
 export const updateChatSummary = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), summary: z.string() }).parse(d),
   )
@@ -999,12 +1009,12 @@ export const updateChatSummary = createServerFn({ method: "POST" })
   });
 
 export const regenerateStructuredSummary = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const config = await resolvePropertyAiConfig(supabaseAdmin as any, {
-      lovableFallbackModel: "google/gemini-2.5-flash",
+      lovableFallbackModel: DEFAULT_SUMMARY_LOVABLE_MODEL,
     });
     if (!config) throw new Error("AI API key tidak tersedia.");
 
@@ -1015,7 +1025,7 @@ export const regenerateStructuredSummary = createServerFn({ method: "POST" })
   });
 
 export const clearChatSummary = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     await clearWhatsappThreadSummary(context.supabase as any, data.threadId);
@@ -1025,7 +1035,7 @@ export const clearChatSummary = createServerFn({ method: "POST" })
 // ─── Conversation Monitor Functions ──────────────────────────────────────────
 
 export const getConversationAlerts = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (context.supabase as any)
       .from("conversation_alerts")
@@ -1037,7 +1047,7 @@ export const getConversationAlerts = createServerFn({ method: "GET" })
   });
 
 export const dismissConversationAlert = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({
       alertId: z.string().uuid(),
@@ -1058,7 +1068,7 @@ export const dismissConversationAlert = createServerFn({ method: "POST" })
   });
 
 export const triggerManualAlert = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({
       threadId: z.string().uuid(),

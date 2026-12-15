@@ -439,6 +439,20 @@ function labeledStayDate(text: string, label: RegExp, today: string): string | n
   return makeIsoDate(Number(match[1]), month, resolveYear(month, match[3], today));
 }
 
+/** Tanggal (angka saja) sesudah label check-in/out, bila TIDAK diikuti nama bulan atau satuan. */
+function labeledStayDay(text: string, label: RegExp): number | null {
+  const re = new RegExp(
+    `(?:${label.source})(?:\\s*(?:nya|tanggal|tgl\\.?|pada|di|:|jadi|ke|menjadi))*\\s*(\\d{1,2})\\b`,
+    "i",
+  );
+  const match = text.match(re);
+  if (!match || match.index === undefined) return null;
+  const after = followingWord(text, match.index + match[0].length);
+  if (after && (UNIT_WORD_RE.test(after) || resolveMonthName(after))) return null;
+  const day = Number(match[1]);
+  return day >= 1 && day <= 31 ? day : null;
+}
+
 function tryExplicitStay(text: string, today: string): ExplicitStay | null {
   const labeledIn = labeledStayDate(text, CHECKIN_LABEL, today);
   const labeledOut = labeledStayDate(text, CHECKOUT_LABEL, today);
@@ -448,6 +462,16 @@ function tryExplicitStay(text: string, today: string): ExplicitStay | null {
   // Hanya check-out: jangan jadikan tanggal itu check-in + 1 malam.
   if (labeledOut && !labeledIn) return null;
   if (labeledIn && !labeledOut) return assumedOneNight(labeledIn);
+
+  // Label check-in DAN check-out tanpa nama bulan: "chek-in nya tanggal 11
+  // cek-out nya tgl 12". Log 8 Nov 2026: pola ini tidak terbaca, pesan jatuh
+  // ke LLM dan timeout (`ai_no_reply`). Bulan mengikuti `bareDayRange`.
+  const dayIn = labeledStayDay(text, CHECKIN_LABEL);
+  const dayOut = labeledStayDay(text, CHECKOUT_LABEL);
+  if (dayIn !== null && dayOut !== null) {
+    const range = bareDayRange(dayIn, dayOut, today);
+    if (range) return range;
+  }
 
   // Lintas bulan/tahun dengan dua nama bulan: "31 Des-4 Jan 2027",
   // "26 des -1 jan". Tanpa pola ini dayMonth mengambil tanggal pertama saja

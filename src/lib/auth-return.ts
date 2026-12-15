@@ -23,6 +23,7 @@ export function safeNext(next: string | null | undefined): string | null {
   const value = next.trim();
   if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return null;
   if (value.includes("\\") || value.includes("://")) return null;
+  // eslint-disable-next-line no-control-regex -- menolak karakter kontrol memang tujuannya
   if (/[\u0000-\u001F\u007F]/.test(value)) return null;
   try {
     const decoded = decodeURIComponent(value);

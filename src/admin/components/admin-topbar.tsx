@@ -37,6 +37,8 @@ import {
 import { useTheme } from "@/hooks/use-theme";
 import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
+import { isManagerAllowedPath } from "@/admin/lib/staff-access";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
 import { clearAdminAssignFlag, clearAuthNext, clearStaffSessionHint } from "@/lib/auth-return";
 import { unregisterStaffPush } from "@/lib/native-admin";
 
@@ -116,6 +118,9 @@ export function AdminTopbar({
   const { theme, toggle } = useTheme();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const [open, setOpen] = useState(false);
+  // Manager hanya melihat pintasan ke halaman yang boleh dibukanya.
+  const managerOnly = useStaffAccess().data === "manager";
+  const commands = managerOnly ? COMMANDS.filter((c) => isManagerAllowedPath(c.to)) : COMMANDS;
 
   const calendarChrome = path === "/admin/calendar" || path.startsWith("/admin/calendar/");
   const title =
@@ -280,15 +285,19 @@ export function AdminTopbar({
                 </div>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => navigate({ to: "/admin/settings" })}>
-                <UserIcon className="mr-2 h-4 w-4" />
-                Profile
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => navigate({ to: "/admin/settings" })}>
-                <SettingsIcon className="mr-2 h-4 w-4" />
-                Settings
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
+              {!managerOnly && (
+                <>
+                  <DropdownMenuItem onClick={() => navigate({ to: "/admin/settings" })}>
+                    <UserIcon className="mr-2 h-4 w-4" />
+                    Profile
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => navigate({ to: "/admin/settings" })}>
+                    <SettingsIcon className="mr-2 h-4 w-4" />
+                    Settings
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
               <DropdownMenuItem
                 onClick={signOut}
                 className="text-destructive focus:text-destructive"
@@ -306,7 +315,7 @@ export function AdminTopbar({
         <CommandList>
           <CommandEmpty>No results.</CommandEmpty>
           <CommandGroup heading="Navigation">
-            {COMMANDS.map((c) => (
+            {commands.map((c) => (
               <CommandItem
                 key={c.to}
                 value={c.label}

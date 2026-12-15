@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { FACILITY_FIELDS } from "@/services/room-facility-kb";
 
 /**
@@ -8,7 +8,7 @@ import { FACILITY_FIELDS } from "@/services/room-facility-kb";
  * Supabase milik user → RLS tabel berlaku (baca: staf, tulis: admin).
  */
 export const listFacilityKb = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const db = context.supabase as any;
     const [kb, rooms] = await Promise.all([
@@ -28,7 +28,7 @@ const fieldShape = Object.fromEntries(
 ) as Record<string, z.ZodOptional<z.ZodNullable<z.ZodString>>>;
 
 export const saveFacilityKb = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({ roomTypeId: z.string().uuid().nullable(), values: z.object(fieldShape) })

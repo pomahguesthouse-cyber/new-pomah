@@ -118,12 +118,12 @@ const THANKS_PATTERN = "terima\\s*kasih|terimakasih|makasih|trims?|thanks?|thank
 const PURE_BOOKING_APPROVAL_RE = new RegExp(
   `^(?:(?:ya|iya|oke|ok|baik)[\\s,.!]+)*(?:(?:sudah|udah)\\s+)?(?:${AFFIRMATIVE_PATTERN})` +
     `(?:[\\s,.!]+(?:${PARTICLE_PATTERN}|${THANKS_PATTERN}))*[\\s.!,🙏👍]*$`,
-  "i",
+  "iu",
 );
 
 const THANKS_ONLY_RE = new RegExp(
   `^(?:${THANKS_PATTERN})(?:[\\s.!,🙏]+(?:kak|ka|kk|kakak|ya|iya|min|mba?k|mas|pak|bu))*[\\s.!,🙏]*$`,
-  "i",
+  "iu",
 );
 
 const NEGATION_RE =
@@ -144,7 +144,7 @@ const STAY_NIGHTS_RE = /(?<!jam\s)\b\d{1,2}\s*malam\b/i;
 
 export function normalizeConfirmText(message: string): string {
   return (message ?? "")
-    .replace(/[\u200b\u200c\u200d\ufeff]/g, "")
+    .replace(/\u200b|\u200c|\u200d|\ufeff/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
