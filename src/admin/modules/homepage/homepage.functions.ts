@@ -8,7 +8,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { mergeHomepageConfig } from "./homepage.config";
 
 export {
@@ -26,7 +26,7 @@ function db(client: unknown): SupabaseClient {
 
 /** Read the homepage config from the first property row. */
 export const getHomepageConfig = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("properties")
@@ -48,7 +48,7 @@ export const getHomepageConfig = createServerFn({ method: "GET" })
  * diambil di server sehingga penyimpanan tidak gagal.
  */
 export const updateHomepageConfig = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({

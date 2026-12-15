@@ -422,6 +422,19 @@ export async function deliverStaffAlertWithTemplateFallback(
   return { ...templateResult, ok: false, error: combined, attempts, stopRetry: true };
 }
 
+/**
+ * Saluran alert staf. Bawaan: push aplikasi saja.
+ *
+ * Kanal WhatsApp resmi (Meta) menolak teks bebas ke staf di luar jendela 24
+ * jam (131047/131026) — 32 dari 32 alert WA staf gagal, Nov–Des 2026 — dan
+ * template Utility belum disetujui. Pemilik memutuskan alert cukup lewat
+ * aplikasi (7 Des 2026). `STAFF_ALERT_WHATSAPP=on` menghidupkan WA lagi,
+ * di samping push.
+ */
+export function staffAlertWhatsAppEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return /^(1|true|on|yes|ya)$/i.test((env.STAFF_ALERT_WHATSAPP ?? "").trim());
+}
+
 export function staffAlertDedupeKey(bookingId: string, managerId: string): string {
   return `new_booking:${bookingId}:${managerId}`;
 }
@@ -735,6 +748,32 @@ export function selectStaffAlertRecoveryTargets(input: {
   return targets;
 }
 
+/** Kunci log push alert booking baru (lihat `enqueueStaffPushOnce`). */
+export function staffPushDedupeKey(bookingId: string): string {
+  return `push:new_booking:${bookingId}`;
+}
+
+/**
+ * Mode push saja: booking non-batal, 2 menit–24 jam, yang belum punya log
+ * push `push:new_booking:<booking>`. Satu push per booking, bukan per pengelola.
+ */
+export function selectStaffPushRecoveryBookings(input: {
+  bookings: StaffAlertRecoveryBooking[];
+  logs: StaffAlertRecoveryLog[];
+  now?: number;
+}): string[] {
+  const now = input.now ?? Date.now();
+  const ids: string[] = [];
+  for (const booking of input.bookings) {
+    if (String(booking.status ?? "") === "cancelled") continue;
+    if (!inRecoveryWindow(booking.created_at, now)) continue;
+    const key = staffPushDedupeKey(booking.id);
+    if (input.logs.some((row) => row.dedupe_key === key && row.channel === "push")) continue;
+    ids.push(booking.id);
+  }
+  return ids;
+}
+
 function asCode(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
@@ -873,4 +912,74 @@ export async function applyNotificationLogDeliveryStatus(
     updated += 1;
   }
   return { updated };
+}
+
+/* ------------------------------------------------------------------ */
+/* Saluran cadangan staf: template Utility generik + push aplikasi     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Parameter template Meta tidak boleh memuat baris baru, tab, atau lebih dari
+ * empat spasi berturut-turut (ditolak 132018). Ratakan dan potong.
+ */
+export function flattenStaffParam(value: string | null | undefined, maxLen: number): string {
+  const flat = String(value ?? "")
+    .replace(/[\r\n\t]+/g, " · ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/(?:\s*·\s*){2,}/g, " · ")
+    .replace(/^\s*·\s*|\s*·\s*$/g, "")
+    .trim();
+  const text = flat || "-";
+  return text.length > maxLen ? `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : text;
+}
+
+function firstLineTitle(message: string): string {
+  const line = (message ?? "").split(/\r?\n/).find((l) => l.trim()) ?? "";
+  // Buang emoji / simbol di depan ("🏨 NEW BOOKING ALERT" → "NEW BOOKING ALERT").
+  return line.replace(/^[^\p{L}\p{N}]+/u, "").trim();
+}
+
+function labeledLine(message: string, labels: string[]): string | null {
+  for (const raw of (message ?? "").split(/\r?\n/)) {
+    const m = raw.match(/^[^\p{L}]*([\p{L} ]+?)\s*:\s*(.+)$/u);
+    if (m && labels.includes(m[1].trim().toLowerCase())) return m[2].trim();
+  }
+  return null;
+}
+
+/**
+ * Isi template handoff generik ({{1}} alasan, {{2}} nama tamu, {{3}} nomor,
+ * {{4}} pesan) dari teks alert apa pun. Dipakai untuk event staf yang tidak
+ * punya template khusus, supaya tetap terkirim di luar jendela 24 jam
+ * (insiden: 32 dari 32 alert WA staf gagal 131047/131026, Nov–Des 2026).
+ */
+export function buildGenericStaffTemplateParams(
+  message: string,
+  hints: { reason?: string | null; guestName?: string | null; phone?: string | null } = {},
+): string[] {
+  const reason = hints.reason ?? firstLineTitle(message);
+  const guestName = hints.guestName ?? labeledLine(message, ["guest", "tamu", "nama"]);
+  const phone = hints.phone ?? labeledLine(message, ["phone", "telepon", "nomor", "no hp", "wa"]);
+  const lines = (message ?? "").split(/\r?\n/);
+  const firstIdx = lines.findIndex((l) => l.trim());
+  const body = lines.slice(firstIdx + 1).join("\n");
+  return [
+    flattenStaffParam(reason, 80),
+    flattenStaffParam(guestName, 60),
+    flattenStaffParam(phone, 30),
+    flattenStaffParam(body, 600),
+  ];
+}
+
+/** Judul + isi push dari teks alert WA yang sama. */
+export function buildStaffPushFromMessage(message: string): { title: string; body: string } {
+  const title = firstLineTitle(message) || "Notifikasi Pomah";
+  const lines = (message ?? "").split(/\r?\n/);
+  const firstIdx = lines.findIndex((l) => l.trim());
+  const rest = lines
+    .slice(firstIdx + 1)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join(" · ");
+  return { title: title.slice(0, 80), body: (rest || title).slice(0, 240) };
 }

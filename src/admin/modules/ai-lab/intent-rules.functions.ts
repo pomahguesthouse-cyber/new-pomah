@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import {
   clearIntentRulesCache,
   classifyIntent,
@@ -18,7 +18,7 @@ const SaveRuleInput = z.object({
 });
 
 export const getIntentRules = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     const { data, error } = await supabaseAdmin
       .from("ai_intent_rules")
@@ -33,7 +33,7 @@ export const getIntentRules = createServerFn({ method: "GET" })
   });
 
 export const saveIntentRule = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => SaveRuleInput.parse(d))
   .handler(async ({ data }) => {
     if (data.delete && data.id) {
@@ -88,7 +88,7 @@ export const saveIntentRule = createServerFn({ method: "POST" })
  * agar admin bisa melihat & menyunting aturan bawaan, bukan mengeditnya buta.
  */
 export const seedDefaultIntentRules = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     const seed = getDefaultIntentRulesSeed();
 
@@ -128,7 +128,7 @@ const TestIntentInput = z.object({
  * berbasis aturan (deterministik) tanpa memicu fallback LLM.
  */
 export const testIntentClassification = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => TestIntentInput.parse(d))
   .handler(async ({ data }) => {
     const result = await classifyIntent(data.text, supabaseAdmin, undefined, {

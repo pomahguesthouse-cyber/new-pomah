@@ -1,18 +1,18 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { getGoogleReviews, type GoogleReview } from "@/public/functions/google-reviews.functions";
 
 // Existing simple SEO page routes
 export const listSeoPages = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await context.supabase.from("seo_pages").select("*").order("slug");
     return { pages: data ?? [] };
   });
 
 export const upsertSeoPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -53,7 +53,7 @@ export const upsertSeoPage = createServerFn({ method: "POST" })
 
 // 1. GET SEO DASHBOARD OVERVIEW DATA
 export const getSeoDashboardData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
 
@@ -150,7 +150,7 @@ export const getSeoDashboardData = createServerFn({ method: "GET" })
 
 // 2. KEYWORD RESEARCH MANAGEMENT
 export const listSeoKeywords = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data } = await client.from("seo_keywords").select("*").order("keyword");
@@ -158,7 +158,7 @@ export const listSeoKeywords = createServerFn({ method: "GET" })
   });
 
 export const addSeoKeyword = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -180,7 +180,7 @@ export const addSeoKeyword = createServerFn({ method: "POST" })
   });
 
 export const deleteSeoKeyword = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const client = context.supabase as any;
@@ -191,7 +191,7 @@ export const deleteSeoKeyword = createServerFn({ method: "POST" })
 
 // 3. CONVERSATIONAL SEO - WHATSAPP FAQS
 export const getConversationalSeoData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data } = await client.from("seo_faq_insights").select("*").order("recurring_count", { ascending: false });
@@ -236,7 +236,7 @@ export const getConversationalSeoData = createServerFn({ method: "GET" })
   });
 
 export const approveFaqOpportunity = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -300,7 +300,7 @@ export const approveFaqOpportunity = createServerFn({ method: "POST" })
 
 // 4. PROGRAMMATIC SEO GENERATOR
 export const getProgrammaticPages = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data } = await client.from("seo_generated_pages").select("*").order("slug");
@@ -314,7 +314,7 @@ export const getProgrammaticPages = createServerFn({ method: "GET" })
   });
 
 export const generateProgrammaticPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -365,7 +365,7 @@ export const generateProgrammaticPage = createServerFn({ method: "POST" })
   });
 
 export const publishProgrammaticPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -386,7 +386,7 @@ export const publishProgrammaticPage = createServerFn({ method: "POST" })
 
 // 5. SCHEMA MARKUP REGISTRY
 export const getSchemaRegistry = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data } = await client.from("seo_schema_registry").select("*").order("name");
@@ -435,7 +435,7 @@ export const getSchemaRegistry = createServerFn({ method: "GET" })
   });
 
 export const saveSchemaMarkup = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -461,7 +461,7 @@ export const saveSchemaMarkup = createServerFn({ method: "POST" })
 
 // 6. INTERNAL LINKING MAP
 export const getInternalLinkMap = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data: dbLinks } = await client.from("seo_internal_links").select("*");
@@ -489,7 +489,7 @@ export const getInternalLinkMap = createServerFn({ method: "GET" })
   });
 
 export const approveInternalLink = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string(), status: z.enum(["approved", "rejected"]) }).parse(d))
   .handler(async ({ data, context }) => {
     const client = context.supabase as any;
@@ -503,7 +503,7 @@ export const approveInternalLink = createServerFn({ method: "POST" })
 
 // 7. REVIEW INTELLIGENCE
 export const getReviewIntelligence = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data: dbReviews } = await client.from("seo_review_analysis").select("*").order("created_at", { ascending: false });
@@ -594,7 +594,7 @@ export const getReviewIntelligence = createServerFn({ method: "GET" })
 
 // 8. TRIGGER SEO AGENT SIMULATION ACTION
 export const triggerSeoAgentAction = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ agent_key: z.string() }).parse(d))
   .handler(async ({ data, context }) => {
     const client = context.supabase as any;
@@ -628,7 +628,7 @@ export const triggerSeoAgentAction = createServerFn({ method: "POST" })
 
 // 9. GOOGLE SEARCH CONSOLE REAL-TIME DATA
 export const getSearchConsoleData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
 
@@ -757,7 +757,7 @@ export const getSearchConsoleData = createServerFn({ method: "GET" })
 
 // 10. GENERATE AND SAVE LOCALBUSINESS SCHEMA
 export const generateAndSaveLocalBusinessSchema = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
 
@@ -871,7 +871,7 @@ export const generateAndSaveLocalBusinessSchema = createServerFn({ method: "POST
   });
 
 export const getBacklinkData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     return {
       summary: {

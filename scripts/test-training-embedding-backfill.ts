@@ -258,6 +258,8 @@ assert.doesNotMatch(health, /RPC missing/);
 assert.match(health, /has_pgvector_extension/);
 assert.match(health, /sop_chunks/);
 assert.match(health, /pgvector column readable/);
+assert.match(health, /searchParams\.get\("deep"\) === "1"/, "embedding check harus opt-in lewat ?deep=1");
+assert.match(health, /EMBEDDING_CHECK_TTL_MS/, "hasil embedding check harus di-cache");
 
 const page = read("../src/admin/modules/training/training-page.tsx");
 assert.match(page, /Indeks ulang sekarang/);

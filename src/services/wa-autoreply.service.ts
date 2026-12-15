@@ -9,8 +9,8 @@ import { stripEchoedGuestQuestions, stripUnrequestedPriceList, trimHistoryAtGap 
 import { supabasePublic, supabaseAdmin } from "@/integrations/supabase/client.server";
 import { loadPublicBrochure } from "@/services/wa-autoreply/brochure-loader";
 import { saveOutboundMessage, updateThreadAutoReplyMeta } from "@/repositories/message.repository";
-import { sendWhatsAppMessage, markWaSeen, setWaTyping } from "@/services/whatsapp.service";
-import { isMetaConfigured } from "@/services/whatsapp-meta.service";
+import { sendWhatsAppMessage } from "@/services/whatsapp.service";
+import { isMetaConfigured, sendMetaTypingIndicator } from "@/services/whatsapp-meta.service";
 import { sendRoomPhotos } from "@/tools/send-room-photos.tool";
 import { runMultiAgentOrchestration, deriveAgentLabelFromKey } from "@/ai/multi-agent-orchestrator";
 import { fmtDateID, nextDay, todayWIB } from "@/lib/date";
@@ -44,11 +44,41 @@ import { findTrainingSignals } from "@/services/training-retrieval.service";
 import { shouldSkipSopRetrieval } from "@/ai/router/message-gates";
 import { runDeferred } from "@/lib/cf-context";
 import { checkRoomAvailability } from "@/tools/availability.tool";
+import {
+  THANKS_WITH_BOOKING_CTA_REPLY,
+  hasOpenQuote,
+  isSoldOutReply,
+  lastBotReplyWasClosing,
+  mentionsWaitlist,
+  buildWaitlistAcknowledgement,
+} from "@/services/guest-retention.service";
+import { registerWaitlistForThread } from "@/services/guest-retention-store";
 import { retrieveRelevantSopContext } from "@/ai/rag.service";
 import { getBookingState, isBookingConfirmationMessage } from "@/ai/state-machine/booking-machine";
-import { STAFF_REPLY_SILENCE_MS, staffSilenceUntil } from "@/services/wa-autoreply/staff-silence";
+import {
+  isStaffOutboundMetadata,
+  latestAiResumeAt,
+  resolveStaffSilenceMs,
+  shouldSuppressGuestSendForStaffPause,
+  staffSilenceUntil,
+  type SilenceMessage,
+} from "@/services/wa-autoreply/staff-silence";
+import {
+  replaceEmptyRoomListPromise,
+  replyPromisesRoomListWithoutItems,
+} from "@/services/wa-autoreply/empty-room-list-guard";
+import { ADMIN_HANDOFF_PAUSE_MS } from "@/services/wa-autoreply/admin-handoff";
 import { planPaymentProofGuestReply } from "@/services/wa-inbound-media";
-import { buildPropertyFaqReply, ensureLocationCorrection } from "@/services/property-faq";
+import { buildPropertyFaqReply, ensureLocationCorrection, isCheckoutKeyTopic } from "@/services/property-faq";
+import { isGuestCompletedPaymentStatement, COMPLETED_PAYMENT_PROOF_REQUEST } from "@/ai/state-machine/booking-inline-answers";
+import {
+  offeredRoomFromReply,
+  pendingFromStaffDeferral,
+  planGuestArrivalTurn,
+  readPendingStaffCheck,
+  type ArrivalStaffAlert,
+  type PendingStaffCheck,
+} from "@/services/wa-autoreply/arrival-time-request";
 import {
   buildRoomComparisonReply,
   isRoomComparisonQuestion,
@@ -76,6 +106,8 @@ import {
   adaptMediaSlotQuestion,
   decideBrochureRepeat,
   inboundBurstText,
+  mediaSlotsFromContext,
+  planAffirmationAfterDeliveredMedia,
   planMediaFastPath,
   planRoomPhotos,
   roomsForPhotoPlan,
@@ -138,6 +170,7 @@ import {
   buildRecentAvailabilityNeedDatesReply,
   formatTonightAvailabilityReply,
 } from "@/services/wa-autoreply/availability-context";
+import { resolveLargeGroupStay, withLargeGroupHandoff } from "@/services/wa-autoreply/large-group-availability";
 import {
   isConfiguredAdminPhone,
   isManagerInGuestMode,
@@ -148,6 +181,7 @@ import {
   setManagerGuestMode,
 } from "@/services/wa-autoreply/identity";
 import { parseManagerModeSwitch } from "@/services/manager-chat/confirm";
+import { hasExplicitAvailabilityInquiry, isRoomServiceMessage, planActiveRoomServiceRequest, planUnbookedAmenityReply } from "@/services/wa-autoreply/room-service-request";
 
 export {
   isConfiguredAdminPhone,
@@ -366,6 +400,7 @@ async function buildDeterministicAvailabilityReply(params: {
   bookingSlots?: Record<string, unknown> | null;
 }): Promise<FastFaqResult | null> {
   if (!shouldUseDeterministicAvailability(params.message)) return null;
+  if (!hasExplicitAvailabilityInquiry(params.message)) return null;
   // Perintah booking eksplisit → serahkan ke alur booking, jangan balas daftar.
   if (isExplicitBookingOrder(params.message, params.rooms ?? [])) return null;
   const today = todayWIB();
@@ -429,6 +464,7 @@ async function buildContextualBookingInquiryReply(params: {
   chatSummary?: { check_in?: unknown; check_out?: unknown; guest_count?: unknown } | null;
 }): Promise<FastFaqResult | null> {
   if (!looksLikeBookingInquiry(params.message) && !isPricelistAsk(params.message)) return null;
+  if (!hasExplicitAvailabilityInquiry(params.message)) return null;
   // Perintah booking eksplisit → serahkan ke alur booking, jangan balas daftar.
   if (isExplicitBookingOrder(params.message, params.rooms ?? [])) return null;
 
@@ -592,6 +628,72 @@ async function buildGuestCountAfterAvailabilityReply(params: {
   return result;
 }
 
+/**
+ * Tanggal + rombongan yang tidak muat di satu kamar: susun penawaran dari
+ * tool ketersediaan, tanpa loop LLM. Di atas 8 tamu, booking tidak dibuat
+ * dan kalimat penutup menyerahkan ke staf.
+ */
+async function buildLargeGroupAvailabilityReply(params: {
+  message: string;
+  messages: Array<{ direction: string; body?: string }>;
+  rooms: any[];
+  property: any;
+  origin: string;
+  bookingSlots?: Record<string, unknown> | null;
+  chatSummary?: { check_in?: unknown; check_out?: unknown } | null;
+}): Promise<FastFaqResult | null> {
+  const today = todayWIB();
+  const plan = resolveLargeGroupStay({
+    message: params.message,
+    today,
+    messages: params.messages,
+    slots: params.bookingSlots,
+    summary: params.chatSummary,
+    rooms: (params.rooms ?? []).map((room) => ({
+      name: room?.name,
+      capacity: room?.capacity ?? room?.max_occupancy,
+      extrabed_capacity: room?.extrabed_capacity,
+    })),
+  });
+  if (!plan) return null;
+
+  let raw: string;
+  try {
+    raw = await checkRoomAvailability(
+      {
+        check_in: plan.checkIn,
+        check_out: plan.checkOut,
+        adults: plan.guests.adults,
+        children: plan.guests.children,
+      },
+      {
+        supabasePublic: supabasePublic as any,
+        supabaseAdmin: supabaseAdmin as any,
+        rooms: params.rooms,
+        property: params.property,
+        today,
+        origin: params.origin,
+      } as any,
+    );
+  } catch (e) {
+    console.warn("[Autoreply] large-group availability failed:", e);
+    return null;
+  }
+
+  const result = formatAvailabilityForGuestCount(raw, plan.guests);
+  if (!result) return null;
+  result.reply = withLargeGroupHandoff(result.reply, plan.guests.total);
+  result.guests = plan.guests;
+  result.dates = {
+    checkIn: plan.checkIn,
+    checkOut: plan.checkOut,
+    checkoutAssumed: plan.checkoutAssumed,
+  };
+  if (plan.checkoutAssumed) result.reply = appendCheckoutAssumedNote(result.reply, plan.checkOut);
+  result.intent = "deterministic_large_group_availability";
+  return result;
+}
+
 async function buildTonightPriceReply(params: {
   rooms: any[];
   property: any;
@@ -713,7 +815,16 @@ export async function executeAutoreplyForPhone(
   const deferAfterReply = (label: string, task: () => Promise<unknown>) => {
     deferredAfterReply.push({ label, task });
   };
-  const flushDeferredAfterReply = () => {
+  // Alert staf dimulai segera (paralel dengan balasan tamu) dan ditunggu
+  // sebelum fungsi kembali. waitUntil tidak dipakai: di produksi janji itu
+  // sering terputus sebelum WhatsApp ke staf terkirim.
+  const staffNotifyTasks: Promise<void>[] = [];
+  const finishStaffNotifies = async () => {
+    if (staffNotifyTasks.length === 0) return;
+    await Promise.all(staffNotifyTasks.splice(0));
+  };
+  const flushDeferredAfterReply = async () => {
+    await finishStaffNotifies();
     for (const deferred of deferredAfterReply) {
       void runDeferred(deferred.label, deferred.task);
     }
@@ -809,16 +920,37 @@ export async function executeAutoreplyForPhone(
   const isManager = mode === "admin";
   if (!isManager && c.thread_id) {
     try {
-      const since = new Date(Date.now() - STAFF_REPLY_SILENCE_MS).toISOString();
+      // Jendela diam mengikuti setelan AI Lab (bukan konstanta 1 jam). Ambil
+      // outbound sejauh jeda handoff supaya perintah /ai staf ikut terbaca.
+      const silenceMs = await resolveStaffSilenceMs(supabaseAdmin as any);
+      const lookbackMs = Math.max(silenceMs, ADMIN_HANDOFF_PAUSE_MS);
+      const since = new Date(Date.now() - lookbackMs).toISOString();
       const { data: recentOut } = await (supabaseAdmin as any)
         .from("whatsapp_messages")
-        .select("direction, sent_at, metadata")
+        .select("direction, sent_at, metadata, body")
         .eq("thread_id", c.thread_id)
         .eq("direction", "out")
         .gte("sent_at", since);
-      const silenceUntil = staffSilenceUntil(
-        (recentOut ?? []) as Array<{ direction?: string; sent_at?: string; metadata?: unknown }>,
-      );
+      const outRows = (recentOut ?? []) as Array<{ direction?: string; sent_at?: string; metadata?: unknown; body?: string }>;
+      // Staf mengetik /ai di chat tamu → akhiri jeda handoff yang masih berjalan.
+      const resumeAt = latestAiResumeAt(outRows);
+      if (resumeAt !== null) {
+        try {
+          const { data: th } = await (supabaseAdmin as any)
+            .from("whatsapp_threads")
+            .select("ai_paused_until")
+            .eq("id", c.thread_id)
+            .maybeSingle();
+          const pausedUntil = (th as { ai_paused_until?: string | null } | null)?.ai_paused_until ?? null;
+          if (pausedUntil && Date.parse(pausedUntil) > resumeAt) {
+            await (supabaseAdmin as any).from("whatsapp_threads").update({ ai_paused_until: null }).eq("id", c.thread_id);
+            console.info(`[Autoreply] /ai dari staf — jeda bot diakhiri untuk ${phone.slice(-6)}`);
+          }
+        } catch (resumeErr) {
+          console.warn("[Autoreply] /ai resume failed (non-fatal):", resumeErr);
+        }
+      }
+      const silenceUntil = staffSilenceUntil(outRows, Date.now(), silenceMs);
       if (silenceUntil) {
         // Insiden Syahrul Alwi 5 Nov 2026: admin kirim "sudah terima pembayaran"
         // SEBELUM ada row bookings → staff silence 1 jam. Tamu balas "sudah sesuai"
@@ -883,7 +1015,15 @@ export async function executeAutoreplyForPhone(
   const startAdminHandoff = async (
     kind: import("@/services/wa-autoreply/admin-handoff").AdminHandoffKind,
     triggerMessage: string,
-    opts: { notify?: boolean; onlyIfNoPaymentProofAlert?: boolean; pauseMs?: number } = {},
+    opts: {
+      notify?: boolean;
+      onlyIfNoPaymentProofAlert?: boolean;
+      pauseMs?: number;
+      requestedTime?: string | null;
+      roomLabel?: string | null;
+      standardTime?: string | null;
+      urgent?: boolean;
+    } = {},
   ) => {
     if (adminHandoffDone) return;
     adminHandoffDone = true;
@@ -903,36 +1043,47 @@ export async function executeAutoreplyForPhone(
         triggerMessage,
         guestName: c.display_name ?? c.guest_name ?? null,
         context: ctxForTicket,
+        // Tiket dibuat di sini. WhatsApp/push staf diantrekan dan ditunggu
+        // finishStaffNotifies sebelum fungsi kembali — bukan lewat waitUntil,
+        // yang di produksi sering terputus (7 Des 2026, thread 7c56e643).
         notify: false,
         pauseMs: opts.pauseMs,
+        requestedTime: opts.requestedTime,
+        roomLabel: opts.roomLabel,
+        standardTime: opts.standardTime,
+        urgent: opts.urgent,
       });
       console.info(`[Autoreply] Admin handoff (${kind}) for ${phone.slice(-6)}; paused until ${res.pausedUntil ?? "-"}`);
       if (opts.notify !== false) {
-        deferAfterReply("Autoreply.adminHandoffNotify", async () => {
-          if (opts.onlyIfNoPaymentProofAlert) {
-            const tail = String(phone).replace(/\D/g, "").slice(-9);
-            const since = new Date(Date.now() - 15 * 60_000).toISOString();
-            const { data: logged } = await (supabaseAdmin as any)
-              .from("notification_logs")
-              .select("id")
-              .eq("event_type", "payment_proof")
-              .gte("created_at", since)
-              .ilike("message", `%${tail}%`)
-              .limit(1);
-            if (Array.isArray(logged) && logged.length > 0) return;
-          }
-          const { notifyAdminHandoff } = await import("@/services/manager-notifier.service");
-          await notifyAdminHandoff(supabaseAdmin as any, {
-            kind,
-            phone,
-            guestName: c.display_name ?? c.guest_name ?? null,
-            bookingCode: ((ctxForTicket ?? {}) as { bookingCode?: string }).bookingCode ?? null,
-            trigger: triggerMessage,
-            threadId: c.thread_id ?? null,
-            pauseUntil: res.pausedUntil,
-            ticketId: res.ticketId,
-          });
-        });
+        if (opts.onlyIfNoPaymentProofAlert) {
+          const tail = String(phone).replace(/\D/g, "").slice(-9);
+          const since = new Date(Date.now() - 15 * 60_000).toISOString();
+          const { data: logged } = await (supabaseAdmin as any)
+            .from("notification_logs")
+            .select("id")
+            .eq("event_type", "payment_proof")
+            .gte("created_at", since)
+            .ilike("message", `%${tail}%`)
+            .limit(1);
+          if (Array.isArray(logged) && logged.length > 0) return;
+        }
+        const { notifyAdminHandoff } = await import("@/services/manager-notifier.service");
+        staffNotifyTasks.push(notifyAdminHandoff(supabaseAdmin as any, {
+          kind,
+          phone,
+          guestName: c.display_name ?? c.guest_name ?? null,
+          bookingCode: ((ctxForTicket ?? {}) as { bookingCode?: string }).bookingCode ?? null,
+          trigger: triggerMessage,
+          threadId: c.thread_id ?? null,
+          pauseUntil: res.pausedUntil,
+          ticketId: res.ticketId,
+          requestedTime: opts.requestedTime ?? null,
+          roomLabel: opts.roomLabel ?? null,
+          standardTime: opts.standardTime ?? null,
+          urgent: opts.urgent === true,
+        }).then(() => undefined, (e) => {
+          console.warn("[Autoreply] admin handoff notify failed (non-fatal):", e);
+        }));
       }
     } catch (e) {
       console.warn("[Autoreply] admin handoff failed (non-fatal):", e);
@@ -962,6 +1113,8 @@ export async function executeAutoreplyForPhone(
       // ignore
     }
   };
+  // Diisi setelah gerbang handoff: true bila "sedang mengetik…" tampil di WhatsApp tamu.
+  let typingIndicatorShown = false;
   quickAck = createQuickAckGate({
     enabled:
       QUICK_ACK_ENABLED &&
@@ -973,6 +1126,8 @@ export async function executeAutoreplyForPhone(
     delayMs: quickAckDelayMs(Date.now() - metrics.workerStartedAt),
     prepare: async (stillPending) => {
       if (!stillPending()) return null;
+      // Tamu sudah melihat "sedang mengetik…": teks "Kami cek terlebih dahulu" tidak perlu.
+      if (typingIndicatorShown) return null;
       try {
         const { data: existingAck } = await (supabaseAdmin as any)
           .from("whatsapp_messages")
@@ -1087,8 +1242,6 @@ export async function executeAutoreplyForPhone(
 
   // Rasa manusiawi: tandai dibaca + tampilkan "sedang mengetik" sebelum
   // orchestration. Best-effort, tidak boleh memblokir alur balasan.
-  try { void markWaSeen(c.wpp_token, sendTarget); } catch { /* non-fatal */ }
-  try { void setWaTyping(c.wpp_token, sendTarget, true); } catch { /* non-fatal */ }
 
   let bookingState: { state?: string | null; context?: unknown } | null = null;
   if (!isManager) {
@@ -1192,6 +1345,23 @@ export async function executeAutoreplyForPhone(
     } catch (e) {
       console.warn("[Autoreply] handoff guard failed (continuing):", e);
     }
+  }
+
+  // Centang biru + "sedang mengetik…" setelah gerbang handoff (bot memang akan
+  // membalas, sesuai saran Meta). Tidak ditunggu: jalan paralel dengan balasan.
+  if (!isManager && c.thread_id && isMetaConfigured()) {
+    void (async () => {
+      const { data: lastIn } = await (supabaseAdmin as any)
+        .from("whatsapp_messages")
+        .select("wpp_id")
+        .eq("thread_id", c.thread_id)
+        .eq("direction", "in")
+        .order("sent_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const wamid = (lastIn as { wpp_id?: string | null } | null)?.wpp_id ?? "";
+      typingIndicatorShown = await sendMetaTypingIndicator(wamid);
+    })().catch(() => {});
   }
 
   // ── Zombie rescue: kirim ulang pesan outbound yang tersangkut 'pending' ──
@@ -1503,6 +1673,29 @@ export async function executeAutoreplyForPhone(
   }
 
   const bookingActive = !!bookingState?.state && bookingState.state !== "IDLE";
+  if (!reply && !isManager && isGuestCompletedPaymentStatement(lastMessage)) {
+    adoptReply(COMPLETED_PAYMENT_PROOF_REQUEST);
+    orchResult = {
+      agentKey: "finance", intent: "payment", routingConfidence: 1,
+      escalated: false, toolsUsed: ["payment-statement-proof-request"], fastPath: true,
+    };
+    const { notifyStaffAction } = await import("@/services/manager-notifier.service");
+    staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
+      dedupeKey: `payment-statement:${c.thread_id ?? phone}:${queueEntryId ?? lastMessage}`,
+      message: `Tamu ${phone} menyatakan sudah membayar: ${lastMessage}\nBukti transfer diminta; pembayaran belum diverifikasi.`,
+      url: "/admin/whatsapp", relatedId: c.thread_id ?? null,
+    }).then(() => undefined));
+  }
+  if (!reply && !isManager && countConsecutiveInbound(rollingMessages) === 1) {
+    const waitlistAck = buildWaitlistAcknowledgement(rollingMessages);
+    if (waitlistAck) {
+      adoptReply(waitlistAck);
+      orchResult = {
+        agentKey: "front-office", intent: "waitlist_acknowledgement", routingConfidence: 1,
+        escalated: false, toolsUsed: ["waitlist-acknowledgement"], fastPath: true,
+      };
+    }
+  }
   // A (4 Jul 2026): bila ada ≥2 pesan tamu beruntun yang belum terjawab,
   // fast-path satu-intent DILARANG menjawab hanya pesan terakhir — keluhan/
   // persetujuan di pesan sebelumnya ikut tertelan (insiden: "Maps ga bisa
@@ -1513,6 +1706,17 @@ export async function executeAutoreplyForPhone(
   // pesan tidak ditawari cek ketersediaan (insiden SULO PG-MBGMB, 17 Okt).
   let activeBookingContext: string | undefined;
   let hasActiveBooking = false;
+  let activeBookingCodes: string[] = [];
+  const activeStays: Array<{ checkIn: string; checkOut: string }> = [];
+  const todayIso = todayWIB();
+  const rememberStay = (checkIn: unknown, checkOut: unknown) => {
+    const ci = typeof checkIn === "string" ? checkIn : "";
+    const co = typeof checkOut === "string" ? checkOut : "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ci) || !/^\d{4}-\d{2}-\d{2}$/.test(co) || co < todayIso) return;
+    if (activeStays.some((s) => s.checkIn === ci && s.checkOut === co)) return;
+    activeStays.push({ checkIn: ci, checkOut: co });
+    hasActiveBooking = true;
+  };
   if (!isManager) {
     try {
       const { resolveActiveBookingContext } = await import("@/ai/active-booking-context");
@@ -1520,16 +1724,77 @@ export async function executeAutoreplyForPhone(
       if (res) {
         activeBookingContext = res.block;
         hasActiveBooking = res.bookings.length > 0;
+        activeBookingCodes = res.bookings.map((b) => b.reference_code || b.id);
+        for (const b of res.bookings) rememberStay(b.check_in, b.check_out);
       }
     } catch (e) {
       console.warn("[Autoreply] resolveActiveBookingContext failed (non-fatal):", e);
     }
+    // Nomor di guests.phone (08… / 62…), bukan nama tampilan WhatsApp.
+    // Menangkap tamu in-house yang check-in-nya di luar jendela −1..+7 hari.
+    const bookedStay = await loadActiveBookingContext(
+      phone,
+      (rooms || []) as Array<{ id: string; name?: string | null }>,
+    );
+    if (bookedStay) {
+      rememberStay(bookedStay.checkIn, bookedStay.checkOut);
+      if (bookedStay.referenceCode && !activeBookingCodes.includes(bookedStay.referenceCode)) {
+        activeBookingCodes.push(bookedStay.referenceCode);
+      }
+    }
   }
-  const { shouldSkipAvailabilityForExistingBooking } = await import(
+  const roomServicePlan = !isManager ? planActiveRoomServiceRequest({
+    message: lastMessage,
+    hasActiveBooking,
+    guestName: guestProfile?.full_name ?? c.display_name ?? c.guest_name ?? null,
+    bookingCodes: activeBookingCodes,
+    rooms: (rooms ?? []) as Array<{ amenities?: unknown }>,
+  }) : null;
+  if (!reply && roomServicePlan) {
+    adoptReply(roomServicePlan.reply);
+    orchResult = {
+      agentKey: "front-office",
+      intent: "room_service_request",
+      routingConfidence: 1,
+      escalated: true,
+      toolsUsed: ["room-service-request"],
+      fastPath: true,
+    };
+    activeBookingContext = [activeBookingContext, roomServicePlan.instructions].filter(Boolean).join("\n\n");
+    const { notifyStaffAction } = await import("@/services/manager-notifier.service");
+    staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
+      dedupeKey: `room-service:${c.thread_id ?? phone}:${queueEntryId ?? lastMessage}`,
+      message: roomServicePlan.staffMessage,
+      url: "/admin/whatsapp", relatedId: c.thread_id ?? null,
+    }).then(() => undefined));
+  } else if (!reply && !isManager && !multiPendingInbound && lastMessage) {
+    const unbookedAmenity = planUnbookedAmenityReply(lastMessage, (rooms ?? []) as Array<{ amenities?: unknown }>);
+    if (unbookedAmenity) {
+      adoptReply(unbookedAmenity);
+      orchResult = {
+        agentKey: "front-office",
+        intent: unbookedAmenity.includes("yang tercatat") ? "amenity_from_data" : "amenity_unknown",
+        routingConfidence: 1,
+        escalated: !unbookedAmenity.includes("yang tercatat"),
+        toolsUsed: ["room-amenities"],
+        fastPath: true,
+      };
+      if (!unbookedAmenity.includes("yang tercatat")) {
+        const { notifyStaffAction } = await import("@/services/manager-notifier.service");
+        staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
+          dedupeKey: `amenity-unknown:${c.thread_id ?? phone}:${queueEntryId ?? lastMessage}`,
+          message: `Pertanyaan fasilitas belum ada di data kamar.\n${lastMessage}`,
+          url: "/admin/whatsapp",
+          relatedId: c.thread_id ?? null,
+        }).then(() => undefined));
+      }
+    }
+  }
+  const { shouldSkipAvailabilityForExistingBooking, soldOutMatchesOwnStay } = await import(
     "@/services/wa-autoreply/existing-booking-guard"
   );
   const availabilityBlocked =
-    bookingActive || shouldSkipAvailabilityForExistingBooking({ message: lastMessage ?? "", hasActiveBooking });
+    isRoomServiceMessage(lastMessage) || bookingActive || shouldSkipAvailabilityForExistingBooking({ message: lastMessage ?? "", hasActiveBooking });
   if (availabilityBlocked && !bookingActive) {
     console.info(`[Autoreply] Existing booking — availability fast paths skipped for ${phone.slice(-6)}`);
   }
@@ -1720,7 +1985,7 @@ export async function executeAutoreplyForPhone(
   let facilityUnanswered: { topic: string; partialReply: string | null; missing: string[]; hasBooking: boolean } | null = null;
   // Knowledge base fasilitas per kamar (wifi, dapur, handuk, hairdryer,
   // titik check-in) — sumber tunggal. Kolom kosong → handoff admin, bukan tebakan.
-  if (!reply && !isManager && !multiPendingInbound && !wantsMedia && !deferMediaToAi && lastMessage && lastMessage.length <= 220) {
+  if (!reply && !roomServicePlan && !isManager && !multiPendingInbound && !wantsMedia && !deferMediaToAi && lastMessage && lastMessage.length <= 220 && !isCheckoutKeyTopic(lastMessage)) {
     try {
       const kb = await import("@/services/room-facility-kb");
       const topic = kb.detectFacilityTopic(lastMessage);
@@ -1804,6 +2069,54 @@ export async function executeAutoreplyForPhone(
     }
   }
 
+  const activePendingStaffCheck = () =>
+    readPendingStaffCheck((bookingState as { slots?: unknown } | null)?.slots, new Date());
+
+  const rememberPendingStaffCheck = async (pending: PendingStaffCheck) => {
+    const topic = typeof (bookingState as { last_topic?: unknown } | null)?.last_topic === "string"
+      ? (bookingState as { last_topic: string }).last_topic
+      : "general";
+    const entity = (bookingState as { last_entity?: unknown } | null)?.last_entity ?? null;
+    const { error } = await (supabaseAdmin as any).rpc("update_conversation_topic", {
+      p_phone: phone,
+      p_last_topic: topic,
+      p_last_entity: entity,
+      p_slots: { pendingStaffCheck: pending },
+    });
+    if (error) {
+      console.warn("[Autoreply] persist pending staff check failed:", error.message);
+      return;
+    }
+    if (bookingState) {
+      const slots = {
+        ...(((bookingState as { slots?: Record<string, unknown> }).slots) ?? {}),
+        pendingStaffCheck: pending,
+      };
+      (bookingState as { slots?: Record<string, unknown> }).slots = slots;
+    }
+  };
+
+  const commitArrivalAlert = async (alert: ArrivalStaffAlert) => {
+    if (activePendingStaffCheck()?.key === alert.pending.key) return;
+    await startAdminHandoff("arrival_time_request", alert.trigger, {
+      pauseMs: 0,
+      requestedTime: alert.requestedTime,
+      roomLabel: alert.room,
+      standardTime: alert.standardTime,
+      urgent: alert.urgent,
+    });
+    await rememberPendingStaffCheck(alert.pending);
+  };
+
+  const faqArrivalContext = () => {
+    const pending = activePendingStaffCheck();
+    return {
+      pendingStaffCheck: pending,
+      offeredRoom: pending?.room ?? null,
+      now: new Date(),
+    };
+  };
+
   if (!reply && FAST_FAQ_ENABLED && !isManager && !bookingActive && !multiPendingInbound && !deferMediaToAi && (!wantsMedia || facilityAsk) && lastMessage) {
     const fastFaq = buildPropertyFaqReply({
       message: lastMessage,
@@ -1812,10 +2125,27 @@ export async function executeAutoreplyForPhone(
       greetingUsed: faqGreetingUsed,
       guestName: returningGuestName,
       mode: "early",
+      ...faqArrivalContext(),
     });
+    // Harga sudah dikirim dan belum ada booking: penutup membawa satu ajakan booking.
+    if (fastFaq && fastFaq.intent === "thanks" && hasOpenQuote(rollingMessages)) {
+      fastFaq.reply = THANKS_WITH_BOOKING_CTA_REPLY;
+    }
+    if (
+      fastFaq &&
+      fastFaq.intent === "thanks" &&
+      (repeatsLastBotReply(fastFaq.reply, rollingMessages) || lastBotReplyWasClosing(rollingMessages))
+    ) {
+      // Penutup sudah terkirim tepat sebelumnya ("Terima kasih" lalu "Siap"):
+      // jangan kirim kalimat penutup yang sama dua kali (log 7 Des 2026).
+      await quickAck.beforeReplySend();
+      console.info(`[Autoreply] Penutup sudah terkirim — diam untuk ${phone.slice(-6)}`);
+      return "skipped_config";
+    }
     if (fastFaq) {
       if (fastFaq.sendBrochure) await ensureFacilityBrochure();
       adoptReply(fastFaq.reply);
+      if (fastFaq.staffAlert) await commitArrivalAlert(fastFaq.staffAlert);
       orchResult = {
         agentKey: "front-office",
         intent: fastFaq.intent,
@@ -1985,6 +2315,48 @@ export async function executeAutoreplyForPhone(
 
   if (!reply && !isManager && !availabilityBlocked && !multiPendingInbound && !wantsMedia && lastMessage) {
     try {
+      const largeGroupReply = await buildLargeGroupAvailabilityReply({
+        message: lastMessage,
+        messages: rollingMessages,
+        rooms: rooms ?? [],
+        property: p,
+        origin,
+        bookingSlots: ((bookingState as { slots?: Record<string, unknown> } | null)?.slots ?? null),
+        chatSummary: chatSummaryJson as { check_in?: unknown; check_out?: unknown } | null,
+      });
+      if (largeGroupReply && repeatsLastBotReply(largeGroupReply.reply, rollingMessages)) {
+        console.info(`[Autoreply] large-group fast-path would repeat last reply for ${phone.slice(-6)} — handing to AI`);
+      } else if (largeGroupReply) {
+        adoptReply(largeGroupReply.reply);
+        orchResult = {
+          agentKey: "front-office",
+          intent: largeGroupReply.intent,
+          routingConfidence: 1,
+          escalated: false,
+          toolsUsed: ["deterministic-large-group"],
+          fastPath: true,
+        };
+        console.info(`[Autoreply] Large-group availability fast-path for ${phone.slice(-6)}`);
+        const largeGroupSlots = availabilitySlotPatch(largeGroupReply);
+        if (largeGroupSlots) {
+          void runDeferred("Autoreply.persist-large-group-dates", async () => {
+            const { error } = await (supabaseAdmin as any).rpc("update_conversation_topic", {
+              p_phone: phone,
+              p_last_topic: "availability",
+              p_last_entity: null,
+              p_slots: largeGroupSlots,
+            });
+            if (error) console.warn("[Autoreply] persist large-group dates failed:", error.message);
+          });
+        }
+      }
+    } catch (e) {
+      console.warn("[Autoreply] large-group availability failed (falling back to AI):", e);
+    }
+  }
+
+  if (!reply && !isManager && !availabilityBlocked && !multiPendingInbound && !wantsMedia && lastMessage) {
+    try {
       const availabilityReply = await buildDeterministicAvailabilityReply({
         message: lastMessage,
         rooms: rooms ?? [],
@@ -1995,7 +2367,20 @@ export async function executeAutoreplyForPhone(
       if (availabilityReply && repeatsLastBotReply(availabilityReply.reply, rollingMessages)) {
         console.info(`[Autoreply] availability fast-path would repeat last reply for ${phone.slice(-6)} — handing to AI`);
       } else if (availabilityReply) {
-        adoptReply(availabilityReply.reply);
+        const arrivalPlan = planGuestArrivalTurn({
+          message: lastMessage,
+          property: p as Record<string, unknown>,
+          now: new Date(),
+          availabilityReply: availabilityReply.reply,
+          pending: activePendingStaffCheck(),
+          offeredRoom: offeredRoomFromReply(availabilityReply.reply),
+          availabilityAttempted: true,
+        });
+        const availabilityText = arrivalPlan.applies && arrivalPlan.reply
+          ? arrivalPlan.reply
+          : availabilityReply.reply;
+        adoptReply(availabilityText);
+        if (arrivalPlan.alert) await commitArrivalAlert(arrivalPlan.alert);
         orchResult = {
           agentKey: "front-office",
           intent: availabilityReply.intent,
@@ -2122,10 +2507,13 @@ export async function executeAutoreplyForPhone(
         greetingUsed: faqGreetingUsed,
         guestName: returningGuestName,
         mode: "late",
+        ...faqArrivalContext(),
+        availabilityAttempted: true,
       });
       if (propertyFaq) {
         if (propertyFaq.sendBrochure) await ensureFacilityBrochure();
         adoptReply(propertyFaq.reply);
+        if (propertyFaq.staffAlert) await commitArrivalAlert(propertyFaq.staffAlert);
         orchResult = {
           agentKey: "front-office",
           intent: propertyFaq.intent,
@@ -2173,6 +2561,28 @@ export async function executeAutoreplyForPhone(
   // juga, tetapi cek ini tetap eksplisit supaya SOP tidak ikut jalan bila
   // gerbang training nanti dilonggarkan.
   const skipSopRetrieval = shouldSkipSopRetrieval(lastMessage ?? "");
+
+  // "Ya" setelah brosur yang sudah terkirim bukan permintaan foto baru
+  // (14 Des 2026: LLM memanggil send_room_photos pada "Ya").
+  if (!reply && !isManager && lastMessage) {
+    const continuation = planAffirmationAfterDeliveredMedia({
+      message: lastMessage,
+      messages: rollingMessages,
+      explicitMediaOffer: isMediaOfferAcceptance(rollingMessages),
+    });
+    if (continuation && !repeatsLastBotReply(continuation, rollingMessages)) {
+      adoptReply(continuation);
+      orchResult = {
+        agentKey: "front-office",
+        intent: "media_followup",
+        routingConfidence: 1,
+        escalated: false,
+        toolsUsed: ["media-context"],
+        fastPath: true,
+      };
+      console.info(`[Autoreply] Bare affirmation after media — no resend for ${phone.slice(-6)}`);
+    }
+  }
 
   // O1: retrieval training signals dimulai DI SINI, paralel dengan SOP
   // retrieval di bawah — keduanya independen (embedding + RPC masing-masing).
@@ -2364,7 +2774,6 @@ export async function executeAutoreplyForPhone(
   }
 
   // Booking-aware context (activeBookingContext) sudah dimuat sebelum fast path.
-
 
   for (let attempt = 1; attempt <= AI_MAX_ATTEMPTS && !reply; attempt++) {
     if (attempt > 1) await sleep(Math.min(1000 * attempt, 3000));
@@ -2588,7 +2997,6 @@ export async function executeAutoreplyForPhone(
 
   if (!reply && orchResult?.status === "noop") {
     await quickAck.beforeReplySend();
-    try { void setWaTyping(c.wpp_token, sendTarget, false); } catch { /* non-fatal */ }
     console.info(`[Autoreply] Orchestrator noop — staying silent for ${phone.slice(-6)}`);
     return "skipped_config";
   }
@@ -2632,7 +3040,6 @@ export async function executeAutoreplyForPhone(
     );
   if (creditFailure && queueEntryId) {
     await quickAck.beforeReplySend();
-    try { void setWaTyping(c.wpp_token, sendTarget, false); } catch { /* non-fatal */ }
     console.error(
       `[Autoreply] AI credit failure (gateway 402/403) for ${phone.slice(-6)} — tidak di-retry`,
     );
@@ -2648,7 +3055,6 @@ export async function executeAutoreplyForPhone(
   }
   if (!reply && isGenericFallback && queueEntryId && queueAttempt < QUEUE_MAX_ATTEMPTS) {
     await quickAck.beforeReplySend();
-    try { void setWaTyping(c.wpp_token, sendTarget, false); } catch { /* non-fatal */ }
     console.warn(
       `[Autoreply] AI produced no reply for ${phone.slice(-6)} ` +
         `(attempt ${queueAttempt}/${QUEUE_MAX_ATTEMPTS}) — deferring to queue retry instead of ` +
@@ -2697,13 +3103,30 @@ export async function executeAutoreplyForPhone(
   const pdfToStrip = attachUrl && /\.pdf(\?|$)/i.test(attachUrl) ? attachUrl : undefined;
   const normalizedReply = normalizeBrochureReply(lastMessage, rawReply, attachName);
   let finalReply = cleanReplyBody(normalizedReply, pdfToStrip, lastMessage);
+  if (roomServicePlan) finalReply = roomServicePlan.reply;
+  if (!isManager && !roomServicePlan && soldOutMatchesOwnStay(finalReply, activeStays)) {
+    const { notifyStaffAction } = await import("@/services/manager-notifier.service");
+    finalReply = "Baik Kak, untuk tanggal booking Kakak yang sudah ada permintaan ini kami teruskan ke tim ya 🙏";
+    if (orchResult) {
+      orchResult.intent = "own_stay_not_waitlist";
+      orchResult.escalated = true;
+      orchResult.toolsUsed = [...(orchResult.toolsUsed ?? []), "existing-booking-guard"];
+    }
+    staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
+      dedupeKey: `own-stay:${c.thread_id ?? phone}:${queueEntryId ?? lastMessage}`,
+      message: `Tamu sudah punya booking pada tanggal yang disebut penuh. Jangan masukkan daftar tunggu.\n${lastMessage ?? ""}`,
+      url: "/admin/whatsapp",
+      relatedId: c.thread_id ?? null,
+    }).then(() => undefined));
+    console.info(`[Autoreply] Sold-out suppressed for own stay ${phone.slice(-6)}`);
+  }
   if (!isManager && !orchResult?.fastPath) {
     // Jangan menyalin pertanyaan lama tamu & jangan kirim daftar harga yang tidak diminta.
     const burstCount = Math.max(1, countConsecutiveInbound(rollingMessages));
     const burst = getLastNInboundMessages(rollingMessages, burstCount).join("\n");
     const inbound = rollingMessages.filter((m) => m.direction === "in").map((m) => m.body);
     const priorInbound = inbound.slice(0, Math.max(0, inbound.length - burstCount));
-    finalReply = stripUnrequestedPriceList(stripEchoedGuestQuestions(finalReply, priorInbound), burst);
+    finalReply = stripUnrequestedPriceList(stripEchoedGuestQuestions(finalReply, priorInbound), burst, orchResult?.toolsUsed ?? []);
   }
   // Klaim "tanggal sudah diubah" untuk booking yang sudah tercatat (jalur AI)
   // diganti jawaban jujur + admin diberi tahu. Booking tidak diubah di sini.
@@ -2820,26 +3243,78 @@ export async function executeAutoreplyForPhone(
   }
 
   // Invarian #5: balasan media jangan menanyakan ulang slot yang sudah
-  // disebut tamu di percakapan ini (insiden 28 Sep 2026).
+  // disebut tamu di percakapan ini (insiden 28 Sep 2026). Jumlah tamu
+  // memakai partialAdults dan "ber 6", bukan hanya adults/guestCount.
   try {
-    const todayIso = todayWIB();
     const slots = ((bookingState as any)?.slots ?? {}) as Record<string, unknown>;
     const recentInbound = rollingMessages.filter((m) => m.direction === "in").map((m) => m.body ?? "");
-    const summaryCheckIn =
-      typeof chatSummaryJson?.check_in === "string" && chatSummaryJson.check_in >= todayIso
-        ? chatSummaryJson.check_in
-        : null;
-    const hasDates =
-      (typeof slots.checkIn === "string" && (slots.checkIn as string) >= todayIso) ||
-      !!summaryCheckIn ||
-      recentInbound.some((b) => !!parseAvailabilityDateRange(b, todayIso));
-    const hasGuests =
-      Number(slots.adults ?? slots.guestCount ?? 0) > 0 ||
-      (!!summaryCheckIn && Number(chatSummaryJson?.guest_count ?? 0) > 0) ||
-      recentInbound.some((b) => !!parseGuestCountFollowup(b));
-    finalReply = adaptMediaSlotQuestion(finalReply, { hasDates, hasGuests });
+    const recentOutbound = rollingMessages.filter((m) => m.direction === "out").map((m) => m.body ?? "");
+    finalReply = adaptMediaSlotQuestion(
+      finalReply,
+      mediaSlotsFromContext({
+        slots,
+        summary: chatSummaryJson as { check_in?: unknown; check_out?: unknown; guest_count?: unknown } | null,
+        recentInbound,
+        recentOutbound,
+        today: todayWIB(),
+      }),
+    );
   } catch (e) {
     console.warn("[Autoreply] adaptMediaSlotQuestion failed (non-fatal):", e);
+  }
+
+  // Janji "berikut pilihan kamar:" tanpa baris kamar tidak boleh terkirim.
+  // Isi dari check_room_availability (harga kalender / harga dasar). Kalau
+  // tanggal atau stok tidak bisa dihitung, serahkan ke admin.
+  if (!isManager && replyPromisesRoomListWithoutItems(finalReply)) {
+    let replacement: string | null = null;
+    try {
+      const today = todayWIB();
+      const slots = ((bookingState as any)?.slots ?? {}) as Record<string, unknown>;
+      const inboundBodies = [
+        lastMessage,
+        ...[...rollingMessages].reverse().filter((m) => m.direction === "in").map((m) => m.body ?? ""),
+      ];
+      let parsed: { checkIn: string; checkOut: string } | null = null;
+      for (const body of inboundBodies) {
+        parsed = parseAvailabilityDateRange(body, today);
+        if (parsed) break;
+      }
+      const slotIn = typeof slots.checkIn === "string" ? slots.checkIn : null;
+      const slotOut = typeof slots.checkOut === "string" ? slots.checkOut : null;
+      const sumIn = typeof chatSummaryJson?.check_in === "string" ? chatSummaryJson.check_in : null;
+      const sumOut = typeof chatSummaryJson?.check_out === "string" ? chatSummaryJson.check_out : null;
+      const checkIn = parsed?.checkIn ?? slotIn ?? sumIn;
+      const checkOut = parsed?.checkOut ?? slotOut ?? sumOut;
+      if (checkIn && checkOut && checkOut > checkIn && checkIn >= today) {
+        const raw = await checkRoomAvailability(
+          { check_in: checkIn, check_out: checkOut },
+          {
+            supabasePublic: supabasePublic as any,
+            supabaseAdmin: supabaseAdmin as any,
+            rooms: rooms ?? [],
+            property: p,
+            today,
+            origin,
+          } as any,
+        );
+        const guests = resolveDisplayedGuests(lastMessage, slots);
+        const formatted = guests
+          ? formatAvailabilityForGuestCount(raw, guests)
+          : formatAvailabilityReply(raw, messageOpensWithGreeting(lastMessage));
+        replacement = formatted?.reply ?? null;
+      }
+    } catch (e) {
+      console.warn("[Autoreply] empty room-list rebuild failed:", e);
+    }
+    const repaired = replaceEmptyRoomListPromise(finalReply, replacement);
+    if (repaired.handoff) {
+      await startAdminHandoff("unknown_answer", lastMessage || finalReply, {});
+    }
+    console.warn(
+      `[Autoreply] empty room-list promise replaced for ${phone.slice(-6)} handoff=${repaired.handoff}`,
+    );
+    finalReply = repaired.reply;
   }
 
   // ── Duplicate-send guard ────────────────────────────────────────────────
@@ -2873,6 +3348,7 @@ export async function executeAutoreplyForPhone(
             `(entry=${queueEntryId.slice(0, 8)}, match=entry)`,
         );
         await quickAck.beforeReplySend();
+        await finishStaffNotifies();
         return "ok";
       }
     }
@@ -2930,6 +3406,7 @@ export async function executeAutoreplyForPhone(
           `(entry=${queueEntryId?.slice(0, 8) ?? "-"}, match=body/prefix)`,
       );
       await quickAck.beforeReplySend();
+      await finishStaffNotifies();
       return "ok";
     }
 
@@ -2955,6 +3432,7 @@ export async function executeAutoreplyForPhone(
             `[Autoreply] Duplicate suppressed for ${phone.slice(-6)} (match=opening-line)`,
           );
           await quickAck.beforeReplySend();
+          await finishStaffNotifies();
           return "ok";
         }
         console.warn(`[Autoreply] Repeated opening line stripped for ${phone.slice(-6)}`);
@@ -2965,6 +3443,19 @@ export async function executeAutoreplyForPhone(
 
   } catch (e) {
     console.warn("[Autoreply] Dedup check failed (continuing):", e);
+  }
+
+  // Balasan "penuh" menyebut daftar tunggu → catat tanggalnya di tag thread.
+  if (!isManager && c.thread_id && isSoldOutReply(finalReply) && mentionsWaitlist(finalReply) && !soldOutMatchesOwnStay(finalReply, activeStays)) {
+    const memSlots = (((bookingState as any)?.slots ?? null) as Record<string, unknown> | null);
+    deferAfterReply("Autoreply.waitlist", () =>
+      registerWaitlistForThread(supabaseAdmin as any, {
+        threadId: c.thread_id,
+        phone,
+        reply: finalReply,
+        memSlots,
+      }),
+    );
   }
 
   const agentKey = orchResult?.agentKey ?? "front-office";
@@ -2990,6 +3481,8 @@ export async function executeAutoreplyForPhone(
     training_examples_used: orchResult?.trainingExamplesUsed ?? 0,
     training_example_ids: orchResult?.trainingExampleIds ?? [],
     queue_entry_id: queueEntryId ?? null,
+    // Bukti apakah gateway meneruskan indikator mengetik ke Meta.
+    typing_indicator: typingIndicatorShown,
     ...buildLatencyMetadata(),
   };
 
@@ -3042,6 +3535,7 @@ export async function executeAutoreplyForPhone(
         );
         void updateBookingFormSendLog({ body: finalReply, status: "superseded" });
         await quickAck.beforeReplySend();
+        await finishStaffNotifies();
         return "ok";
       }
     } catch (e) {
@@ -3052,6 +3546,57 @@ export async function executeAutoreplyForPhone(
   // Heartbeat berbasis kemajuan: sebelum langkah I/O terakhir (WhatsApp gateway),
   // pastikan lock masih milik worker ini walau setInterval sempat di-skip.
   if (onBeforeAttempt) await onBeforeAttempt().catch(() => {});
+
+  // Staf bisa membalas di inbox setelah giliran ini lolos pagar awal.
+  // Baca ulang jeda dan pesan staf tepat sebelum kirim.
+  if (!isManager && c.thread_id) {
+    try {
+      const { data: pauseRow } = await (supabaseAdmin as any)
+        .from("whatsapp_threads")
+        .select("ai_paused_until")
+        .eq("id", c.thread_id)
+        .maybeSingle();
+      const pausedUntil = (pauseRow as { ai_paused_until?: string | null } | null)?.ai_paused_until ?? null;
+      const since = new Date(metrics.workerStartedAt).toISOString();
+      const { data: during } = await (supabaseAdmin as any)
+        .from("whatsapp_messages")
+        .select("direction, sent_at, metadata, body")
+        .eq("thread_id", c.thread_id)
+        .eq("direction", "out")
+        .gte("sent_at", since);
+      const staffSpokeDuringTurn = ((during ?? []) as SilenceMessage[]).some((m) => {
+        if (!isStaffOutboundMetadata(m.metadata)) return false;
+        const sent = Date.parse(m.sent_at ?? "");
+        return Number.isFinite(sent) && sent >= metrics.workerStartedAt;
+      });
+      if (
+        shouldSuppressGuestSendForStaffPause({
+          aiPausedUntil: pausedUntil,
+          handoffSentenceThisTurn: adminHandoffDone,
+          staffSpokeDuringTurn,
+        })
+      ) {
+        if (outboundRowId) {
+          try {
+            await (supabaseAdmin as any)
+              .from("whatsapp_messages")
+              .update({
+                metadata: { ...outboundMetadata, send_status: "superseded", reason: "staff_pause" } as any,
+              })
+              .eq("id", outboundRowId);
+          } catch {
+            // ignore
+          }
+        }
+        console.info(`[Autoreply] Send suppressed — staff pause active for ${phone.slice(-6)}`);
+        await quickAck.beforeReplySend();
+        await finishStaffNotifies();
+        return "skipped_config";
+      }
+    } catch (e) {
+      console.warn("[Autoreply] staff pause recheck failed (non-fatal):", e);
+    }
+  }
 
   await quickAck.beforeReplySend();
   metrics.sendStartedAt = Date.now();
@@ -3078,7 +3623,6 @@ export async function executeAutoreplyForPhone(
   }
 
   // Matikan indikator "sedang mengetik" setelah kirim (sukses/gagal). Best-effort.
-  try { void setWaTyping(c.wpp_token, sendTarget, false); } catch { /* non-fatal */ }
 
 
 
@@ -3108,6 +3652,7 @@ export async function executeAutoreplyForPhone(
       status: "failed",
       failureReason: String(sendErr ?? "unknown"),
     });
+    await finishStaffNotifies();
     return "send_failed";
   }
 
@@ -3153,6 +3698,9 @@ export async function executeAutoreplyForPhone(
           pauseMs = facilityHandoffPauseMs(bookingActive || !!hasActiveBooking);
         }
         await startAdminHandoff(isFacility ? "facility_unknown" : "unknown_answer", `${lastMessage}\n\n[Balasan bot] ${finalReply.slice(0, 200)}`, { pauseMs });
+        if (!activePendingStaffCheck()) {
+          await rememberPendingStaffCheck(pendingFromStaffDeferral(new Date()));
+        }
       }
     } catch (e) {
       console.warn("[Autoreply] unknown-answer handoff failed (non-fatal):", e);
@@ -3308,7 +3856,7 @@ export async function executeAutoreplyForPhone(
   }
 
 
-  flushDeferredAfterReply();
+  await flushDeferredAfterReply();
 
   console.log(
     `[Autoreply] ✓ Sent to ${phone.slice(-6)} ` +

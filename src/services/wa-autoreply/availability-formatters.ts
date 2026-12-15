@@ -4,6 +4,7 @@ import {
   type ParsedGuestCount,
 } from "@/services/wa-autoreply/message-parsers";
 import { formatOptionalExtraBedOffer } from "@/ai/state-machine/extra-bed-parser";
+import { withLargeGroupHandoff } from "@/services/wa-autoreply/large-group-availability";
 
 type FastFaqResult = {
   reply: string;
@@ -51,13 +52,13 @@ function topLevelReply(data: Record<string, unknown>, fallbackIntent: string): F
   const reply = typeof data.reply_to_guest === "string" ? data.reply_to_guest.trim() : "";
   if (!reply) return null;
   if (data.relay_verbatim === true) {
-    return {
-      intent:
-        data.availability_status === "sold_out"
-          ? "deterministic_availability_full"
-          : fallbackIntent,
-      reply,
-    };
+    const intent =
+      data.availability_status === "sold_out"
+        ? "deterministic_availability_full"
+        : data.large_group_handoff === true
+          ? "deterministic_large_group_availability"
+          : fallbackIntent;
+    return { intent, reply };
   }
   return null;
 }
@@ -490,10 +491,12 @@ export function formatAvailabilityForGuestCount(
   if (toolCombinationText) {
     return {
       intent: "deterministic_availability_multi_room_combination",
-      reply:
+      reply: withLargeGroupHandoff(
         `Untuk ${period} dengan ${guestLabel}, tidak ada satu kamar yang cukup sendiri. Saran saya pakai kombinasi kamar berikut:\n\n` +
-        `${toolCombinationText}\n\n` +
-        "Mau saya bantu proses opsi ini, Kak?",
+          `${toolCombinationText}\n\n` +
+          "Mau saya bantu proses opsi ini, Kak?",
+        guests.total,
+      ),
     };
   }
 
@@ -506,12 +509,29 @@ export function formatAvailabilityForGuestCount(
       return `- ${pick.quantity} kamar ${pick.name}${priceText}`;
     });
 
+    // Hasil "kombinasi" berisi 1 kamar saja berarti kamar itu memang cukup
+    // sendiri. Log 7 Des 2026: "tidak ada satu kamar yang cukup sendiri, tapi
+    // ... kombinasi: - 1 kamar Family Room 222" — kalimatnya bertentangan.
+    if (combination.rooms === 1) {
+      return {
+        intent: "deterministic_availability_multi_room_combination",
+        reply: withLargeGroupHandoff(
+          `Untuk ${period} dengan ${guestLabel}, masih tersedia:\n` +
+            `${lines.join("\n")}\n\n` +
+            `Kamar ini cukup untuk ${guests.total} tamu. Kakak mau saya bantu proses?`,
+          guests.total,
+        ),
+      };
+    }
+
     return {
       intent: "deterministic_availability_multi_room_combination",
-      reply:
+      reply: withLargeGroupHandoff(
         `Untuk ${period} dengan ${guestLabel}, tidak ada satu kamar yang cukup sendiri, tapi masih bisa pakai kombinasi beberapa kamar:\n` +
-        `${lines.join("\n")}\n\n` +
-        `Kombinasi ini cukup untuk ${guests.total} tamu. Kakak mau saya bantu proses opsi ${combination.rooms} kamar ini?`,
+          `${lines.join("\n")}\n\n` +
+          `Kombinasi ini cukup untuk ${guests.total} tamu. Kakak mau saya bantu proses opsi ${combination.rooms} kamar ini?`,
+        guests.total,
+      ),
     };
   }
 

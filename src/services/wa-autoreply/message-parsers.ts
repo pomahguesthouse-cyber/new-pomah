@@ -14,7 +14,8 @@ import {
   isRoomLookAsk,
   normalizeGuestMediaText,
 } from "@/lib/guest-media-request";
-import { readGuestCount } from "@/lib/guest-party";
+import { MAX_STATED_PARTY, readGuestCount } from "@/lib/guest-party";
+import { isRoomServiceMessage } from "./room-service-request";
 
 export { mentionsExplicitDateSignal, resolveMonthName };
 
@@ -83,15 +84,17 @@ export function isPriceCalculationRequest(message: string): boolean {
  * availability sebagai rem.
  */
 export function isNonAvailabilityFollowup(message: string): boolean {
-  return isBookingProcessQuestion(message) || isPriceCalculationRequest(message);
+  return isRoomServiceMessage(message) || isBookingProcessQuestion(message) || isPriceCalculationRequest(message);
 }
 
 export function shouldUseDeterministicAvailability(message: string): boolean {
   const text = message.toLowerCase();
   const asksAvailability =
-    /\b(ready|tersedia|available|avail|kosong|ada kamar|ada yg|ada yang|ada untuk|masih ada|sisa kamar|kamar.*ada|ada\s+\d{1,2}\s*kamar|cek.*kamar|booking|pesan kamar|menginap)\b/i.test(
+    /\b(ready|tersedia|available|avail|kosong|ada kamar|ada yg|ada yang|ada untuk|masih ada|sisa kamar|kamar.*ada|ada\s+\d{1,2}\s*kamar|cek.*kamar|booking|pesan kamar|menginap|penuh)\b/i.test(
       text,
-    );
+    ) ||
+    (/\bpilihan(?:nya)?\s+(?:kamar|apa|yg|yang|mana)\b/i.test(text) &&
+      !/\b(bayar|pembayaran|transfer|rekening)\b/i.test(text));
   const hasDateSignal =
     mentionsExplicitDateSignal(text) ||
     /\b\d{1,2}\s*(?:-|–|—|sampai|sd|s\/d|to)\s*\d{1,2}\b/i.test(text);
@@ -105,6 +108,7 @@ const ORDER_VERB_RE =
 export function looksLikeAvailabilityQuestion(message: string): boolean {
   const text = message.toLowerCase().replace(/\s+/g, " ").trim();
   if (!text) return false;
+  if (isRoomServiceMessage(text)) return false;
   // Insiden 18 Nov 2026 (Agus Santoso 6281181114035): "Saya pesan kamar deluxe"
   // lolos karena mengandung "pesan kamar", lalu fast-path need-dates menanyakan
   // tanggal lagi padahal tamu sedang memesan tipe yang sudah ditawarkan.
@@ -181,9 +185,9 @@ export function parseGuestCountFollowup(message: string): ParsedGuestCount | nul
         : 0;
 
   if (!Number.isFinite(adults) || !Number.isFinite(children)) return null;
-  if (adults < 0 || adults > 20 || children < 0 || children > 20) return null;
+  if (adults < 0 || adults > MAX_STATED_PARTY || children < 0 || children > MAX_STATED_PARTY) return null;
   const total = adults + children;
-  if (total < 1 || total > 20) return null;
+  if (total < 1 || total > MAX_STATED_PARTY) return null;
 
   return { adults, children, total };
 }
@@ -212,7 +216,7 @@ export function guestsFromStoredSlots(
   if (!slots) return null;
   const read = (value: unknown): number | undefined => {
     const n = Number(value);
-    if (!Number.isInteger(n) || n < 0 || n > 20) return undefined;
+    if (!Number.isInteger(n) || n < 0 || n > MAX_STATED_PARTY) return undefined;
     return n;
   };
   const adults = read(slots.partialAdults) ?? read(slots.adults);
@@ -220,7 +224,7 @@ export function guestsFromStoredSlots(
   if (adults === undefined && children < 1) return null;
   const adultCount = adults ?? 0;
   const total = adultCount + children;
-  if (total < 1 || total > 20) return null;
+  if (total < 1 || total > MAX_STATED_PARTY) return null;
   return { adults: adultCount, children, total };
 }
 
@@ -325,9 +329,15 @@ export function looksLikeBookingInquiry(message: string): boolean {
     return false;
   }
   if (
-    /\b(ready|tersedia|available|avail|kosong|ada kamar|cek kamar|cek ketersediaan|booking|pesan kamar|menginap|masih ada|masih available|harga|rate|tarif|per malam|permalam)\b/i.test(
+    /\b(ready|tersedia|available|avail|kosong|ada kamar|cek kamar|cek ketersediaan|booking|pesan kamar|menginap|masih ada|masih available|harga|rate|tarif|per malam|permalam|penuh)\b/i.test(
       text,
     )
+  ) {
+    return true;
+  }
+  if (
+    /\bpilihan(?:nya)?\s+(?:kamar|apa|yg|yang|mana)\b/i.test(text) &&
+    !/\b(bayar|pembayaran|transfer|rekening)\b/i.test(text)
   ) {
     return true;
   }

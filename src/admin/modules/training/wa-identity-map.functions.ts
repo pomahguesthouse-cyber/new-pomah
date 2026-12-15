@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 function normalizePhone(raw: string) {
@@ -19,7 +19,7 @@ function normalizePhone(raw: string) {
 }
 
 export const mapWhatsappLidToPhone = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({
     lid: z.string().trim().min(5).max(120),
     phone: z.string().trim().min(8).max(40),

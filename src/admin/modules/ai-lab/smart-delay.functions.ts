@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -42,7 +42,7 @@ const SmartDelayConfigSchema = z.object({
 // ─── Server functions ─────────────────────────────────────────────────────────
 
 export const getSmartDelayConfig = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("properties")
@@ -64,7 +64,7 @@ export const getSmartDelayConfig = createServerFn({ method: "GET" })
   });
 
 export const saveSmartDelayConfig = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -83,7 +83,7 @@ export const saveSmartDelayConfig = createServerFn({ method: "POST" })
   });
 
 export const getQueueStats = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     // Summary stats across all statuses for today
     type QueueRow = {

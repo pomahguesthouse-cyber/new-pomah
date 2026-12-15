@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireStaff } from "@/admin/lib/role-guard";
+import { readStaffPropertyProfile } from "@/admin/lib/staff-property";
 import { laterPause } from "@/services/wa-autoreply/admin-handoff";
 import { sendWhatsAppMessage } from "@/services/whatsapp.service";
 import { isMetaReengagementError } from "@/services/guest-whatsapp.service";
@@ -173,7 +174,8 @@ async function loadProperty(supabase: any): Promise<{
     .limit(1)
     .maybeSingle();
   if (error) throw error;
-  const row = (data ?? {}) as Record<string, string | null>;
+  // Manager tidak membaca tabel properties langsung; pakai profil aman.
+  const row = (data ?? (await readStaffPropertyProfile(supabase)) ?? {}) as Record<string, string | null>;
   const payment = {
     payment_bank_name: row.payment_bank_name,
     payment_account_number: row.payment_account_number,
@@ -323,7 +325,7 @@ function uniqueBookings(rows: BookingRow[]): BookingRow[] {
 }
 
 export const listThreadInvoiceBookings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -384,7 +386,7 @@ export const listThreadInvoiceBookings = createServerFn({ method: "GET" })
   });
 
 export const sendThreadInvoice = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z
       .object({

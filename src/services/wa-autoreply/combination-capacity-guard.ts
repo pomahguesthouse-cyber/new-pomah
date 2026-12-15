@@ -69,8 +69,17 @@ type SegmentAnalysis = {
   claimedCapacity: number | null;
 };
 
+/**
+ * Sebutan extra bed yang hanya DESKRIPSI fasilitas ("bisa tambah extra bed",
+ * "extra bed tersedia"), bukan bagian opsi yang ditawarkan. Tanpa ini satu
+ * baris deskripsi kamar terbaca sebagai kombinasi "kamar + extra bed" lalu
+ * seluruh balasan diganti teks fallback.
+ */
+const DESCRIPTIVE_EXTRA_BED =
+  /\b(?:bisa|dapat|boleh|bisa\s+minta|opsi(?:onal)?|maks(?:imal)?|tersedia)\s+(?:di)?(?:tambah(?:kan)?\s+)?(?:\d+\s*)?extra\s*-?\s*bed\b|\bextra\s*-?\s*bed\s+(?:tersedia|opsional|bila\s+perlu|jika\s+perlu)\b/g;
+
 export function analyzeCombinationLine(line: string, rooms: GuardRoom[]): SegmentAnalysis | null {
-  let text = ` ${line.toLowerCase()} `;
+  let text = ` ${line.toLowerCase()} `.replace(DESCRIPTIVE_EXTRA_BED, " ");
   // Extra bed dihitung & dihapus dulu supaya angkanya tidak terbaca sebagai jumlah kamar.
   let extraBeds = 0;
   text = text.replace(/(\d+)?\s*(?:unit\s+)?extra\s*-?\s*bed/g, (_m, qty: string | undefined) => {
@@ -112,7 +121,18 @@ function segmentInvalid(segment: string, rooms: GuardRoom[], guestTotal: number)
   const analysis = analyzeCombinationLine(segment, rooms);
   if (!analysis) return false;
   if (analysis.offered < guestTotal) return true;
-  return analysis.claimedCapacity != null && analysis.claimedCapacity !== analysis.offered;
+  // "kapasitas 4 orang" boleh merujuk kapasitas standar ATAU total dengan extra bed.
+  return (
+    analysis.claimedCapacity != null &&
+    analysis.claimedCapacity !== analysis.offered &&
+    analysis.claimedCapacity !== analysis.standard
+  );
+}
+
+/** Baris yang menyebut tipe kamar mana pun (opsi biasa, bukan kombinasi). */
+function mentionsRoom(line: string, rooms: GuardRoom[]): boolean {
+  const text = ` ${line.toLowerCase()} `;
+  return buildAliases(rooms).some(({ alias }) => new RegExp(`\\b${escapeRegExp(alias)}\\b`).test(text));
 }
 
 export function isInvalidCombinationLine(line: string, rooms: GuardRoom[], guestTotal: number): boolean {
@@ -214,7 +234,9 @@ export function guardCombinationCapacity(
   const removed = lines.length - kept.length;
   if (removed === 0) return { text: reply, removed: 0, fallback: false };
   const text = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-  if (!text || !kept.some((line) => hasValidCombination(line, rooms, guestTotal))) {
+  // Fail-closed hanya bila tidak tersisa opsi kamar apa pun (kombinasi valid
+  // atau baris tipe kamar biasa) — jangan buang balasan yang masih berguna.
+  if (!text || !kept.some((line) => hasValidCombination(line, rooms, guestTotal) || mentionsRoom(line, rooms))) {
     return { text: capacityGuardFallbackReply(guestTotal, stay, rooms), removed, fallback: true };
   }
   return { text, removed, fallback: false };

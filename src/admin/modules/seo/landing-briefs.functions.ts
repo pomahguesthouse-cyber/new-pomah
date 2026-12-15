@@ -5,7 +5,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { isMissingSchemaError } from "@/public/lib/lp-slug-redirects";
 import { APPROVED_LP, CITY_GUIDE_ARTICLES } from "@/public/content/approved-seo";
 import { HOMEPAGE_FAQS } from "@/public/lib/structured-data";
@@ -83,7 +83,7 @@ function asStringArray(value: unknown): string[] {
 }
 
 export const listLandingBriefs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await db(context.supabase)
       .from("seo_landing_briefs")
@@ -97,7 +97,7 @@ export const listLandingBriefs = createServerFn({ method: "GET" })
   });
 
 export const saveLandingBrief = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid().optional() }).merge(briefShape).parse(d))
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);
@@ -119,7 +119,7 @@ export const saveLandingBrief = createServerFn({ method: "POST" })
   });
 
 export const deleteLandingBrief = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await db(context.supabase).from("seo_landing_briefs").delete().eq("id", data.id);
@@ -128,7 +128,7 @@ export const deleteLandingBrief = createServerFn({ method: "POST" })
   });
 
 export const listSeoLandmarks = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await db(context.supabase)
       .from("seo_landmarks")
@@ -154,7 +154,7 @@ const landmarkShape = z.object({
 });
 
 export const saveSeoLandmark = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid().optional() }).merge(landmarkShape).parse(d))
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);
@@ -176,7 +176,7 @@ export const saveSeoLandmark = createServerFn({ method: "POST" })
   });
 
 export const deleteSeoLandmark = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await db(context.supabase).from("seo_landmarks").delete().eq("id", data.id);
@@ -261,7 +261,7 @@ export async function assertLandingPublishable(client: SupabaseClient, pageId: s
 }
 
 export const getLandingQuality = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ pageId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => qualityReportForPage(db(context.supabase), data.pageId));
 
@@ -465,6 +465,6 @@ export async function generateFromApprovedBrief(input: {
 }
 
 export const generateLandingFromBrief = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ briefId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => generateFromApprovedBrief({ briefId: data.briefId, client: db(context.supabase) }));

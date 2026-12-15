@@ -1018,8 +1018,9 @@ function HumanTakeoverSettings({ config, commitConfig }: { config: AiLabConfig; 
     <Card className="rounded-2xl border-border bg-card p-4 text-foreground">
       <h2 className="text-sm font-semibold">Auto-pause AI setelah balasan human</h2>
       <p className="mt-1 text-xs text-muted-foreground">
-        Saat staf membalas (dari HP atau lewat aplikasi), AI berhenti otomatis selama waktu ini lalu
-        lanjut sendiri. Timer di-reset setiap ada balasan human. Isi 0 untuk menonaktifkan.
+        Saat staf membalas (dari HP atau lewat aplikasi), AI berhenti otomatis lalu lanjut sendiri.
+        Timer di-reset setiap ada balasan human. Angka di bawah 60 menit diperlakukan sebagai 60 menit.
+        Isi 0 untuk menonaktifkan.
       </p>
       <div className="mt-3 flex items-center gap-2">
         <NumericInput

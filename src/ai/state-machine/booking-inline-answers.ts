@@ -39,10 +39,22 @@ export interface PaymentAnswerOpts {
 
 /** Pertanyaan cara bayar / DP / bayar di tempat, termasuk "tidak bisa bayar di tempat?". */
 export function isGuestPaymentQuestion(message: string): boolean {
+  if (isGuestCompletedPaymentStatement(message)) return false;
   return /\b(bisa\s+dp|dp\b|down\s*payment|uang\s*muka|bayar\s+di\s+tempat|lunas\s+di\s+tempat|tidak\s+bisa\s+bayar\s+di\s+tempat|nggak\s+bisa\s+bayar\s+di\s+tempat|ga(?:k)?\s+bisa\s+bayar\s+di\s+tempat|cara\s+bayar|metode\s+(?:pembayaran|bayar)|bayar(?:nya)?\s+(?:gimana|bagaimana|berapa)|transfer(?:nya)?\s+(?:ke\s*mana|kemana|gimana|bagaimana)|minta\s+(?:norek|rekening)|nomor\s+rekening)\b/i.test(
     message,
   );
 }
+
+/** Pernyataan pembayaran, bukan pertanyaan kebijakan atau pembayaran yang belum dilakukan. */
+export function isGuestCompletedPaymentStatement(message: string): boolean {
+  const text = message.toLowerCase().replace(/\s+/g, " ").trim();
+  if (/\?|\b(?:bisa|boleh|berapa|harus|cara|gimana|bagaimana|kapan|metode)\b/.test(text)) return false;
+  if (/\b(?:belum|belom|blm|tidak|nggak|ngga|gak|ga|mau|akan|nanti)\b/.test(text)) return false;
+  return /\b(?:sudah|udah|udh|sdh|td|tadi)\b.{0,40}\b(?:dp|transfer|bayar|tf)\b/.test(text);
+}
+
+export const COMPLETED_PAYMENT_PROOF_REQUEST =
+  "Baik Kak, terima kasih. Boleh dikirimkan foto bukti transfernya di chat ini? Kami cek terlebih dahulu ya, Kak 🙏";
 
 const NIGHT_WORDS: Record<string, number> = {
   satu: 1,
