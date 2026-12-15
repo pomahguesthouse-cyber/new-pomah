@@ -1,3 +1,8 @@
+# Moota build failure
+
+- [x] Isolate HMAC signature verification from browser-safe Moota helpers without changing webhook verification.
+- [x] Webhook/mutation regressions exit 0, browser bundling and homepage checks passed, changed-file lint exit 0, fresh build OK. No publish.
+
 # Manager authorization and data visibility
 
 - [x] Diagnose live role/RLS, use the existing property, assign the missing manager role without creating another account.

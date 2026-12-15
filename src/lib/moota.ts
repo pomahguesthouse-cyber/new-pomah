@@ -13,7 +13,6 @@
  * - IP webhook yang disebut Moota: 103.236.201.178 (opsional, jangan fail-closed
  *   di belakang proxy jika IP sumber tidak sampai ke Worker)
  */
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { OFFICIAL_TRANSFER_ACCOUNT } from "@/lib/payment-account";
 
 /** Samakan dengan TRANSFER_FEE_SURPLUS_TOLERANCE / RPC apply_payment_proof. */
@@ -60,23 +59,6 @@ export function mutationTimeoutMs(env: EnvLike = process.env as EnvLike): number
   const minutes = Number(env.PAYMENT_MUTATION_TIMEOUT_MINUTES ?? DEFAULT_MUTATION_TIMEOUT_MINUTES);
   const safe = Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_MUTATION_TIMEOUT_MINUTES;
   return safe * 60 * 1000;
-}
-
-/** HMAC-SHA256 hex (sama dengan hash_hmac('sha256', $payload, $secret) di PHP). */
-export function mootaSignature(rawBody: string, secret: string): string {
-  return createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
-}
-
-export function verifyMootaSignature(rawBody: string, secret: string, header: string | null | undefined): boolean {
-  const token = String(secret ?? "").trim();
-  const gotRaw = String(header ?? "").trim();
-  if (!token || !gotRaw) return false;
-  const expected = mootaSignature(rawBody, token).toLowerCase();
-  const got = gotRaw.replace(/^sha256=/i, "").toLowerCase();
-  const a = Buffer.from(expected, "utf8");
-  const b = Buffer.from(got, "utf8");
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
 }
 
 export function clientIpFromRequest(request: Request): string | null {

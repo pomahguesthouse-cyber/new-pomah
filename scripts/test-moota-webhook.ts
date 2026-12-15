@@ -3,7 +3,8 @@
  * mode flag, dan penolakan IP opsional. Tidak memanggil jaringan/DB sungguhan.
  */
 import assert from "node:assert/strict";
-import { mootaSignature, verifyMootaSignature, parseMootaMutationList, isMootaIpAllowed, resolvePaymentMatchMode, mutationCoversAmount, extractBookingCodeFromText, isAllowedMootaAccount } from "../src/lib/moota";
+import { mootaSignature, verifyMootaSignature } from "../src/lib/moota-signature.server";
+import { parseMootaMutationList, isMootaIpAllowed, resolvePaymentMatchMode, mutationCoversAmount, extractBookingCodeFromText, isAllowedMootaAccount } from "../src/lib/moota";
 import { handleMootaWebhookRequest } from "../src/services/moota-webhook";
 import { OFFICIAL_TRANSFER_ACCOUNT } from "../src/lib/payment-account";
 
@@ -32,6 +33,8 @@ async function main() {
   const sig = signed(body);
   assert.equal(verifyMootaSignature(body, SECRET, sig), true, "signature valid");
   assert.equal(verifyMootaSignature(body, SECRET, sig.toUpperCase()), true, "hex case-insensitive");
+  assert.equal(verifyMootaSignature(body, SECRET, `sha256=${sig}`), true, "prefix signature tetap valid");
+  assert.equal(verifyMootaSignature(body, SECRET, "0".repeat(64)), false, "signature salah dengan panjang sama");
   assert.equal(verifyMootaSignature(body, SECRET, "deadbeef"), false, "signature salah");
   assert.equal(verifyMootaSignature(body, SECRET, null), false, "tanpa header");
   assert.equal(verifyMootaSignature(body + " ", SECRET, sig), false, "body diubah");

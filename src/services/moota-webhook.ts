@@ -7,9 +7,9 @@ import {
   isMootaIpAllowed,
   mootaSignatureHeader,
   parseMootaMutationList,
-  verifyMootaSignature,
   type EnvLike,
 } from "@/lib/moota";
+import { verifyMootaSignature } from "@/lib/moota-signature.server";
 import { ingestMootaMutations, type MutationMatchDeps } from "./bank-mutation-match";
 
 export type WebhookHandleResult = {
