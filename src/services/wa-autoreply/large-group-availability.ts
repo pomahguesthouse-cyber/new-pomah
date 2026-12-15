@@ -29,6 +29,7 @@ export const BOOKING_FLOW_MAX_GUESTS = 8;
 export type CapacityRoom = {
   name?: string;
   capacity?: number | null;
+  max_occupancy?: number | null;
   extrabed_capacity?: number | null;
 };
 
@@ -47,6 +48,35 @@ export function largestRoomCapacity(rooms: CapacityRoom[]): number {
     max = Math.max(max, standard + extra);
   }
   return max;
+}
+
+/** Kapasitas standar satu kamar, tanpa extra bed. `capacity` menang; `max_occupancy` cadangan. */
+export function standardRoomCapacity(room: CapacityRoom): number {
+  const raw = room.capacity ?? room.max_occupancy ?? 0;
+  const n = Math.floor(Number(raw) || 0);
+  return n > 0 ? n : 0;
+}
+
+export function largestStandardOccupancy(rooms: CapacityRoom[]): number {
+  let max = 0;
+  for (const room of rooms) max = Math.max(max, standardRoomCapacity(room));
+  return max;
+}
+
+/** True bila rombongan melebihi kapasitas standar kamar terbesar (extra bed tidak dihitung). */
+export function partyExceedsStandardRoom(guestTotal: number, rooms: CapacityRoom[]): boolean {
+  if (!Number.isFinite(guestTotal) || guestTotal <= 0) return false;
+  const largest = largestStandardOccupancy(rooms);
+  return largest > 0 && guestTotal > largest;
+}
+
+/**
+ * Perlu rekomendasi kombinasi, bukan daftar tipe polos.
+ * Termasuk 5–8 tamu yang masih muat di satu kamar hanya kalau ditambah extra bed
+ * (kamar terbesar Pomah kapasitas standar 4).
+ */
+export function partyNeedsRoomCombination(guestTotal: number, rooms: CapacityRoom[]): boolean {
+  return partyExceedsStandardRoom(guestTotal, rooms) || partyExceedsLargestRoom(guestTotal, rooms);
 }
 
 /** True bila satu kamar (standar + extra bed) tidak cukup untuk seluruh rombongan. */
@@ -132,7 +162,7 @@ export function resolveLargeGroupStay(params: {
     }
   }
   const guests = fromMessage ?? fromSlots ?? fromHistory;
-  if (!guests || !partyExceedsLargestRoom(guests.total, params.rooms)) return null;
+  if (!guests || !partyNeedsRoomCombination(guests.total, params.rooms)) return null;
 
   // Rombongan yang masih muat di alur booking (≤8) dan sedang memesan
   // eksplisit tetap masuk state machine — jangan timpa dengan daftar kamar.
@@ -144,7 +174,7 @@ export function resolveLargeGroupStay(params: {
   if (!explicit && mentionsExplicitDateSignal(message)) return null;
 
   const suppliesDate = !!explicit;
-  const suppliesParty = !!fromMessage && partyExceedsLargestRoom(fromMessage.total, params.rooms);
+  const suppliesParty = !!fromMessage && partyNeedsRoomCombination(fromMessage.total, params.rooms);
   if (!suppliesDate && !suppliesParty) return null;
 
   const slotCheckIn = typeof params.slots?.checkIn === "string" ? params.slots.checkIn : null;

@@ -8,6 +8,7 @@ import {
   resumePendingSelection,
 } from "@/ai/state-machine/room-selection";
 import { formatRoomQuoteText } from "@/services/pricing/price-quote";
+import { formatAvailabilityForGuestCount } from "@/services/wa-autoreply/availability-formatters";
 /**
  * Multi-Agent Orchestrator.
  *
@@ -140,6 +141,21 @@ export function resolveVerbatimRelay(params: {
   return null;
 }
 
+function guestPartyFromAvailabilityTool(data: Record<string, any>): {
+  adults: number;
+  children: number;
+  total: number;
+} | null {
+  const party = data.jumlah_tamu;
+  if (!party || typeof party !== "object") return null;
+  const total = Math.floor(Number(party.total));
+  if (!Number.isFinite(total) || total < 1) return null;
+  const children = Math.max(0, Math.floor(Number(party.anak ?? 0)) || 0);
+  const adultsRaw = Math.floor(Number(party.dewasa));
+  const adults = Number.isFinite(adultsRaw) && adultsRaw >= 0 ? adultsRaw : Math.max(0, total - children);
+  return { adults, children, total };
+}
+
 function formatToolDraftReply(toolName: string, output: string): string | null {
   try {
     const data = JSON.parse(output) as Record<string, any>;
@@ -148,6 +164,21 @@ function formatToolDraftReply(toolName: string, output: string): string | null {
     }
 
     if (toolName === "check_room_availability" && Array.isArray(data.kamar)) {
+      // Insiden 12 Des 2026: draf ini mengirim daftar ✅ semua tipe dan
+      // "Mau pilih kamar yang mana, Kak?" meski tool sudah punya kombinasi
+      // untuk rombongan yang tidak muat di satu kamar.
+      const party = guestPartyFromAvailabilityTool(data);
+      if (party) {
+        const guided = formatAvailabilityForGuestCount(output, party);
+        if (
+          guided &&
+          (guided.intent === "deterministic_availability_multi_room_combination" ||
+            guided.intent === "deterministic_availability_over_capacity")
+        ) {
+          return guided.reply;
+        }
+      }
+
       const period = typeof data.periode === "string" ? data.periode : data.tanggal;
       const rows = data.kamar
         .slice(0, 8)
