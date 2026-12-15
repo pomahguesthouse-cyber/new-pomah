@@ -63,6 +63,22 @@ import {
   stripLeadingQuantity,
   type BookingSummarySnapshot,
 } from "./booking-stay-guard";
+import {
+  buildArrivalTimeAck,
+  isArrivalTimeNote,
+  isBookingConfirmationMessage,
+  isBookingNegationOrCorrection,
+  isThanksOnlyMessage,
+  rememberArrivalNote,
+} from "./booking-confirm-lexicon";
+
+export {
+  isArrivalTimeNote,
+  isBookingConfirmationMessage,
+  isBookingNegationOrCorrection,
+  isThanksOnlyMessage,
+  SUMMARY_AFFIRMATIVE_WORDS,
+} from "./booking-confirm-lexicon";
 
 export type BookingState =
   | "IDLE"
@@ -237,93 +253,11 @@ const USE_THIS_PHONE_PATTERN =
 const CONFIRM_PATTERN =
   /\b(ya|iya|iyaa+|yes|yess+|yup|yoi|lanjut|lanjutkan|benar|bener|bnr|bner|betul|btul|setuju|oke|okey|okay|ok+|sip|siap|mantap|gas|fix|deal|cocok|boleh|monggo|correct|sesuai)\b/i;
 
-/**
- * Konfirmasi ringkasan booking (insiden Syahrul Alwi 5 Nov 2026).
- * Bot sendiri bilang "Kalau datanya sudah sesuai…", tapi pola lama tidak
- * mengenali "sudah sesuai" / "sesuai" — jadi write tidak pernah jalan.
- * Diekspor agar staff-silence bisa melewatkan konfirmasi aktif.
- */
-/**
- * Buang klausa bayar di tempat, termasuk "saat check in" yang menempel.
- * "check in" di dalam frasa pembayaran bukan koreksi tanggal menginap.
- */
-function stripPayAtPropertyClause(message: string): string {
-  if (!mentionsPayAtCheckin(message)) return message.trim();
-  return message
-    .replace(
-      /,?\s*\b(?:bayar(?:nya)?\s+(?:di\s*tempat|ditempat|dtempat|di\s+lokasi|langsung(?:\s+(?:di\s*tempat|ditempat|dtempat))?|pas\s+(?:datang|check[\s-]?in|sampai)|saat\s+(?:datang|check[\s-]?in|tiba))|lunas\s+(?:di\s*tempat|ditempat|dtempat)|cash\s+(?:di\s*tempat|ditempat|dtempat|saat\s+check[\s-]?in|pas\s+datang)|cod)(?:\s+(?:ya|aja|saja|kak|ka|kk|dong|deh))*?(?:\s+(?:nanti\s+)?(?:saat|pas|waktu)\s+check[\s-]?in)?/gi,
-      " ",
-    )
-    .replace(/\s+/g, " ")
-    .replace(/\s+([,.!])/g, "$1")
-    .replace(/^[,\s]+|[,\s]+$/g, "")
-    .trim();
-}
-
-/** "Sudah betul, bayar di lokasi nanti saat check in" = setuju + bayar di tempat. */
-function isAffirmationPlusPayAtProperty(message: string): boolean {
-  if (!mentionsPayAtCheckin(message) || message.includes("?")) return false;
-  const match = message.match(/^([\s\S]+?)[,.]?\s+\b(?:bayar(?:nya)?|lunas|cash|cod)\b/i);
-  if (!match) return false;
-  const prefix = match[1].replace(/[,.\s]+$/g, "").trim();
-  if (!prefix || isBookingNegationOrCorrection(prefix)) return false;
-  return PURE_BOOKING_APPROVAL_RE.test(prefix);
-}
-
-export function isBookingConfirmationMessage(message: string): boolean {
-  const text = (message ?? "").trim();
-  if (!text || text.includes("?")) return false;
-  // Negasi/koreksi SELALU didahulukan dari kata setuju: "belum sesuai kak",
-  // "tidak sesuai", "ok tanggalnya 22 Juni", "iya, jumlah tamu 5" BUKAN
-  // persetujuan ringkasan — jangan pernah membuat booking/invoice dari data lama.
-  // "check in" di dalam frasa bayar di tempat sudah dibuang sebelum tes ini.
-  if (isBookingNegationOrCorrection(text)) return false;
-  if (PURE_BOOKING_APPROVAL_RE.test(text)) return true;
-  // Afirmasi + bayar di tempat dalam satu pesan: lanjut createBooking, bukan ringkasan kedua.
-  return isAffirmationPlusPayAtProperty(text);
-}
-
-/** Kata sapaan/partikel yang boleh menempel pada persetujuan murni. */
-const APPROVAL_FILLER =
-  "(?:ya|iya|yaa+|betul|benar|bener|kak|ka|kk|kakak|min|mba?k|mas|bang|pak|bu|deh|aja|saja|dong|sih|banget|sesuai|lanjut|lanjutkan|terima\\s*kasih|makasih|trims?|thanks?)";
-const PURE_BOOKING_APPROVAL_RE = new RegExp(
-  "^(?:(?:ya|iya|oke|ok|baik)[\\s,.!]+)*(?:(?:sudah|udah)\\s+)?" +
-    "(?:ya|iya|iyaa+|yes|yess+|yup|yoi|lanjut|lanjutkan|ok+|oke|okey|okay|setuju|betul|btul|benar|bener|bnr|bner|sip|siap|mantap|gas|fix|deal|cocok|boleh|monggo|correct|sesuai|baik)" +
-    `(?:[\\s,.!]+${APPROVAL_FILLER})*[\\s.!,🙏👍]*$`,
-  "i",
-);
-
-/**
- * True bila pesan menolak atau mengoreksi ringkasan: negasi (belum/tidak/
- * bukan/salah/…), kata koreksi (ganti/ubah/tapi/…), atau menyebut slot baru
- * (angka, tanggal, tamu, kamar, malam). Diekspor untuk regresi.
- */
-export function isBookingNegationOrCorrection(message: string): boolean {
-  const raw = (message ?? "").trim().toLowerCase();
-  if (!raw) return false;
-  // "saat check in" pada "bayar di lokasi nanti saat check in" bukan ubah tanggal.
-  const text = mentionsPayAtCheckin(raw) ? stripPayAtPropertyClause(raw).toLowerCase() : raw;
-  if (!text) return false;
-  if (
-    /\b(belum|blm|blom|tidak|tdk|tak|gak|ga|gk|nggak|ngga|enggak|engga|bukan|bkn|jangan|salah|keliru|kurang|no|nope|not)\b/i.test(
-      text,
-    )
-  ) {
-    return true;
-  }
-  if (/\b(ganti|ubah|diubah|rubah|koreksi|revisi|tapi|tp|tetapi|namun|seharusnya|harusnya|mestinya|maksud(?:nya)?|ralat|batal|cancel)\b/i.test(text)) {
-    return true;
-  }
-  if (/\d/.test(text)) return true;
-  if (
-    /\b(tanggal|tgl|check[-\s]?in|check[-\s]?out|checkin|checkout|malam|tamu|orang|dewasa|anak|kamar|room|extra\s*bed|extrabed|deluxe|single|family|suite|grand|nama|email|hp|nomor|jan|feb|mar|apr|mei|jun|jul|agu|agt|sep|okt|nov|des)\w*/i.test(
-      text,
-    )
-  ) {
-    return true;
-  }
-  return false;
-}
+// Konfirmasi ringkasan ("Ya", "sudah sesuai", "oke kak", …) dan penolakan/
+// koreksi ada di booking-confirm-lexicon.ts — satu daftar, konservatif.
+// CONFIRM_PATTERN di atas hanya menandai jawaban yang diharapkan di tengah
+// alur supaya tidak jatuh ke LLM; yang menulis booking adalah
+// isBookingConfirmationMessage.
 
 /** Persetujuan singkat, bukan pertanyaan yang kebetulan memuat kata "ya". */
 function affirmsRecordedStay(message: string): boolean {
@@ -1387,6 +1321,9 @@ function isExpectedAnswer(state: BookingState, message: string): boolean {
       // Afirmasi murni, termasuk "Sudah betul, bayar di lokasi nanti saat
       // check in". Kata "lokasi"/"check in" di frasa bayar bukan pertanyaan.
       if (isBookingConfirmationMessage(message)) return true;
+      // Jam tiba ("datang jam 7 malam", "check in agak malam") tetap di state
+      // machine. "check in" di QUESTION_PATTERN jangan mengirimnya ke LLM.
+      if (isArrivalTimeNote(message)) return true;
       // Pesan berupa pertanyaan (mis. "boleh ubah bookingan kah?") BUKAN
       // konfirmasi/pembatalan — walaupun mengandung kata "ubah"/"ganti".
       // Biarkan guard interupsi meneruskannya ke LLM agar dijawab, bukan
@@ -2192,7 +2129,7 @@ export const ROOM_CHANGE_INTENT_RE =
  * di blok pendingRoomChange, sebelum fungsi ini dipakai.
  */
 const SHORT_ACK_RE =
-  /^(?:siap|sip|noted|ok+|oke|okay|okey|baik(?:lah)?|makasih|terima\s*kasih|trims?|thanks?|thx|tq|ya|iya|iyaa+)(?:\s+(?:kak|ka|kk|kakak|ya|iya|dong|deh|min|mba?k|mas|pak|bu))*[\s.!,🙏👍]*$/i;
+  /^(?:siap|sip|noted|ok+|oke|okay|okey|baik(?:lah)?|makasih|terima\s*kasih|trims?|thanks?|thx|tq|ya|iya|iyaa+)(?:\s+(?:kak|ka|kk|kakak|ya|iya|dong|deh|min|mba?k|mas|pak|bu))*[\s.!,🙏👍]*$/iu;
 
 export function isShortAcknowledgement(message: string): boolean {
   const text = (message ?? "").trim();
@@ -2202,7 +2139,7 @@ export function isShortAcknowledgement(message: string): boolean {
 
 /** "ya" / "ya kak" setelah booking ada tetap diserahkan ke Finance, bukan dijawab di sini. */
 function isBareYes(message: string): boolean {
-  return /^(?:ya|iya|iyaa+|yes|yess+)(?:\s+(?:kak|ka|kk|kakak))*[\s.!,🙏👍]*$/i.test((message ?? "").trim());
+  return /^(?:ya|iya|iyaa+|yes|yess+)(?:\s+(?:kak|ka|kk|kakak))*[\s.!,🙏👍]*$/iu.test((message ?? "").trim());
 }
 const ROOM_CHANGE_DENY_RE = /\b(tidak|tdk|gak|ga|nggak|ngga|enggak|engga|batal|gak jadi|nggak jadi|tidak jadi|cancel|no)\b/i;
 
@@ -2825,6 +2762,7 @@ export async function processBookingState(
   ) {
     context.paymentType = "onsite";
     context.dpAmount = undefined;
+    if (isArrivalTimeNote(message)) rememberArrivalNote(context, message);
     if (!isBookingConfirmationMessage(message)) {
       const resolvedOnsite = await applyResolvedRatesToContext(ctx, context);
       await updateBookingState(supabase, phone, "CONFIRMING_BOOKING", context);
@@ -3809,6 +3747,12 @@ export async function processBookingState(
       };
     } else if (SUMMARY_REQUEST_RE.test(message)) {
       return await buildBookingSummaryAsync(ctx, context);
+    } else if (isArrivalTimeNote(message)) {
+      // Jam tiba bukan koreksi. Catat di specialRequests (tanpa kolom baru),
+      // ack singkat, minta "Ya" / "sudah sesuai". Jangan cetak ulang ringkasan.
+      rememberArrivalNote(context, message);
+      await updateBookingState(supabase, phone, "CONFIRMING_BOOKING", context);
+      return { handled: true, reply: buildArrivalTimeAck(message) };
     } else if (QUESTION_PATTERN.test(message)) {
       return { handled: false };
     } else if (!messageMentionsExtraBed(message) && isBookingNegationOrCorrection(message)) {
@@ -3841,7 +3785,7 @@ export async function processBookingState(
       const resolvedRates = await applyResolvedRatesToContext(ctx, context);
       await updateBookingState(supabase, phone, "CONFIRMING_BOOKING", context);
       return buildBookingSummaryFromResolved(ctx, context, resolvedRates);
-    } else if (/^(terima\s*kasih|makasih|trims?|thanks?|thank\s*you|thx|tq)([\s.!,🙏]*)$/i.test(message.trim())) {
+    } else if (isThanksOnlyMessage(message)) {
       // Insiden Syahrul: "terima kasih" setelah konfirmasi jangan membatalkan
       // maupun menggeser state. Tetap di CONFIRMING_BOOKING bila write belum jalan.
       return {

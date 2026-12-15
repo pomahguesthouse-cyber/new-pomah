@@ -16,7 +16,14 @@ import { approvedCityGuidePlace } from "../src/public/lib/city-guide";
 import { cityGuideGraph, cityGuidePageGraph, faqPageGraph, HOMEPAGE_FAQS, homepageLodgingGraph, postalAddress, roomPageGraph, unnesLandingGraph } from "../src/public/lib/structured-data";
 import { CityGuideArticleBody } from "../src/public/components/city-guide-article";
 import { POMAH_NAP_ADDRESS, POMAH_NAP_LINE, POMAH_POSTAL_CODE } from "../src/public/lib/site-identity";
-import { PUBLIC_HTML_CACHE_CONTROL, publicHtmlCacheControl } from "../src/public/lib/public-cache";
+import {
+  PUBLIC_CDN_CACHE_CONTROL,
+  PUBLIC_HTML_CACHE_CONTROL,
+  hasPersonalizedCookie,
+  publicCacheHeaderRecord,
+  publicCacheMode,
+  publicHtmlCacheControl,
+} from "../src/public/lib/public-cache";
 import { buildLogoImageUrl } from "../src/lib/storage-image";
 import { buildGuideTextLinks } from "../src/public/components/guide-links";
 import { rewritePublicHref } from "../src/public/lib/public-href";
@@ -92,16 +99,29 @@ assert.equal(
 );
 assert.equal(resolveHomepageMeta("Meta kustom Dewi"), "Meta kustom Dewi");
 
-// 18 Nov 2026 — "guest house semarang": approved homepage copy + previously-live copy is legacy.
-assert.equal(APPROVED_HOME.title, "Guest House Semarang | Pomah Guesthouse");
+// Dewi (SEO writer): homepage title, meta, and H1. The 18 Nov strings are legacy.
+assert.equal(APPROVED_HOME.title, "Guest House Semarang di Sampangan | Pomah Guesthouse");
 assert.equal(
   APPROVED_HOME.meta,
-  "Guest house keluarga di Sampangan, Semarang. WiFi & parkir gratis, family room 2 kamar tidur. Cocok untuk wisata dan wisuda. Pesan via WhatsApp.",
+  "Pomah Guesthouse, guest house keluarga di Sampangan, Semarang. Dekat Akpelni dan UNNES, WiFi dan parkir gratis. Cek kamar yang tersedia via WhatsApp.",
 );
-assert.equal(APPROVED_HOME.h1, "Guest House Keluarga di Semarang yang Terasa Seperti Rumah");
+assert.equal(APPROVED_HOME.h1, "Guest House Keluarga di Semarang, Nyaman di Sampangan");
 assert.ok(APPROVED_HOME.title.length <= 60);
 assert.ok(APPROVED_HOME.meta.length <= 155);
+assert.doesNotMatch(APPROVED_HOME.title, /Rp/);
 assert.doesNotMatch(APPROVED_HOME.meta, /Rp/);
+assert.doesNotMatch(APPROVED_HOME.h1, /Rp/);
+assert.equal(resolveHomepageTitle("Guest House Semarang | Pomah Guesthouse"), HOME_SEO.title);
+assert.equal(
+  resolveHomepageH1("Guest House Keluarga di Semarang yang Terasa Seperti Rumah"),
+  HOME_SEO.h1,
+);
+assert.equal(
+  resolveHomepageMeta(
+    "Guest house keluarga di Sampangan, Semarang. WiFi & parkir gratis, family room 2 kamar tidur. Cocok untuk wisata dan wisuda. Pesan via WhatsApp.",
+  ),
+  HOME_SEO.description,
+);
 assert.match(APPROVED_HOME.intro, /^Pomah adalah guest house keluarga di Semarang/);
 assert.equal(
   resolveHomepageTitle("Pomah Guesthouse – Guesthouse Keluarga & Penginapan Semarang"),
@@ -147,6 +167,22 @@ assert.equal(DEFAULT_HOMEPAGE_CONFIG.hero.slides[0].subheading, "Guest house kel
 const customHome = applyApprovedHomepageSeo({ seo: { metaTitle: "Judul kustom Dewi", metaDescription: "Meta kustom Dewi" } });
 assert.equal(customHome.seo.metaTitle, "Judul kustom Dewi");
 assert.equal(customHome.seo.metaDescription, "Meta kustom Dewi");
+const previousLiveHome = applyApprovedHomepageSeo({
+  seo: {
+    h1: "Guest House Keluarga di Semarang yang Terasa Seperti Rumah",
+    metaTitle: "Guest House Semarang | Pomah Guesthouse",
+    metaDescription:
+      "Guest house keluarga di Sampangan, Semarang. WiFi & parkir gratis, family room 2 kamar tidur. Cocok untuk wisata dan wisuda. Pesan via WhatsApp.",
+    twitterTitle: "Guest House Semarang | Pomah Guesthouse",
+    twitterDescription:
+      "Guest house keluarga di Sampangan, Semarang. WiFi & parkir gratis, family room 2 kamar tidur. Cocok untuk wisata dan wisuda. Pesan via WhatsApp.",
+  },
+});
+assert.equal(previousLiveHome.seo.h1, APPROVED_HOME.h1);
+assert.equal(previousLiveHome.seo.metaTitle, APPROVED_HOME.title);
+assert.equal(previousLiveHome.seo.metaDescription, APPROVED_HOME.meta);
+assert.equal(previousLiveHome.seo.twitterTitle, APPROVED_HOME.title);
+assert.equal(previousLiveHome.seo.twitterDescription, APPROVED_HOME.meta);
 
 // Homepage FAQ: 6 Q&A, same list for page + JSON-LD, @id ".../#faq" (not "#faq#faq").
 assert.equal(HOMEPAGE_FAQS.length, 6);
@@ -421,7 +457,10 @@ const paths = collectSitemapPaths({
   landingSlugs: ["penginapan-dekat-unnes", "/lp/should-not-duplicate"],
 });
 assert.ok(paths.includes("/"));
-assert.ok(paths.includes("/book"));
+assert.ok(!paths.includes("/book"), "booking page must not be listed");
+assert.equal(isIndexableSitemapPath("/book"), false);
+assert.equal(isIndexableSitemapPath("/booking/form/token"), false);
+assert.ok(!collectSitemapPaths({ pageSlugs: ["/book", "book", "/booking"] }).includes("/book"));
 assert.ok(paths.includes("/explore"), "sitemap must list /explore");
 assert.ok(paths.includes("/lp/penginapan-dekat-unnes"));
 assert.ok(paths.includes("/rooms"), "/rooms is a real SSR listing page (19 Okt 2026) and must be listed");
@@ -456,12 +495,12 @@ const stamps = {
   landings: [{ slug: "penginapan-dekat-unnes", updated_at: "2026-06-01T00:00:00.000Z" }],
   pages: [],
 };
-assert.equal(HOMEPAGE_CONTENT_UPDATED_AT, "2026-11-20T01:13:09.000Z");
+assert.equal(HOMEPAGE_CONTENT_UPDATED_AT, "2026-11-28T09:00:00.000Z");
 assert.equal(PROMO_CONTENT_UPDATED_AT, "2026-11-18T11:55:22.000Z");
 assert.equal(AKPELNI_LP_CONTENT_UPDATED_AT, "2026-10-30T00:59:05.000Z");
 assert.equal(
   sitemapLastmodForPath("/", { ...stamps, propertyUpdatedAt: "2026-10-19T04:39:34.509Z" }),
-  "2026-11-20T01:13:09.000Z",
+  "2026-11-28T09:00:00.000Z",
   "homepage code timestamp wins when properties.updated_at is older",
 );
 assert.equal(
@@ -471,7 +510,7 @@ assert.equal(
 );
 assert.equal(
   sitemapLastmodForPath("/", { ...stamps, propertyUpdatedAt: "   " }),
-  "2026-11-20T01:13:09.000Z",
+  "2026-11-28T09:00:00.000Z",
 );
 assert.equal(sitemapLastmodForPath("/book", stamps), "2026-08-01T00:00:00.000Z");
 assert.equal(sitemapLastmodForPath("/promo", { pages: [] }), "2026-11-18T11:55:22.000Z");
@@ -512,7 +551,7 @@ const lastmodXml = renderSitemapXml([
 ]);
 assert.match(
   lastmodXml,
-  /<loc>https:\/\/pomahguesthouse\.com\/<\/loc><lastmod>2026-11-20T01:13:09\.000Z<\/lastmod>/,
+  /<loc>https:\/\/pomahguesthouse\.com\/<\/loc><lastmod>2026-11-28T09:00:00\.000Z<\/lastmod>/,
 );
 assert.match(
   lastmodXml,
@@ -639,6 +678,17 @@ assert.doesNotMatch(lodgingJson, /UNDIP|Simpang Lima|200000|300000/);
 assert.match(lodgingJson, /FAQPage/);
 assert.match(lodgingJson, /"latitude":-7.0209/);
 assert.match(lodgingJson, /"longitude":110.3881/);
+const lodgingNode = JSON.parse(lodgingJson) as {
+  "@graph": Array<Record<string, unknown>>;
+};
+const lodgingBusiness = lodgingNode["@graph"].find((node) => node["@type"] === "LodgingBusiness");
+assert.ok(lodgingBusiness);
+assert.equal(lodgingBusiness.image, SHARE_OG_IMAGE.url);
+assert.equal((lodgingBusiness.address as { postalCode?: string }).postalCode, "50221");
+assert.equal(lodgingBusiness.checkinTime, "14:00");
+assert.equal(lodgingBusiness.checkoutTime, "12:00");
+assert.equal((lodgingBusiness.geo as { latitude?: number }).latitude, -7.0209);
+assert.equal((lodgingBusiness.geo as { longitude?: number }).longitude, 110.3881);
 
 const roomSchema = JSON.stringify(
   roomPageGraph({ name: "Kamar Single", slug: "kamar-single", base_rate: 175000, capacity: 1 }),
@@ -758,50 +808,122 @@ assert.doesNotMatch(logoUrl, /\/object\/public\//);
 assert.doesNotMatch(logoUrl, /format=origin/);
 
 assert.equal(
+  PUBLIC_HTML_CACHE_CONTROL,
+  "public, max-age=0, s-maxage=300, stale-while-revalidate=86400",
+);
+assert.equal(PUBLIC_CDN_CACHE_CONTROL, "public, max-age=300, stale-while-revalidate=86400");
+assert.doesNotMatch(PUBLIC_CDN_CACHE_CONTROL, /s-maxage/);
+assert.deepEqual(publicCacheHeaderRecord(), {
+  "Cache-Control": PUBLIC_HTML_CACHE_CONTROL,
+  "CDN-Cache-Control": PUBLIC_CDN_CACHE_CONTROL,
+  "Cloudflare-CDN-Cache-Control": PUBLIC_CDN_CACHE_CONTROL,
+});
+
+const html = { status: 200, contentType: "text/html; charset=utf-8" };
+for (const pathname of [
+  "/",
+  "/rooms",
+  "/rooms/",
+  "/rooms/kamar-single",
+  "/explore",
+  "/explore/lawang-sewu-semarang",
+  "/promo",
+  "/lp/penginapan-dekat-unnes",
+]) {
+  assert.equal(
+    publicHtmlCacheControl({ method: "GET", pathname, ...html }),
+    PUBLIC_HTML_CACHE_CONTROL,
+    pathname,
+  );
+}
+assert.equal(
   publicHtmlCacheControl({
+    method: "GET",
+    pathname: "/sitemap.xml",
+    status: 200,
+    contentType: "application/xml; charset=utf-8",
+  }),
+  PUBLIC_HTML_CACHE_CONTROL,
+);
+assert.equal(
+  publicHtmlCacheControl({
+    method: "GET",
+    pathname: "/robots.txt",
+    status: 200,
+    contentType: "text/plain; charset=utf-8",
+  }),
+  PUBLIC_HTML_CACHE_CONTROL,
+);
+assert.equal(publicCacheMode({ method: "GET", pathname: "/", status: 404, contentType: "text/html" }), "private");
+assert.equal(
+  publicCacheMode({
     method: "GET",
     pathname: "/",
-    status: 200,
-    contentType: "text/html; charset=utf-8",
+    ...html,
+    setCookie: "sb-access-token=secret",
   }),
-  PUBLIC_HTML_CACHE_CONTROL,
+  "private",
 );
 assert.equal(
-  publicHtmlCacheControl({
+  publicCacheMode({
+    method: "GET",
+    pathname: "/",
+    ...html,
+    setCookie: "theme=light",
+  }),
+  "private",
+);
+assert.equal(
+  publicCacheMode({
+    method: "GET",
+    pathname: "/rooms/deluxe",
+    ...html,
+    cookie: "sb-project-auth-token=secret",
+  }),
+  "private",
+);
+assert.equal(
+  publicCacheMode({
+    method: "GET",
+    pathname: "/",
+    ...html,
+    cookie: "__cf_bm=bot",
+  }),
+  "public",
+);
+assert.equal(hasPersonalizedCookie("__cf_bm=bot; cf_clearance=ok"), false);
+assert.equal(hasPersonalizedCookie("__cf_bm=bot; pomah_staff=1"), true);
+assert.equal(
+  publicCacheMode({
     method: "GET",
     pathname: "/lp/penginapan-dekat-unnes",
-    status: 200,
-    contentType: "text/html",
+    search: "?preview=1",
+    ...html,
   }),
-  PUBLIC_HTML_CACHE_CONTROL,
+  "private",
 );
 assert.equal(
-  publicHtmlCacheControl({
+  publicCacheMode({
     method: "GET",
-    pathname: "/login",
-    status: 200,
-    contentType: "text/html",
+    pathname: "/",
+    ...html,
+    authorization: "Bearer secret",
   }),
-  null,
+  "private",
 );
-assert.equal(
-  publicHtmlCacheControl({
-    method: "GET",
-    pathname: "/admin/settings",
-    status: 200,
-    contentType: "text/html",
-  }),
-  null,
-);
-assert.equal(
-  publicHtmlCacheControl({
-    method: "GET",
-    pathname: "/book/confirmation/ABC",
-    status: 200,
-    contentType: "text/html",
-  }),
-  null,
-);
+for (const pathname of [
+  "/login",
+  "/admin/settings",
+  "/book",
+  "/book/confirmation/ABC",
+  "/booking/form/token",
+  "/api/cron/process-wa-queue",
+  "/api/public/whatsapp/webhook",
+  "/connect",
+]) {
+  assert.equal(publicHtmlCacheControl({ method: "GET", pathname, ...html }), null, pathname);
+  assert.equal(publicCacheMode({ method: "GET", pathname, ...html }), "skip", pathname);
+}
 assert.equal(
   publicHtmlCacheControl({
     method: "POST",
@@ -811,10 +933,11 @@ assert.equal(
   }),
   null,
 );
+assert.equal(publicCacheMode({ method: "POST", pathname: "/", ...html }), "private");
 
 const LAWANG_TITLE = "Lawang Sewu: Jam Buka & Harga Tiket 2026 | Pomah";
 const LAWANG_META =
-  "Lawang Sewu umumnya buka 08.00–20.00 WIB, Sabtu sampai 22.00. Tiket dewasa Rp20.000, anak Rp10.000. Plus rute 6 km dari Pomah Guesthouse Sampangan.";
+  "Panduan Lawang Sewu di Tugu Muda: jam buka, tiket, dan rute 6 km dari Pomah Guesthouse di Sampangan. Siap-siap menginap setelah keliling kota.";
 const LAWANG_H1 = "Lawang Sewu Semarang: Jam Buka, Harga Tiket 2026 & Rute dari Pomah";
 const STALE_LAWANG_HOURS = /07\.00|21\.00|07:00|21:00/;
 
@@ -827,12 +950,29 @@ function decodeHtml(value: string): string {
     .replace(/&#39;/g, "'");
 }
 
+const STAY_CTA_SENTENCE =
+  "Istirahat di Pomah, guest house keluarga di Sampangan. Cek kamar yang masih tersedia.";
+
+function assertStayCta(html: string, visible: string, firstHeading: string) {
+  const firstSentence = visible.indexOf(STAY_CTA_SENTENCE);
+  const lastSentence = visible.lastIndexOf(STAY_CTA_SENTENCE);
+  const headingAt = visible.indexOf(firstHeading);
+  const lihatJuga = visible.lastIndexOf("Lihat juga");
+  assert.ok(firstSentence >= 0, "CTA awal");
+  assert.ok(lastSentence > firstSentence, "CTA akhir");
+  assert.ok(headingAt > firstSentence, "CTA awal sebelum H2 pertama");
+  assert.ok(lihatJuga > headingAt, "Lihat juga");
+  assert.ok(lastSentence > lihatJuga, "CTA akhir setelah Lihat juga");
+  const roomLinks = [...html.matchAll(/<a\b[^>]*href="\/rooms"[^>]*>Cek kamar di Pomah<\/a>/g)];
+  assert.equal(roomLinks.length, 2);
+}
+
 const lawangArticle = cityGuideArticleForSlug("lawang-sewu-semarang");
 assert.ok(lawangArticle);
 assert.equal(lawangArticle.title, LAWANG_TITLE);
 assert.equal(lawangArticle.title.length, 48);
 assert.equal(lawangArticle.meta, LAWANG_META);
-assert.equal(lawangArticle.meta.length, 147);
+assert.equal(lawangArticle.meta.length, 142);
 assert.equal(lawangArticle.h1, LAWANG_H1);
 assert.equal(
   lawangArticle.cardIntro,
@@ -893,6 +1033,7 @@ for (const marker of lawangOrder) {
 }
 assert.doesNotMatch(lawangHtml, STALE_LAWANG_HOURS);
 assert.doesNotMatch(lawangVisible, /Menginap dekat sini/);
+assertStayCta(lawangHtml, lawangVisible, "Info praktis Lawang Sewu");
 
 const lawangFaqScript = lawangHtml.match(
   /<script type="application\/ld\+json">([\s\S]*?)<\/script>/,
@@ -989,7 +1130,7 @@ assert.equal(lawangCards.events[0]?.metaDescription, undefined);
 
 const WIDO_TITLE = "Nasi Ayam Bu Wido Semarang: Lokasi, Jam Buka & Menu | Pomah";
 const WIDO_META =
-  "Nasi Ayam Bu Wido di Jl. Melati Selatan dekat Simpang Lima, buka 15.30–22.30. Nasi pincuk, ayam suwir, kuah opor & aneka sate. 8 km dari Pomah.";
+  "Nasi Ayam Bu Wido di Jl. Melati Selatan dekat Simpang Lima, sudah lebih dari 60 tahun. Lihat jam buka, menu, dan rute 8 km dari Pomah Guesthouse.";
 const WIDO_H1 = "Nasi Ayam Bu Wido Semarang: Lokasi, Jam Buka & Rute dari Pomah";
 const WIDO_ADDRESS =
   "Jl. Melati Selatan, Brumbungan, Kec. Semarang Tengah, Kota Semarang, Jawa Tengah 50135";
@@ -1009,7 +1150,7 @@ assert.ok(widoArticle);
 assert.equal(widoArticle.title, WIDO_TITLE);
 assert.equal(widoArticle.title.length, 59);
 assert.equal(widoArticle.meta, WIDO_META);
-assert.equal(widoArticle.meta.length, 143);
+assert.equal(widoArticle.meta.length, 145);
 assert.equal(widoArticle.h1, WIDO_H1);
 assert.equal(widoArticle.canonicalSlug, "nasi-ayam-bu-wido");
 assert.equal(widoArticle.displayAddress, WIDO_ADDRESS);
@@ -1067,6 +1208,13 @@ for (const marker of widoOrder) {
   widoCursor = at;
 }
 assert.doesNotMatch(widoVisible, /2C8C|\+|telur pindang|sambal khas|air panas|air hangat|\bpromo\b/i);
+assertStayCta(widoHtml, widoVisible, "Info praktis Nasi Ayam Bu Wido");
+
+const kotaLama = cityGuideArticleForSlug("kota-lama-semarang");
+assert.ok(kotaLama);
+const kotaLamaHtml = renderToStaticMarkup(createElement(CityGuideArticleBody, { article: kotaLama }));
+assert.doesNotMatch(kotaLamaHtml, /Cek kamar di Pomah/);
+assert.doesNotMatch(kotaLamaHtml, /Istirahat di Pomah, guest house keluarga di Sampangan/);
 
 const widoFaqScript = widoHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
 assert.ok(widoFaqScript);
@@ -1194,7 +1342,11 @@ const widoSql = readFileSync(
   "utf8",
 );
 assert.ok(widoSql.includes(widoArticle.cardIntro));
-assert.ok(widoSql.includes(WIDO_META));
+assert.ok(
+  widoSql.includes(
+    "Nasi Ayam Bu Wido di Jl. Melati Selatan dekat Simpang Lima, buka 15.30–22.30. Nasi pincuk, ayam suwir, kuah opor & aneka sate. 8 km dari Pomah.",
+  ),
+);
 assert.ok(widoSql.includes(WIDO_ADDRESS));
 assert.ok(widoSql.includes("00000000-0000-0000-0000-000000000001"));
 assert.match(widoSql, /label = 'Nasi Ayam Bu Wido'/);

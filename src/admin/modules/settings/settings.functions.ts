@@ -1,7 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
+import { readStaffPropertyProfile } from "@/admin/lib/staff-property";
 import {
   MANAGER_ROLES,
   friendlyManagerError,
@@ -17,7 +18,7 @@ function db(client: unknown): SupabaseClient {
 
 /** Read domain settings from the first property row. */
 export const getDomainSettings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await context.supabase
       .from("properties")
@@ -50,14 +51,15 @@ const PROPERTY_CORE_FIELDS = [
 ] as const;
 
 export const getPropertySettings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("properties")
       .select(`id, ${PROPERTY_CORE_FIELDS.join(", ")}`)
       .limit(1)
       .maybeSingle();
-    const row = (data ?? {}) as Record<string, unknown>;
+    // Manager tidak membaca tabel properties langsung; pakai profil aman.
+    const row = (data ?? (await readStaffPropertyProfile(context.supabase)) ?? {}) as Record<string, unknown>;
     return {
       id: (row.id as string | undefined) ?? null,
       name: (row.name as string | null) ?? null,
@@ -76,7 +78,7 @@ export const getPropertySettings = createServerFn({ method: "GET" })
   });
 
 export const updatePropertySettings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -128,7 +130,7 @@ export const updatePropertySettings = createServerFn({ method: "POST" })
 
 /** Persist domain settings for the first property row. */
 export const updateDomainSettings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -154,14 +156,14 @@ export const updateDomainSettings = createServerFn({ method: "POST" })
 
 /** Read the property's branding asset URLs. */
 export const getBrandingSettings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("properties")
       .select("id, logo_url, invoice_logo_url, favicon_url")
       .limit(1)
       .maybeSingle();
-    const row = (data ?? {}) as Record<string, unknown>;
+    const row = (data ?? (await readStaffPropertyProfile(context.supabase)) ?? {}) as Record<string, unknown>;
     return {
       id: (row.id as string | undefined) ?? null,
       logo_url: (row.logo_url as string | null) ?? null,
@@ -172,7 +174,7 @@ export const getBrandingSettings = createServerFn({ method: "GET" })
 
 /** Persist one or more branding asset URLs for the property. */
 export const updateBrandingSettings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -226,7 +228,7 @@ export const DEFAULT_HOTEL_POLICY = [
 
 /** Read the property's third-party integration settings. */
 export const getIntegrationSettings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("properties")
@@ -254,7 +256,7 @@ export const getIntegrationSettings = createServerFn({ method: "GET" })
 
 /** Persist one or more integration settings for the property. */
 export const updateIntegrationSettings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -299,7 +301,7 @@ const CUSTOM_GOOGLE_REVIEWS_FIELDS = [
 ] as const;
 
 export const getCustomGoogleReviews = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data: propRow } = await db(context.supabase)
       .from("properties")
@@ -335,7 +337,7 @@ export const getCustomGoogleReviews = createServerFn({ method: "GET" })
   });
 
 export const updateCustomGoogleReviews = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -368,7 +370,7 @@ export const updateCustomGoogleReviews = createServerFn({ method: "POST" })
 /* ------------------------------------------------------------------ */
 
 export const getWebSearchApiSettings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data: propRow } = await db(context.supabase)
       .from("properties")
@@ -396,7 +398,7 @@ export const getWebSearchApiSettings = createServerFn({ method: "GET" })
   });
 
 export const updateWebSearchApiSettings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -425,7 +427,7 @@ export const updateWebSearchApiSettings = createServerFn({ method: "POST" })
 /* ------------------------------------------------------------------ */
 
 export const getPropertyManagers = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await db(context.supabase)
       .from("property_managers")
@@ -451,7 +453,7 @@ function throwFriendly(error: unknown): never {
 const roleSchema = z.enum(MANAGER_ROLES, { message: "Pilih role manager." });
 
 export const addPropertyManager = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => {
     const raw = (d && typeof d === "object" ? d : {}) as Record<string, unknown>;
     const v = validateAddManagerInput(raw);
@@ -466,7 +468,7 @@ export const addPropertyManager = createServerFn({ method: "POST" })
   });
 
 export const updatePropertyManagerRole = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => parseOrFriendly(z.object({ id: rowIdSchema, role: roleSchema }), d))
   .handler(async ({ data, context }) => {
     const { error } = await db(context.supabase)
@@ -478,7 +480,7 @@ export const updatePropertyManagerRole = createServerFn({ method: "POST" })
   });
 
 export const togglePropertyManagerActive = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     parseOrFriendly(z.object({ id: rowIdSchema, is_active: z.boolean() }), d),
   )
@@ -492,7 +494,7 @@ export const togglePropertyManagerActive = createServerFn({ method: "POST" })
   });
 
 export const togglePropertyManagerMute = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     parseOrFriendly(z.object({ id: rowIdSchema, is_muted: z.boolean() }), d),
   )
@@ -506,7 +508,7 @@ export const togglePropertyManagerMute = createServerFn({ method: "POST" })
   });
 
 export const deletePropertyManager = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => parseOrFriendly(rowIdSchema, d))
   .handler(async ({ data: id, context }) => {
     const { error } = await db(context.supabase).from("property_managers").delete().eq("id", id);
@@ -519,7 +521,7 @@ export const deletePropertyManager = createServerFn({ method: "POST" })
 /* ------------------------------------------------------------------ */
 
 export const getNotificationLogs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await db(context.supabase)
       .from("notification_logs")
@@ -542,7 +544,7 @@ const SOCIAL_FIELDS = [
 ] as const;
 
 export const getSocialSettings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("properties")
@@ -560,7 +562,7 @@ export const getSocialSettings = createServerFn({ method: "GET" })
   });
 
 export const updateSocialSettings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({

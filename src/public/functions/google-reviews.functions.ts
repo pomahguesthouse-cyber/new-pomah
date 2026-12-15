@@ -8,6 +8,12 @@ import {
   type ReviewSource,
   type SourceBadge,
 } from "@/public/lib/review-display";
+import {
+  createResolvedCache,
+  loadResolved,
+  PUBLIC_FETCH_TIMEOUT_MS,
+  type ResolvedEntry,
+} from "@/public/lib/resolved-data-cache";
 
 export interface GoogleReview {
   author: string;
@@ -41,26 +47,47 @@ const empty = (status: string): GoogleReviewsResult => ({
 
 const REVIEWS_OK_TTL_MS = 10 * 60_000;
 const REVIEWS_ERROR_TTL_MS = 30_000;
-let reviewsCache: { at: number; ttl: number; value: GoogleReviewsResult } | null = null;
-let reviewsPending: Promise<GoogleReviewsResult> | null = null;
 
-async function loadGoogleReviews(): Promise<GoogleReviewsResult> {
-  const now = Date.now();
-  if (reviewsCache && now - reviewsCache.at < reviewsCache.ttl) return reviewsCache.value;
-  if (reviewsPending) return reviewsPending;
-  reviewsPending = fetchGoogleReviews()
-    .then((value) => {
-      reviewsCache = {
-        at: Date.now(),
-        ttl: value.status === "OK" ? REVIEWS_OK_TTL_MS : REVIEWS_ERROR_TTL_MS,
-        value,
+type ReviewsSlot = { ttl: number; result: GoogleReviewsResult };
+
+const reviewsCache = createResolvedCache<ReviewsSlot>("google-reviews");
+
+export type GoogleReviewsLoadOptions = {
+  fetcher?: () => Promise<GoogleReviewsResult>;
+  timeoutMs?: number;
+  now?: number;
+};
+
+async function loadGoogleReviews(options?: GoogleReviewsLoadOptions): Promise<GoogleReviewsResult> {
+  const slot = await loadResolved({
+    cache: reviewsCache,
+    ttlMs: REVIEWS_OK_TTL_MS,
+    timeoutMs: options?.timeoutMs ?? PUBLIC_FETCH_TIMEOUT_MS,
+    now: options?.now,
+    label: "google-reviews",
+    fallback: { ttl: REVIEWS_ERROR_TTL_MS, result: empty("TIMEOUT") },
+    isFresh: (entry, now) => now - entry.at < entry.value.ttl,
+    fetcher: async () => {
+      const result = await (options?.fetcher ?? fetchGoogleReviews)();
+      return {
+        ttl: result.status === "OK" ? REVIEWS_OK_TTL_MS : REVIEWS_ERROR_TTL_MS,
+        result,
       };
-      return value;
-    })
-    .finally(() => {
-      reviewsPending = null;
-    });
-  return reviewsPending;
+    },
+  });
+  return slot.result;
+}
+
+export function loadGoogleReviewsForTests(options: GoogleReviewsLoadOptions): Promise<GoogleReviewsResult> {
+  return loadGoogleReviews(options);
+}
+
+export function resetGoogleReviewsCacheForTests(): void {
+  reviewsCache.reset();
+}
+
+export function readGoogleReviewsCacheForTests(): ResolvedEntry<ReviewsSlot> | null {
+  return reviewsCache.snapshot();
 }
 
 export const getGoogleReviews = createServerFn({ method: "GET" }).handler(async () => loadGoogleReviews());
@@ -128,7 +155,7 @@ async function fetchGoogleReviews(): Promise<GoogleReviewsResult> {
       `?place_id=${encodeURIComponent(placeId)}` +
       "&fields=rating,user_ratings_total,reviews&language=id" +
       `&key=${encodeURIComponent(key)}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(PUBLIC_FETCH_TIMEOUT_MS) });
     const json = (await res.json()) as {
       status?: string;
       error_message?: string;

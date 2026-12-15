@@ -255,7 +255,9 @@ assert.ok(
 const followupSrc = readFileSync(resolve(process.cwd(), "src/routes/api.cron.booking-form-followup.ts"), "utf8");
 assert.ok(followupSrc.includes("shouldSuppressBotSend"));
 assert.ok(followupSrc.includes("handoff: ctx.handoff === true"));
-const reviewSrc = readFileSync(resolve(process.cwd(), "supabase/functions/send-review-request/index.ts"), "utf8");
-assert.ok(reviewSrc.includes("ai_paused_until"));
+const reviewSrc = readFileSync(resolve(process.cwd(), "src/routes/api.cron.review-requests.ts"), "utf8");
+assert.ok(reviewSrc.includes("ai_paused_until"), "ulasan check-out ikut jeda handoff di cron yang menggantikan edge function");
+const reviewPlan = readFileSync(resolve(process.cwd(), "src/services/review-request.service.ts"), "utf8");
+assert.ok(reviewPlan.includes('reason: "handover"'));
 
 console.log("✓ wa handover: admin sets pause+flag, later replies and nudges stay silent");

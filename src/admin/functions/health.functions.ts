@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 /**
@@ -8,7 +8,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
  * dan distribusi intent — refresh 60 detik dari sisi klien.
  */
 export const getChatbotHealthSnapshot = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     const now = Date.now();
     const dayAgo = new Date(now - 24 * 60 * 60 * 1000).toISOString();

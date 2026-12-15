@@ -24,7 +24,8 @@ export type AdminHandoffKind =
   | "unknown_answer"
   | "facility_unknown"
   | "booking_change_request"
-  | "ai_unavailable";
+  | "ai_unavailable"
+  | "arrival_time_request";
 
 /** Jeda bot setelah handoff. Staf bisa mengembalikan ke AI lebih cepat. */
 export const ADMIN_HANDOFF_PAUSE_MS = 6 * 60 * 60 * 1000;
@@ -123,6 +124,11 @@ export function buildAdminHandoffGuestReply(kind: AdminHandoffKind): string {
         "Untuk hal tersebut kami teruskan ke admin Pomah Guesthouse dulu ya, Kak 🙏 " +
         "Admin akan membalas langsung di chat ini."
       );
+    case "arrival_time_request":
+      return (
+        "Baik Kak 🙏 Permintaan jamnya sudah kami teruskan ke tim Pomah Guesthouse. " +
+        "Tim akan mengonfirmasi kesiapan kamarnya di chat ini."
+      );
     case "payment_proof":
     case "admin_request":
     default:
@@ -142,6 +148,7 @@ export const ADMIN_HANDOFF_KIND_LABEL: Record<AdminHandoffKind, string> = {
   facility_unknown: "Data fasilitas kamar belum diisi",
   booking_change_request: "Tamu minta ubah tanggal booking (BELUM diubah)",
   ai_unavailable: "Bot gagal menjawab (AI error) — mohon balas manual",
+  arrival_time_request: "Permintaan jam check-in/check-out — perlu konfirmasi staf",
 };
 
 export interface AdminHandoffNoticeInput {
@@ -152,6 +159,14 @@ export interface AdminHandoffNoticeInput {
   trigger: string;
   threadId?: string | null;
   pauseUntil?: string | null;
+  /** Jam yang diminta tamu, mis. "04.00–05.00". */
+  requestedTime?: string | null;
+  /** Kamar yang ditawarkan / disebut. */
+  roomLabel?: string | null;
+  /** Jam standar properti, hanya bila tersimpan di konfigurasi. */
+  standardTime?: string | null;
+  /** Diminta dalam sekitar 3 jam. */
+  urgent?: boolean;
 }
 
 export interface AdminHandoffNotice {
@@ -169,28 +184,45 @@ export function buildAdminHandoffNotice(input: AdminHandoffNoticeInput): AdminHa
   const digits = String(input.phone ?? "").replace(/[^\d]/g, "");
   const trigger = String(input.trigger ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || "-";
   const url = input.threadId ? `/admin/whatsapp?thread=${input.threadId}` : "/admin/whatsapp";
-  const message = [
-    `🙋 PERLU ADMIN — ${label}`,
+  const urgent = input.urgent === true;
+  const arrival = input.kind === "arrival_time_request";
+  const lines = [
+    `🙋 ${urgent ? "URGENT — " : ""}PERLU ADMIN — ${label}`,
     "",
     `Tamu: ${guest}`,
     `Nomor: ${digits || "-"}`,
+  ];
+  if (arrival) {
+    lines.push(`Jam diminta: ${(input.requestedTime || "").trim() || "-"}`);
+    lines.push(`Kamar: ${(input.roomLabel || "").trim() || "-"}`);
+    if ((input.standardTime || "").trim()) lines.push(`Jam standar: ${input.standardTime!.trim()}`);
+    lines.push(`Urgensi: ${urgent ? "URGENT (dalam 3 jam)" : "biasa"}`);
+  }
+  lines.push(
     `Kode booking: ${(input.bookingCode || "").trim() || "-"}`,
     `Pesan: "${trigger}"`,
     "",
-    "Bot BERHENTI membalas otomatis di chat ini sampai admin menekan " +
-      "\"Kembalikan ke AI\" (atau kirim /ai di chat tamu), atau tiket diselesaikan. " +
-      "Selama tiket masih terbuka, bot tidak menyala sendiri." +
-      (input.pauseUntil
-        ? " Bila tiket atau flag handoff tidak tersimpan, jeda bot habis sendiri setelah 6 jam."
-        : ""),
+    arrival && !input.pauseUntil
+      ? "Bot TIDAK dijeda. Ucapan terima kasih tamu tidak menutup permintaan ini. Staf tetap perlu mengonfirmasi jam di chat."
+      : "Bot BERHENTI membalas otomatis di chat ini sampai admin menekan " +
+          "\"Kembalikan ke AI\" (atau kirim /ai di chat tamu), atau tiket diselesaikan. " +
+          "Selama tiket masih terbuka, bot tidak menyala sendiri." +
+          (input.pauseUntil
+            ? " Bila tiket atau flag handoff tidak tersimpan, jeda bot habis sendiri setelah 6 jam."
+            : ""),
     `Chat: ${url}`,
-  ].join("\n");
+  );
+  const message = lines.join("\n");
+  const templateDetail = [input.requestedTime, input.roomLabel, urgent ? "URGENT" : "", trigger]
+    .map((part) => (part || "").trim())
+    .filter(Boolean)
+    .join(" | ");
   return {
     message,
-    pushTitle: `Perlu admin: ${guest}`,
-    pushBody: `${label}\n${trigger.slice(0, 140)}`,
+    pushTitle: urgent ? `URGENT: ${guest}` : `Perlu admin: ${guest}`,
+    pushBody: `${urgent ? "URGENT — " : ""}${label}\n${trigger.slice(0, 140)}`,
     url,
-    templateParams: [label, guest, digits || "-", trigger.slice(0, 200)],
+    templateParams: [urgent ? `URGENT — ${label}` : label, guest, digits || "-", templateDetail.slice(0, 200)],
   };
 }
 
@@ -217,6 +249,10 @@ export interface TriggerAdminHandoffInput {
   /** Lama jeda bot. Default ADMIN_HANDOFF_PAUSE_MS; 0 = tiket + alert tanpa jeda. */
   pauseMs?: number;
   now?: Date;
+  requestedTime?: string | null;
+  roomLabel?: string | null;
+  standardTime?: string | null;
+  urgent?: boolean;
 }
 
 export interface AdminHandoffDeps {
@@ -260,7 +296,11 @@ export async function triggerAdminHandoff(
     console.warn("[AdminHandoff] gagal memuat modul:", e);
     return { ticketId, pausedUntil };
   }
-  const ctx = (input.context && typeof input.context === "object" ? input.context : {}) as Record<string, unknown>;
+  const ctx = (input.context && typeof input.context === "object" ? { ...(input.context as Record<string, unknown>) } : {}) as Record<string, unknown>;
+  if (input.requestedTime) ctx.requestedTime = input.requestedTime;
+  if (input.roomLabel) ctx.roomLabel = input.roomLabel;
+  if (input.standardTime) ctx.standardTime = input.standardTime;
+  if (input.urgent) ctx.urgent = true;
   try {
     const ticket = await d.createTicket(db, {
       phone: input.phone,
@@ -315,6 +355,10 @@ export async function triggerAdminHandoff(
         threadId: input.threadId ?? null,
         pauseUntil: pausedUntil,
         ticketId,
+        requestedTime: input.requestedTime ?? null,
+        roomLabel: input.roomLabel ?? null,
+        standardTime: input.standardTime ?? null,
+        urgent: input.urgent === true,
       });
     } catch (e) {
       console.warn("[AdminHandoff] notifikasi gagal:", e);

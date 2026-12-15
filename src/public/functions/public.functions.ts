@@ -21,9 +21,17 @@ import {
 } from "@/public/content/approved-seo";
 import { PUBLIC_PROPERTY_FIELDS, toPublicSettings } from "@/public/lib/public-settings";
 import { loadPublicPropertyRow } from "@/public/lib/public-property.server";
-import { attachTodayRates } from "@/public/lib/today-rate.server";
+import { applyTodayRates } from "@/public/lib/today-rate";
+import { attachTodayRates, loadTodayRateOverrideMap } from "@/public/lib/today-rate.server";
 import { todayWIB } from "@/lib/date";
 import { PUBLIC_LISTED_ROOM_TYPE_COLUMNS, queryWithOptionalRoomLayout, selectColumns } from "@/lib/room-layout";
+import {
+  createResolvedCache,
+  loadResolved,
+  PUBLIC_FETCH_TIMEOUT_MS,
+  withTimeout,
+  type ResolvedEntry,
+} from "@/public/lib/resolved-data-cache";
 
 /**
  * Resolve dynamic per-night rate AND extrabed rate for ONE room type
@@ -212,41 +220,75 @@ export type PublicProperty = {
 
 type PublicSiteData = { property: PublicProperty | null; roomTypes: any[] };
 
-const SITE_DATA_TTL_MS = 60_000;
-let siteDataCache: { at: number; rateDate: string; value: PublicSiteData } | null = null;
-let siteDataPending: Promise<PublicSiteData> | null = null;
+type SiteDataSlot = { rateDate: string; value: PublicSiteData };
 
-async function loadPublicSiteData(): Promise<PublicSiteData> {
-  const now = Date.now();
+const SITE_DATA_TTL_MS = 60_000;
+// Nilai yang sudah selesai saja. Promise in-flight tidak disimpan: di
+// Cloudflare Workers request kedua tidak boleh menunggu I/O request pertama.
+const siteDataCache = createResolvedCache<SiteDataSlot>("public-site-data");
+
+export type PublicSiteDataLoadOptions = {
+  fetcher?: (rateDate: string) => Promise<PublicSiteData>;
+  timeoutMs?: number;
+  now?: number;
+  rateDate?: string;
+};
+
+async function fetchPublicSiteData(rateDate: string): Promise<PublicSiteData> {
+  const client = db(supabasePublic);
+  // Tarif harian tidak bergantung pada hasil query kamar: ambil semua
+  // override hari ini bersamaan, lalu tempel dengan applyTodayRates yang
+  // sama. Query gagal → jatuh ke attachTodayRates (perilaku lama).
+  const [propertyData, roomTypesResult, todayOverrides] = await Promise.all([
+    loadPublicPropertyRow(),
+    queryWithOptionalRoomLayout(PUBLIC_LISTED_ROOM_TYPE_COLUMNS, (columns) =>
+      selectColumns(client.from("room_types"), columns)
+        .eq("is_published", true)
+        .eq("is_active", true)
+        .order("base_rate"),
+    ),
+    loadTodayRateOverrideMap(client, rateDate),
+  ]);
+  const shaped = shapePublicSiteData(propertyData, roomTypesResult.data);
+  return {
+    ...shaped,
+    roomTypes: todayOverrides
+      ? applyTodayRates(shaped.roomTypes, todayOverrides, rateDate)
+      : await attachTodayRates(client, shaped.roomTypes, rateDate),
+  };
+}
+
+async function loadPublicSiteData(options?: PublicSiteDataLoadOptions): Promise<PublicSiteData> {
   // Kunci cache ikut tanggal WIB agar harga "hari ini" berganti tepat saat ganti hari.
-  const rateDate = todayWIB();
-  if (siteDataCache && siteDataCache.rateDate === rateDate && now - siteDataCache.at < SITE_DATA_TTL_MS) {
-    return siteDataCache.value;
-  }
-  if (siteDataPending) return siteDataPending;
-  siteDataPending = (async () => {
-    const [propertyData, roomTypesResult] = await Promise.all([
-      loadPublicPropertyRow(),
-      queryWithOptionalRoomLayout(PUBLIC_LISTED_ROOM_TYPE_COLUMNS, (columns) =>
-        selectColumns(db(supabasePublic).from("room_types"), columns)
-          .eq("is_published", true)
-          .eq("is_active", true)
-          .order("base_rate"),
-      ),
-    ]);
-    const shaped = shapePublicSiteData(propertyData, roomTypesResult.data);
-    const value: PublicSiteData = {
-      ...shaped,
-      roomTypes: await attachTodayRates(db(supabasePublic), shaped.roomTypes, rateDate),
-    };
-    if (value.property || value.roomTypes.length > 0) {
-      siteDataCache = { at: Date.now(), rateDate, value };
-    }
-    return value;
-  })().finally(() => {
-    siteDataPending = null;
+  const rateDate = options?.rateDate ?? todayWIB();
+  const slot = await loadResolved({
+    cache: siteDataCache,
+    ttlMs: SITE_DATA_TTL_MS,
+    timeoutMs: options?.timeoutMs ?? PUBLIC_FETCH_TIMEOUT_MS,
+    now: options?.now,
+    label: "public-site-data",
+    fallback: { rateDate, value: { property: null, roomTypes: [] } },
+    isFresh: (entry, now) =>
+      entry.value.rateDate === rateDate && now - entry.at < SITE_DATA_TTL_MS,
+    shouldStore: (value) => Boolean(value.value.property) || value.value.roomTypes.length > 0,
+    fetcher: async () => ({
+      rateDate,
+      value: await (options?.fetcher ?? fetchPublicSiteData)(rateDate),
+    }),
   });
-  return siteDataPending;
+  return slot.value;
+}
+
+export function loadPublicSiteDataForTests(options: PublicSiteDataLoadOptions): Promise<PublicSiteData> {
+  return loadPublicSiteData(options);
+}
+
+export function resetPublicSiteDataCacheForTests(): void {
+  siteDataCache.reset();
+}
+
+export function readPublicSiteDataCacheForTests(): ResolvedEntry<SiteDataSlot> | null {
+  return siteDataCache.snapshot();
 }
 
 function shapePublicSiteData(propertyData: unknown, roomTypesRaw: any[] | null): PublicSiteData {
@@ -971,7 +1013,7 @@ export const getBookingInvoice = createServerFn({ method: "GET" })
  */
 export const getRoomTypeDetail = createServerFn({ method: "GET" })
   .inputValidator((d) => z.object({ slug: z.string().min(1).max(200) }).parse(d))
-  .handler(async ({ data }) => {
+  .handler(async ({ data }) => withTimeout((async () => {
     const fields =
       "id, name, slug, description, base_rate, capacity, bed_type, floor_info, size_sqm, amenities, hero_image_url, images, bedrooms, bathrooms, seo_h1, seo_title, meta_description";
     const sb = db(supabasePublic);
@@ -1042,7 +1084,7 @@ export const getRoomTypeDetail = createServerFn({ method: "GET" })
       others: ((others ?? []) as any[]).map((row: any) => withRate(withPublicBlurb(row))),
       roomCount,
     };
-  });
+  })(), PUBLIC_FETCH_TIMEOUT_MS, "room-detail"));
 
 /* ------------------------------------------------------------------ */
 /* Room-type availability                                              */

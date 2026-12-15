@@ -168,6 +168,23 @@ assert.match(multiRoom.reply, /2 kamar Deluxe/);
 assert.match(multiRoom.reply, /Total Rp800\.000\/malam/);
 assert.doesNotMatch(multiRoom.reply, /\*/);
 
+// Log 7 Des 2026: "kombinasi" berisi 1 kamar tidak boleh diawali "tidak ada satu kamar yang cukup".
+const singleRoomCombo = formatAvailabilityForGuestCount(
+  JSON.stringify({
+    periode: "Senin–Selasa, 7–8 Desember 2026",
+    availability_status: "available",
+    inventori_tersedia: [{ nama: "Family Room 222", jumlah_kamar: 1, kapasitas_standar_per_kamar: 4, harga_per_malam: 500000 }],
+    kamar: [
+      { nama: "Family Room 222", kamar_tersedia: 1, harga_per_malam: 500000, tidak_tersedia: false, cocok_untuk_jumlah_tamu: false },
+    ],
+  }),
+  { adults: 4, children: 0, total: 4 },
+);
+assert.ok(singleRoomCombo);
+assert.doesNotMatch(singleRoomCombo.reply, /tidak ada satu kamar/);
+assert.match(singleRoomCombo.reply, /1 kamar Family Room 222/);
+assert.match(singleRoomCombo.reply, /cukup untuk 4 tamu/);
+
 const multiRoomWithExtraBedRaw = JSON.stringify({
   periode: "18 September 2026 – 19 September 2026",
   availability_status: "available",

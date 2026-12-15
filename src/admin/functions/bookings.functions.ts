@@ -1,7 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
+import { findManagerEditViolation } from "@/admin/lib/staff-access";
+import { readStaffPropertyProfile } from "@/admin/lib/staff-property";
 import { generateAndSendInvoiceNotification } from "@/services/invoice-notification.service";
 import { awaitInvoiceNotification } from "@/services/invoice-dispatch";
 import { resolveOrCreateGuest } from "@/services/guest-resolver.service";
@@ -43,7 +45,7 @@ const FULL_BOOKING_SELECT = `id, reference_code, check_in, check_out, created_at
 const BASE_BOOKING_SELECT = `id, check_in, check_out, created_at, status, source, total_amount, adults, children, special_requests, guests(id, full_name, email, phone), ${BOOKING_ROOMS_SELECT}`;
 
 export const listBookings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => listBookingsSchema.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     // Tries the full select (columns from the 20260515130000 payment
@@ -123,7 +125,7 @@ export const listBookings = createServerFn({ method: "GET" })
  * client. Same filter shape as listBookings + optional check_in range.
  */
 export const exportBookings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => exportBookingsSchema.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     const MAX_ROWS = 5000;
@@ -208,7 +210,7 @@ export const exportBookings = createServerFn({ method: "GET" })
   });
 
 export const updateBookingStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -227,7 +229,7 @@ export const updateBookingStatus = createServerFn({ method: "POST" })
   });
 
 export const deleteBooking = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("bookings").delete().eq("id", data.id);
@@ -241,7 +243,7 @@ export const deleteBooking = createServerFn({ method: "POST" })
   });
 
 export const listRooms = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("rooms")
@@ -252,7 +254,7 @@ export const listRooms = createServerFn({ method: "GET" })
   });
 
 export const updateRoomStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -423,9 +425,15 @@ const createMultiRoomBookingSchema = z.object({
 
 
 export const createMultiRoomBooking = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => createMultiRoomBookingSchema.parse(d))
   .handler(async ({ data, context }) => {
+    // Manager membuat booking hanya lewat workflow tervalidasi ini; insert
+    // room lines langsung diblokir RLS agar booking lama tidak bisa diubah.
+    if (context.staffAccess === "manager") {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      context = { ...context, supabase: supabaseAdmin };
+    }
     const nights =
       (Date.parse(`${data.check_out}T00:00:00Z`) - Date.parse(`${data.check_in}T00:00:00Z`)) /
       86_400_000;
@@ -434,12 +442,16 @@ export const createMultiRoomBooking = createServerFn({ method: "POST" })
     }
 
     // Resolve property (single-property assumption used elsewhere)
-    const { data: property, error: propErr } = await context.supabase
+    // Tabel properties hanya terbaca admin; manager memakai profil aman lewat RPC.
+    const { data: propertyRow } = await context.supabase
       .from("properties")
       .select("id")
       .limit(1)
-      .single();
-    if (propErr || !property) throw new Error("Property belum dikonfigurasi");
+      .maybeSingle();
+    const fallbackProfile = propertyRow ? null : await readStaffPropertyProfile(context.supabase);
+    const fallbackId = typeof fallbackProfile?.id === "string" ? fallbackProfile.id : null;
+    const property = propertyRow ?? (fallbackId ? { id: fallbackId } : null);
+    if (!property) throw new Error("Property belum dikonfigurasi");
 
     // Resolve one canonical guest per normalized phone. The booking dialog
     // may omit guest.id even when this phone already exists in Contacts.
@@ -600,7 +612,7 @@ const updateBookingFullSchema = z.object({
 });
 
 export const updateBookingFull = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => updateBookingFullSchema.parse(d))
   .handler(async ({ data, context }) => {
     // Snapshot sebelum mutasi untuk diff alert booking_updated.
@@ -614,6 +626,52 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       .select("payment_status, paid_amount")
       .eq("id", data.id)
       .maybeSingle();
+
+    // Manager hanya boleh mencatat pembayaran: tanggal, tamu, kamar, dan harga dikunci.
+    const managerOnly = context.staffAccess === "manager";
+    if (managerOnly) {
+      const { data: current } = await db(context.supabase)
+        .from("bookings")
+        .select(
+          "check_in, check_out, adults, children, status, source, booking_rooms(room_id, nightly_rate, extra_bed_count, extra_bed_rate)",
+        )
+        .eq("id", data.id)
+        .maybeSingle();
+      if (!current) throw new Error("Booking tidak ditemukan");
+      const row = current as Record<string, unknown>;
+      const currentRooms = (Array.isArray(row.booking_rooms) ? row.booking_rooms : []) as Record<string, unknown>[];
+      const violation = findManagerEditViolation(
+        {
+          check_in: String(row.check_in),
+          check_out: String(row.check_out),
+          adults: Number(row.adults ?? 0),
+          children: Number(row.children ?? 0),
+          status: String(row.status),
+          source: String(row.source),
+          rooms: currentRooms.map((r) => ({
+            room_id: String(r.room_id),
+            nightly_rate: Number(r.nightly_rate ?? 0),
+            extra_bed_count: Number(r.extra_bed_count ?? 0),
+            extra_bed_rate: Number(r.extra_bed_rate ?? 0),
+          })),
+        },
+        {
+          check_in: data.check_in,
+          check_out: data.check_out,
+          adults: data.adults,
+          children: data.children,
+          status: data.status,
+          source: data.source,
+          rooms: data.rooms.map((r) => ({
+            room_id: r.room_id,
+            nightly_rate: Number(r.nightly_rate ?? 0),
+            extra_bed_count: Number(r.extra_bed_count ?? 0),
+            extra_bed_rate: Number(r.extra_bed_rate ?? 0),
+          })),
+        },
+      );
+      if (violation) throw new Error(violation);
+    }
 
     const nights =
       (Date.parse(`${data.check_out}T00:00:00Z`) - Date.parse(`${data.check_in}T00:00:00Z`)) /
@@ -716,7 +774,14 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       excludeBookingId: data.id,
     });
 
-    const patch = {
+    const patch = managerOnly ? {
+      guest_id: resolvedGuest.id,
+      status: data.status,
+      payment_status: data.payment_status,
+      paid_amount: final_paid_amount,
+      special_requests: data.special_requests ?? null,
+      internal_notes: data.internal_notes ?? null,
+    } : {
       guest_id: resolvedGuest.id,
       check_in: data.check_in,
       check_out: data.check_out,
@@ -737,7 +802,8 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       .eq("id", data.id);
     if (bErr) throw bErr;
 
-    // Replace the room set wholesale.
+    // Replace the room set wholesale (dilewati untuk manager: kamar tidak berubah).
+    if (!managerOnly) {
     const { error: delErr } = await context.supabase
       .from("booking_rooms")
       .delete()
@@ -758,6 +824,7 @@ export const updateBookingFull = createServerFn({ method: "POST" })
     });
     const { error: insErr } = await context.supabase.from("booking_rooms").insert(roomInserts);
     if (insErr) throw insErr;
+    }
 
     // Sinkronkan snapshot invoice dengan status pembayaran terbaru. DITUNGGU
     // (dengan batas waktu): `void ...` terputus di Cloudflare Workers sehingga
@@ -817,7 +884,7 @@ export const updateBookingFull = createServerFn({ method: "POST" })
  * Called explicitly by admin (e.g. "Kirim Ulang Invoice" button).
  */
 export const resendInvoice = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ bookingId: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const result = await generateAndSendInvoiceNotification({
@@ -839,7 +906,7 @@ export const resendInvoice = createServerFn({ method: "POST" })
   });
 
 export const listRoomTypes = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const columns =
       "id, name, slug, description, bed_type, bed_size, floor_info, size_sqm, capacity, bedrooms, bathrooms, extrabed_capacity, extrabed_rate, base_rate, amenities, hero_image_url, images, seo_h1, seo_title, meta_description";
@@ -883,7 +950,7 @@ const roomInputSchema = z.object({
 });
 
 export const createRoom = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => roomInputSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { data: row, error } = await context.supabase
@@ -907,7 +974,7 @@ export const createRoom = createServerFn({ method: "POST" })
   });
 
 export const updateRoom = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => roomInputSchema.extend({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase
@@ -1004,7 +1071,7 @@ function roomTypeRow(d: z.infer<typeof roomTypeFieldsSchema>) {
 }
 
 export const createRoomType = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => roomTypeFieldsSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { data: property, error: propErr } = await context.supabase
@@ -1033,7 +1100,7 @@ export const createRoomType = createServerFn({ method: "POST" })
   });
 
 export const updateRoomType = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => roomTypeFieldsSchema.extend({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const { id, ...fields } = data;
@@ -1053,7 +1120,7 @@ export const updateRoomType = createServerFn({ method: "POST" })
 
 /** List the room numbers belonging to a room type. */
 export const listRoomNumbers = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ room_type_id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: rows, error } = await context.supabase
@@ -1070,7 +1137,7 @@ export const listRoomNumbers = createServerFn({ method: "GET" })
  * removed ones. Rooms still referenced by bookings cannot be deleted.
  */
 export const setRoomNumbers = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -1126,7 +1193,7 @@ export const setRoomNumbers = createServerFn({ method: "POST" })
   });
 
 export const deleteRoomType = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     // Refuse if any room still uses this type (the FK cascades, so a
@@ -1163,7 +1230,7 @@ export const deleteRoomType = createServerFn({ method: "POST" })
   });
 
 export const deleteRoom = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     // Cek apakah masih ada booking (non-cancelled) di kamar ini

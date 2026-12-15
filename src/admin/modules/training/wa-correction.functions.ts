@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { embedWaCorrectionExample, embedWaCorrectionSession } from "@/ai/training-rag.service";
 import { loadTrainingAiConfig } from "@/services/training-ai-config";
@@ -113,7 +113,7 @@ async function normalizeCorrectionThreadRows(rows: any[]) {
 }
 
 export const createWhatsappCorrectionFromMessages = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       userMessageId: z.string().uuid(),
@@ -145,7 +145,7 @@ export const createWhatsappCorrectionFromMessages = createServerFn({ method: "PO
   });
 
 export const listWhatsappCorrections = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       status: z.enum(["all", "draft", "approved", "archived"]).default("all"),
@@ -165,7 +165,7 @@ export const listWhatsappCorrections = createServerFn({ method: "GET" })
   });
 
 export const updateWhatsappCorrection = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       id: z.string().uuid(),
@@ -211,7 +211,7 @@ export const updateWhatsappCorrection = createServerFn({ method: "POST" })
   });
 
 export const deleteWhatsappCorrection = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
     const { error } = await supabaseAdmin
@@ -223,7 +223,7 @@ export const deleteWhatsappCorrection = createServerFn({ method: "POST" })
   });
 
 export const backfillWhatsappCorrectionEmbeddings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ maxRows: z.number().int().min(1).max(200).default(50) }).parse(d ?? {}))
   .handler(async ({ data }) => {
     const { data: rows, error } = await supabaseAdmin
@@ -250,7 +250,7 @@ export const backfillWhatsappCorrectionEmbeddings = createServerFn({ method: "PO
   });
 
 export const listWhatsappCorrectionCandidates = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ limit: z.number().int().min(1).max(100).default(40) }).parse(d ?? {}))
   .handler(async ({ data }) => {
     const { data: rows, error } = await supabaseAdmin.rpc("list_wa_correction_candidates", {
@@ -261,7 +261,7 @@ export const listWhatsappCorrectionCandidates = createServerFn({ method: "GET" }
   });
 
 export const listWhatsappCorrectionThreads = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ limit: z.number().int().min(1).max(200).default(80) }).parse(d ?? {}))
   .handler(async ({ data }) => {
     const { data: rows, error } = await supabaseAdmin
@@ -274,7 +274,7 @@ export const listWhatsappCorrectionThreads = createServerFn({ method: "GET" })
   });
 
 export const listWhatsappCorrectionThreadMessages = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
     const { data: rows, error } = await supabaseAdmin
@@ -297,7 +297,7 @@ const transcriptMessageSchema = z.object({
 });
 
 export const createWhatsappCorrectionSession = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({
     threadId: z.string().uuid(),
     title: z.string().trim().max(180).nullable().optional(),
@@ -321,7 +321,7 @@ export const createWhatsappCorrectionSession = createServerFn({ method: "POST" }
   });
 
 export const listWhatsappCorrectionSessions = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ limit: z.number().int().min(1).max(100).default(30) }).parse(d ?? {}))
   .handler(async ({ data }) => {
     const { data: rows, error } = await supabaseAdmin

@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireStaff } from "@/admin/lib/role-guard";
 import { formatDateID } from "@/lib/utils";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -18,7 +18,7 @@ function roomCountOf(row: any): number {
 }
 
 export const getDashboardOverview = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { supabase } = context;
     const today = new Date().toISOString().slice(0, 10);
@@ -116,7 +116,7 @@ function buildDayBuckets(days: number) {
 }
 
 export const getDashboardMetrics = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { supabase } = context;
     const today = new Date();
