@@ -43,6 +43,8 @@ export interface ReviewCandidate {
   /** Pesan masuk terakhir dari tamu (ISO), null bila belum pernah chat. */
   lastInboundAt: string | null;
   isStaff: boolean;
+  /** Thread sedang di-handoff: ai_auto mati atau ai_paused_until masih di depan. */
+  handoverPaused?: boolean;
 }
 
 export type ReviewDecision =
@@ -55,6 +57,7 @@ export type ReviewDecision =
         | "already_sent"
         | "complaint"
         | "staff"
+        | "handover"
         | "outside_hours"
         | "window_closed_no_template";
     };
@@ -73,6 +76,7 @@ export function planReviewRequest(
   if (c.checkOut !== input.todayWib) return { send: false, reason: "not_checkout_today" };
   if (c.alreadySent) return { send: false, reason: "already_sent" };
   if (c.isStaff) return { send: false, reason: "staff" };
+  if (c.handoverPaused) return { send: false, reason: "handover" };
   if (c.hasRecentComplaint) return { send: false, reason: "complaint" };
   const hour = hourWIB(input.nowMs);
   if (hour < REVIEW_SEND_START_HOUR_WIB || hour >= REVIEW_SEND_END_HOUR_WIB) {
