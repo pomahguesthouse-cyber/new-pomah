@@ -5,10 +5,17 @@
  * the reservation details, price breakdown and payment instructions.
  */
 import * as React from "react";
+import { FULL_PAYMENT_POLICY_TEXT, requiresFullPayment } from "@/lib/deposit-policy";
+import {
+  guestConfirmationPaymentMode,
+  ONSITE_GUEST_PAYMENT_LINE,
+  ONSITE_STATUS_LABEL,
+} from "@/lib/guest-payment-copy";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, Printer, Loader2, Download, Send } from "lucide-react";
 import { PublicNav, PublicFooter } from "@/public/components/public-shell";
+import { canonicalHeadTags } from "@/public/lib/public-seo";
 
 const GuestPDFDownloadLink = React.lazy(() => import("@/public/components/guest-pdf-download-link"));
 
@@ -17,11 +24,12 @@ export const Route = createFileRoute("/book/confirmation/$id")({
   // Override the site-wide og:image (homepage hero) with a dedicated invoice
   // banner so the WhatsApp link preview shows appropriate branding instead of
   // the generic homepage screenshot.
-  head: () => {
+  head: ({ params }) => {
     const ogImage =
       "https://gofvxeiulaljwyfyhnww.supabase.co/storage/v1/object/public/room-images/banner/banner-1200x600-d45c57c0.webp";
     const title = "Invoice Pemesanan — Pomah Guesthouse";
     const desc = "Invoice reservasi Anda.";
+    const canonical = canonicalHeadTags(`/book/confirmation/${params.id}`);
     return {
       meta: [
         { title },
@@ -29,6 +37,7 @@ export const Route = createFileRoute("/book/confirmation/$id")({
         { name: "robots", content: "noindex" },
         { property: "og:title", content: title },
         { property: "og:description", content: desc },
+        ...canonical.meta,
         ...(ogImage
           ? [
               { property: "og:image", content: ogImage },
@@ -36,6 +45,7 @@ export const Route = createFileRoute("/book/confirmation/$id")({
             ]
           : []),
       ],
+      links: canonical.links,
     };
   },
   component: ConfirmationPage,
@@ -196,6 +206,7 @@ function ConfirmationPage() {
       check_out: inv.check_out,
       total_amount: inv.total_amount,
       payment_status: inv.payment_status,
+      payment_method: inv.payment_method ?? null,
       paid_amount: inv.paid_amount,
       special_requests: inv.special_requests,
       guests: {
@@ -254,6 +265,12 @@ function ConfirmationPage() {
   const hasPayment = paidAmount > 0 || paymentStatus === "paid" || paymentStatus === "partial";
   const isPaid = paymentStatus === "paid" || (totalAmount > 0 && paidAmount >= totalAmount);
   const isPartial = !isPaid && (paymentStatus === "partial" || paidAmount > 0);
+  const paymentMode = guestConfirmationPaymentMode({
+    paymentStatus,
+    paidAmount,
+    totalAmount,
+    paymentMethod: inv?.payment_method,
+  });
 
   async function handleSendInvoice() {
     setSendState("sending");
@@ -435,13 +452,27 @@ function ConfirmationPage() {
               {/* Payment */}
               <div className="border-t border-stone-200 bg-stone-50 px-6 py-5 text-sm">
                 <p className="font-semibold">Pembayaran</p>
-                {isPaid ? (
+                {paymentMode === "paid" ? (
                   <p className="mt-1 font-medium text-emerald-700">
                     Terima kasih, anda telah melakukan pembayaran atas pemesanan anda di Pomah Guesthouse.
                   </p>
-                ) : (
+                ) : paymentMode === "onsite" ? (
                   <>
                     {isPartial ? (
+                      <p className="mt-1 font-medium text-amber-700">
+                        DP sudah diterima sebesar {formatIDR(paidAmount)}. Sisa pelunasan {formatIDR(remainingAmount)}.
+                      </p>
+                    ) : (
+                      <p className="mt-1 font-medium text-stone-700">
+                        Status pembayaran: {ONSITE_STATUS_LABEL}.
+                      </p>
+                    )}
+                    <p className="mt-1 text-stone-700">{ONSITE_GUEST_PAYMENT_LINE}</p>
+                    <p className="mt-1 text-stone-700">Total: {formatIDR(totalAmount)}</p>
+                  </>
+                ) : (
+                  <>
+                    {paymentMode === "partial" ? (
                       <p className="mt-1 font-medium text-amber-700">
                         DP sudah diterima sebesar {formatIDR(paidAmount)}. Sisa pelunasan {formatIDR(remainingAmount)}.
                       </p>
@@ -450,12 +481,13 @@ function ConfirmationPage() {
                         Status pembayaran: menunggu pembayaran.
                       </p>
                     )}
-
-                    {inv.payment_method === "onsite" ? (
-                      <p className="mt-1 text-stone-600">
-                        Bayar di tempat saat check-in. Reservasi dikonfirmasi admin via WhatsApp.
+                    {paymentMode === "unpaid" && requiresFullPayment(Number(inv.nights)) && (
+                      <p className="mt-1 text-stone-700">
+                        Jumlah yang harus dibayar: {formatIDR(totalAmount)} — {FULL_PAYMENT_POLICY_TEXT} (tanpa DP).
                       </p>
-                    ) : inv.property.bank ? (
+                    )}
+
+                    {inv.property.bank ? (
                       <div className="mt-1 space-y-0.5 text-stone-600">
                         <p>Silakan transfer ke:</p>
                         <p>🏦 {inv.property.bank}</p>
@@ -475,7 +507,7 @@ function ConfirmationPage() {
               </div>
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3 print:hidden">
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3 print:hidden max-[360px]:flex-col max-[360px]:items-stretch">
               {mappedBooking ? (
                 <React.Suspense
                   fallback={
@@ -501,7 +533,7 @@ function ConfirmationPage() {
               ) : (
                 <button
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-teal-800"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-teal-800 max-[360px]:w-full"
                   title="Gunakan dialog cetak browser dan pilih 'Save as PDF' untuk menyimpan sebagai PDF"
                 >
                   <Download className="h-4 w-4" />
@@ -509,8 +541,29 @@ function ConfirmationPage() {
                 </button>
               )}
               <button
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700 transition hover:bg-stone-100"
+                onClick={() => {
+                  void (async () => {
+                    try {
+                      const { canSharePdfNatively, printInvoicePdf } = await import("@/admin/lib/invoice-pdf-client");
+                      if (mappedBooking && (await canSharePdfNatively())) {
+                        await printInvoicePdf({
+                          booking: mappedBooking,
+                          logoUrl,
+                          propertyName,
+                          propertyAddress,
+                          propertyPhone,
+                          propertyWebsite,
+                          fileName: `Invoice-${inv.reference_code || id.slice(0, 8)}.pdf`,
+                        });
+                        return;
+                      }
+                    } catch (error) {
+                      console.error("[invoice-pdf]", error);
+                    }
+                    window.print();
+                  })();
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700 transition hover:bg-stone-100 max-[360px]:w-full"
               >
                 <Printer className="h-4 w-4" />
                 Cetak Invoice
@@ -519,7 +572,7 @@ function ConfirmationPage() {
                 type="button"
                 onClick={handleSendInvoice}
                 disabled={sendState === "sending"}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-sky-600/70"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-sky-600/70 max-[360px]:w-full"
               >
                 {sendState === "sending" ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -534,7 +587,7 @@ function ConfirmationPage() {
               </button>
               <Link
                 to="/"
-                className="rounded-lg border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700 transition hover:bg-stone-100"
+                className="rounded-lg border border-stone-300 px-4 py-2 text-center text-sm font-medium text-stone-700 transition hover:bg-stone-100 max-[360px]:w-full"
               >
                 Kembali ke Beranda
               </Link>
@@ -549,7 +602,7 @@ function ConfirmationPage() {
         )}
       </main>
       <div className="print:hidden">
-        <PublicFooter property={siteData?.property} />
+        <PublicFooter property={siteData?.property} rooms={siteData?.roomTypes} />
       </div>
     </div>
   );

@@ -84,16 +84,16 @@ import { SmartDelaySettings } from "@/admin/modules/ai-lab/smart-delay-settings"
 import { SopKnowledgeView } from "@/admin/modules/ai-lab/sop-knowledge-view";
 import { TrainingRagSettings } from "@/admin/modules/ai-lab/training-rag-settings";
 import { WhatsappCorrectionsPage } from "@/admin/modules/training/whatsapp-corrections-live-page";
-import { HealthPage } from "@/routes/admin/health";
-import { RoutingDebugPage } from "@/routes/admin/routing-debug";
-import { TelegramPage } from "@/routes/admin/telegram";
-import { TrainingPage } from "@/routes/admin/training";
-import { WhatsAppPage } from "@/routes/admin/whatsapp";
+import { HealthPage } from "@/admin/modules/health/health-page";
+import { RoutingDebugPage } from "@/admin/modules/routing/routing-debug-page";
+import { TrainingPage } from "@/admin/modules/training/training-page";
+import { WhatsAppPage } from "@/admin/modules/whatsapp/whatsapp-page";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
@@ -105,7 +105,6 @@ export const Route = createFileRoute("/admin/ai-lab")({
 type DrawerKey =
   | "training"
   | "knowledge"
-  | "telegram"
   | "health"
   | "routing"
   | "settings"
@@ -178,7 +177,7 @@ const TOOLS = [
 ];
 
 const FLOW_NODES: FlowNodeMeta[] = [
-  { id: "incoming", title: "Incoming WA", desc: "Evolution webhook", x: 0, y: 240, icon: MessageCircle, tone: "green", drawer: "inbox", kind: "trigger" },
+  { id: "incoming", title: "Incoming WA", desc: "Meta webhook", x: 0, y: 240, icon: MessageCircle, tone: "green", drawer: "inbox", kind: "trigger" },
   { id: "parser", title: "Parser", desc: "Normalize phone + dedup", x: 230, y: 135, icon: GitBranch, tone: "cyan", kind: "system" },
   { id: "queue", title: "Queue + Delay", desc: "Debounce pesan beruntun", x: 230, y: 345, icon: Clock, tone: "blue", drawer: "queue", kind: "system" },
   { id: "intent", title: "Intent AI", desc: "Rule + LLM fallback", x: 470, y: 240, icon: Brain, tone: "violet", drawer: "routing", kind: "ai" },
@@ -187,7 +186,7 @@ const FLOW_NODES: FlowNodeMeta[] = [
   { id: "pricing", title: "Pricing", desc: "Tarif real-time", x: 960, y: 125, icon: Wallet, tone: "blue", drawer: "settings", kind: "agent" },
   { id: "customer-care", title: "Customer Care", desc: "Keluhan & layanan", x: 960, y: 230, icon: Headphones, tone: "green", drawer: "settings", kind: "agent" },
   { id: "finance", title: "Finance", desc: "Payment proof", x: 960, y: 335, icon: Bell, tone: "amber", drawer: "settings", kind: "agent" },
-  { id: "manager", title: "Manager", desc: "Escalation gate", x: 960, y: 440, icon: ShieldAlert, tone: "rose", drawer: "telegram", kind: "agent" },
+  { id: "manager", title: "Manager", desc: "Escalation gate", x: 960, y: 440, icon: ShieldAlert, tone: "rose", drawer: "settings", kind: "agent" },
   { id: "content", title: "Content", desc: "SEO / city guide", x: 960, y: 545, icon: Sparkles, tone: "slate", drawer: "settings", kind: "agent" },
   { id: "room-availability", title: "Room Availability", desc: "Cek stok & harga", x: 1245, y: 0, icon: CalendarCheck, tone: "green", kind: "tool" },
   { id: "pms-database", title: "PMS Database", desc: "Booking & pembayaran", x: 1245, y: 110, icon: Database, tone: "cyan", kind: "tool" },
@@ -284,6 +283,12 @@ const stepLabel = (ids: string[]) => ids.map((id) => FLOW_NODES.find((n) => n.id
 
 function AiLab() {
   const qc = useQueryClient();
+  // Dark full-screen chrome. The native shell watches this class and switches
+  // the status-bar icons to light so they stay visible on #090f1c.
+  useEffect(() => {
+    document.documentElement.classList.add("status-bar-light");
+    return () => document.documentElement.classList.remove("status-bar-light");
+  }, []);
   const [drawer, setDrawer] = useState<DrawerKey>(null);
   const [selectedNode, setSelectedNode] = useState<FlowNodeMeta | null>(null);
 
@@ -337,8 +342,8 @@ function AiLab() {
   }
 
   return (
-    <div className="bg-slate-950 text-slate-100" style={{ height: "100dvh", overflowY: "auto", overscrollBehaviorY: "contain" }}>
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090f1c]/95 backdrop-blur">
+    <div className="bg-slate-950 pb-[var(--safe-bottom)] pl-[var(--safe-left)] pr-[var(--safe-right)] text-slate-100" style={{ height: "100dvh", overflowY: "auto", overscrollBehaviorY: "contain" }}>
+      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090f1c]/95 pt-[var(--safe-top)] backdrop-blur">
         <div className="flex min-h-[72px] flex-wrap items-center gap-3 px-4 py-3 md:px-6">
           <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/30">
             <MessageCircle className="h-5 w-5" />
@@ -1013,15 +1018,15 @@ function HumanTakeoverSettings({ config, commitConfig }: { config: AiLabConfig; 
     <Card className="rounded-2xl border-border bg-card p-4 text-foreground">
       <h2 className="text-sm font-semibold">Auto-pause AI setelah balasan human</h2>
       <p className="mt-1 text-xs text-muted-foreground">
-        Saat staf membalas (dari HP atau lewat aplikasi), AI berhenti otomatis selama waktu ini lalu
-        lanjut sendiri. Timer di-reset setiap ada balasan human. Isi 0 untuk menonaktifkan.
+        Saat staf membalas (dari HP atau lewat aplikasi), AI berhenti otomatis lalu lanjut sendiri.
+        Timer di-reset setiap ada balasan human. Angka di bawah 60 menit diperlakukan sebagai 60 menit.
+        Isi 0 untuk menonaktifkan.
       </p>
       <div className="mt-3 flex items-center gap-2">
-        <Input
-          type="number"
+        <NumericInput
           min={0}
           value={minutes}
-          onChange={(e) => setMinutes(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+          onValueChange={setMinutes}
           className="h-9 w-24"
         />
         <span className="text-xs text-muted-foreground">menit</span>
@@ -1117,7 +1122,6 @@ function FeatureDrawer({ drawer, setDrawer, config, commitConfig }: { drawer: Dr
   const meta: Record<Exclude<DrawerKey, null>, { title: string; desc: string }> = {
     training: { title: "Training & Evaluation", desc: "Curated examples, correction loop, and auto evaluation." },
     knowledge: { title: "Knowledge / RAG", desc: "SOP knowledge, RAG settings, and retrieval debugger." },
-    telegram: { title: "Managerial / Telegram", desc: "Manager linking and internal agent channels." },
     health: { title: "Health Detail", desc: "Delivery, latency, handoff, and intent distribution." },
     routing: { title: "Routing Detail", desc: "Intent mapping, actual agent, mismatch warning." },
     settings: { title: "Control Room Settings", desc: "Auto reply, agent toggles, tool enablement, and safety." },
@@ -1150,7 +1154,6 @@ function FeatureDrawer({ drawer, setDrawer, config, commitConfig }: { drawer: Dr
 function DrawerContent({ drawer, config, commitConfig }: { drawer: Exclude<DrawerKey, null>; config: AiLabConfig; commitConfig: (next: AiLabConfig, msg?: string) => Promise<void> }) {
   if (drawer === "training") return <DarkDrawerBody><TrainingPage /><WhatsappCorrectionsPage /></DarkDrawerBody>;
   if (drawer === "knowledge") return <DarkDrawerBody><RagDebugger /><SopKnowledgeView /><TrainingRagSettings /></DarkDrawerBody>;
-  if (drawer === "telegram") return <DarkDrawerBody><TelegramPage /></DarkDrawerBody>;
   if (drawer === "health") return <DarkDrawerBody><HealthPage /></DarkDrawerBody>;
   if (drawer === "routing") return <DarkDrawerBody><RoutingDebugPage /></DarkDrawerBody>;
   if (drawer === "settings") return <DarkDrawerBody><SettingsPanel config={config} commitConfig={commitConfig} openDrawer={() => undefined} /><HumanTakeoverSettings config={config} commitConfig={commitConfig} /><SmartDelaySettings /><IntentRulesView /></DarkDrawerBody>;

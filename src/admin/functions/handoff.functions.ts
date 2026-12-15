@@ -5,7 +5,7 @@
  */
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 const STATUS_VALUES = ["open", "approved", "adjusted", "cancelled", "resolved"] as const;
 export type HandoffStatus = (typeof STATUS_VALUES)[number];
@@ -43,7 +43,7 @@ const listInput = z
   });
 
 export const listHandoffTickets = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => listInput.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     const supabase = context.supabase as unknown as {
@@ -75,7 +75,7 @@ const updateInput = z.object({
 });
 
 export const updateHandoffTicket = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => updateInput.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     const update: Record<string, unknown> = {
@@ -92,5 +92,33 @@ export const updateHandoffTicket = createServerFn({ method: "POST" })
       .select("*")
       .single();
     if (error) throw error;
-    return { ticket: row as HandoffTicket };
+    // Tiket ditutup → bot boleh membalas lagi di thread itu.
+    const ticket = row as HandoffTicket;
+    if (ticket.status !== "open") {
+      if (ticket.thread_id) {
+        try {
+          await (context.supabase as any)
+            .from("whatsapp_threads")
+            .update({ ai_paused_until: null })
+            .eq("id", ticket.thread_id)
+            .gt("ai_paused_until", new Date().toISOString());
+        } catch (e) {
+          console.warn("[Handoff] gagal mengakhiri jeda bot:", e);
+        }
+        try {
+          const { clearHumanHandoffForThread } = await import("@/services/frustration-detector");
+          await clearHumanHandoffForThread(context.supabase as any, ticket.thread_id);
+        } catch (e) {
+          console.warn("[Handoff] gagal menghapus flag handoff booking:", e);
+        }
+      } else if (ticket.phone) {
+        try {
+          const { clearHumanHandoff } = await import("@/services/frustration-detector");
+          await clearHumanHandoff(context.supabase as any, ticket.phone);
+        } catch (e) {
+          console.warn("[Handoff] gagal menghapus flag handoff booking:", e);
+        }
+      }
+    }
+    return { ticket };
   });

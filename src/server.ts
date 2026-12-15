@@ -3,6 +3,13 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { runWithCfContext } from "./lib/cf-context";
+import { resolveSeoRedirect } from "./public/lib/seo-redirects.server";
+import {
+  cdnHeaderNames,
+  headerRecordForMode,
+  publicCacheMode,
+  type PublicCacheMode,
+} from "./public/lib/public-cache";
 
 type ExecutionContextLike = { waitUntil?: (promise: Promise<unknown>) => void };
 
@@ -90,31 +97,87 @@ async function normalizeCatastrophicSsrResponse(response: Response): Promise<Res
   return brandedErrorResponse();
 }
 
+function responseSetCookie(response: Response): string | null {
+  const headers = response.headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof headers.getSetCookie === "function") {
+    const values = headers.getSetCookie();
+    if (values.length > 0) return values.join("\n");
+  }
+  return response.headers.get("set-cookie");
+}
+
+function withPublicCacheHeaders(response: Response, mode: PublicCacheMode): Response {
+  const record = headerRecordForMode(mode);
+  if (!record) return response;
+  const headers = new Headers(response.headers);
+  let changed = false;
+  if (mode === "private") {
+    for (const name of cdnHeaderNames()) {
+      if (headers.has(name)) {
+        headers.delete(name);
+        changed = true;
+      }
+    }
+  }
+  for (const [name, value] of Object.entries(record)) {
+    if (headers.get(name) !== value) {
+      headers.set(name, value);
+      changed = true;
+    }
+  }
+  if (!changed) return response;
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function withPublicHtmlCache(request: Request, response: Response): Response {
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return response;
+  }
+  const mode = publicCacheMode({
+    method: request.method,
+    pathname: url.pathname,
+    search: url.search,
+    status: response.status,
+    contentType: response.headers.get("content-type"),
+    setCookie: responseSetCookie(response),
+    cookie: request.headers.get("cookie"),
+    authorization: request.headers.get("authorization"),
+  });
+  return withPublicCacheHeaders(response, mode);
+}
+
+function seoRedirectResponse(location: string, reason: string): Response {
+  return new Response(null, {
+    status: 301,
+    headers: {
+      Location: location,
+      "Cache-Control": "public, max-age=86400",
+      "X-Redirect-Reason": reason,
+    },
+  });
+}
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
-    // ── Redirect 301 permanen ────────────────────────────────────────
-    // URL-URL berikut pernah terindeks mesin pencari namun tidak valid.
-    // Redirect 301 memindahkan link-equity ke URL yang benar dan
-    // memberi sinyal kepada Googlebot untuk menghapus URL lama dari indeks.
-    const PERMANENT_REDIRECTS: Record<string, string> = {
-      "/rooms/deluxe-ocean-view": "/rooms",
-      // Tambahkan slug kamar tidak valid lainnya di sini jika ada:
-      // "/rooms/contoh-slug-salah": "/rooms",
-    };
-    const pathname = new URL(request.url).pathname;
-    const redirectTarget = PERMANENT_REDIRECTS[pathname];
-    if (redirectTarget) {
-      return new Response(null, {
-        status: 301,
-        headers: {
-          Location: redirectTarget,
-          "Cache-Control": "public, max-age=31536000, immutable",
-          "X-Redirect-Reason": "seo-cleanup",
-        },
-      });
+    // Host canonicalization (www / http → https://pomahguesthouse.com),
+    // trailing-slash 301s, and legacy indexed paths. /api is skipped so
+    // webhooks are never redirected. localhost and *.lovable.app are skipped
+    // for host changes; a trailing slash on those hosts still drops to the
+    // non-slash path. http://www is one hop when this worker sees the request.
+    // A platform edge that upgrades http to https://www first is outside this file.
+    try {
+      const seoRedirect = await resolveSeoRedirect(request);
+      if (seoRedirect) return seoRedirectResponse(seoRedirect.location, seoRedirect.reason);
+    } catch (error) {
+      console.error("[seo-redirect] failed:", error);
     }
-    // ────────────────────────────────────────────────────────────────
 
     try {
       const handler = await getServerEntry();
@@ -122,7 +185,7 @@ export default {
       const response = await runWithCfContext({ waitUntil }, () =>
         handler.fetch(request, env, ctx),
       );
-      return await normalizeCatastrophicSsrResponse(response);
+      return withPublicHtmlCache(request, await normalizeCatastrophicSsrResponse(response));
     } catch (error) {
       if (isClientAbortError(error)) {
         return new Response(null, { status: 499 });
@@ -139,6 +202,9 @@ export default {
   // sehingga recovery + zombie-alarm + drain berjalan lewat SATU jalur kode.
   // Berbeda dari pg_net (fire-and-forget, putus ~5s), di sini `waitUntil`
   // tersedia sehingga pemrosesan AI tidak terpotong saat respons dikirim.
+  // CATATAN 7 Des 2026: di hosting Lovable trigger ini TIDAK berjalan
+  // (ringkasan 17/17 thread tertunggak). Drain digerakkan pg_cron
+  // `drain-wa-queue`, ringkasan oleh pg_cron `wa-summary-refresh`.
   async scheduled(_controller: unknown, env: unknown, ctx: unknown) {
     try {
       const handler = await getServerEntry();
@@ -150,9 +216,25 @@ export default {
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });
-      await runWithCfContext({ waitUntil }, () => handler.fetch(request, env, ctx));
+      try {
+        await runWithCfContext({ waitUntil }, () => handler.fetch(request, env, ctx));
+      } catch (error) {
+        console.error("[scheduled] WA queue drain failed:", error);
+      }
+      // Ringkasan chat tidak boleh bergantung pada waitUntil yang di-drop.
+      // Route ini menunggu pekerjaannya sendiri dan mencakup thread yang
+      // belum pernah punya chat_summary_updated_at.
+      try {
+        const summaryRequest = new Request(`${origin}/api/cron/wa-summary-refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+        });
+        await runWithCfContext({ waitUntil }, () => handler.fetch(summaryRequest, env, ctx));
+      } catch (error) {
+        console.error("[scheduled] WA summary refresh failed:", error);
+      }
     } catch (error) {
-      console.error("[scheduled] WA queue drain failed:", error);
+      console.error("[scheduled] WA cron failed:", error);
     }
   },
 };

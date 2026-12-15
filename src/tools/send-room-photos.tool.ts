@@ -1,8 +1,9 @@
 /**
  * Tool: send_room_photos
  *
- * Kirim foto kamar via WhatsApp (Evolution API) langsung ke tamu yang sedang
- * chat. Dipakai ketika tamu minta "foto", "gambar", atau "penampakan" kamar.
+ * Kirim foto kamar via WhatsApp langsung ke tamu yang sedang chat.
+ * Thread Meta memakai Cloud API; URL WebP dikonversi ke JPEG/PNG sebelum kirim.
+ * Dipakai ketika tamu minta "foto", "gambar", atau "penampakan" kamar.
  *
  * Best-effort — kegagalan pengiriman satu foto tidak menghentikan sisanya.
  * Tool tidak berjalan di simulator (isSimulator=true) atau ketika phone/token
@@ -11,7 +12,9 @@
  */
 
 import type { ToolContext, ToolHandler } from "./types";
+import { isMetaConfigured } from "@/services/whatsapp-meta.service";
 import { sendWhatsAppMessage } from "@/services/whatsapp.service";
+import { loadRecentOutboundCaptions, roomPhotoCaption } from "@/services/wa-media-dedup";
 
 function normalizeName(value: unknown): string {
   return String(value ?? "")
@@ -33,9 +36,7 @@ function resolveRoom(input: string, rooms: ToolContext["rooms"]) {
       return n.length >= 3 && q.includes(n);
     });
   if (contains) return contains;
-  const alias = rooms.filter((r) =>
-    normalizeName(r.name).split(" ").filter(Boolean).includes(q),
-  );
+  const alias = rooms.filter((r) => normalizeName(r.name).split(" ").filter(Boolean).includes(q));
   return alias.length === 1 ? alias[0] : null;
 }
 
@@ -54,7 +55,7 @@ export const sendRoomPhotos: ToolHandler = async (args, ctx): Promise<string> =>
   const max = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.min(5, Math.floor(maxRaw)) : 3;
 
   const targets = roomTypeArg
-    ? [resolveRoom(roomTypeArg, ctx.rooms)].filter(Boolean) as ToolContext["rooms"]
+    ? ([resolveRoom(roomTypeArg, ctx.rooms)].filter(Boolean) as ToolContext["rooms"])
     : ctx.rooms;
 
   if (roomTypeArg && targets.length === 0) {
@@ -62,7 +63,6 @@ export const sendRoomPhotos: ToolHandler = async (args, ctx): Promise<string> =>
   }
 
   const phone = ctx.phone?.trim();
-  const token = (ctx.property as { wpp_token?: string })?.wpp_token?.trim();
 
   if (ctx.isSimulator) {
     return JSON.stringify({
@@ -72,25 +72,34 @@ export const sendRoomPhotos: ToolHandler = async (args, ctx): Promise<string> =>
       rooms: targets.map((r) => ({ name: r.name, photos: pickImages(r, max) })),
     });
   }
-  if (!phone || !token) {
+  if (!phone || !isMetaConfigured()) {
     return JSON.stringify({
       ok: false,
       error:
-        "Tidak bisa mengirim foto sekarang (kredensial WhatsApp belum lengkap). " +
+        "Tidak bisa mengirim foto sekarang (WhatsApp Business belum terhubung). " +
         "Arahkan tamu ke pomahguesthouse.com untuk galeri lengkap.",
     });
   }
 
-  const results: Array<{ room: string; sent: number; failed: number }> = [];
+  // Anti-duplikat: lewati kamar yang fotonya sudah dikirim ke tamu ini
+  // dalam 30 menit terakhir (mencegah kiriman berulang saat retry/putaran ulang).
+  const recentCaptions = await loadRecentOutboundCaptions(phone);
+
+  const results: Array<{ room: string; sent: number; failed: number; skipped?: boolean }> = [];
   for (const room of targets) {
+    const caption = roomPhotoCaption(room.name);
+    if (recentCaptions.has(caption)) {
+      results.push({ room: room.name, sent: 0, failed: 0, skipped: true });
+      continue;
+    }
     const photos = pickImages(room, max);
     let sent = 0;
     let failed = 0;
     for (let i = 0; i < photos.length; i++) {
-      const caption = i === 0 ? `Foto kamar *${room.name}* 📸` : "";
+      const photoCaption = i === 0 ? caption : "";
       const filename = `${room.name.replace(/\s+/g, "_")}_${i + 1}.jpg`;
       try {
-        const r = await sendWhatsAppMessage(token, phone, caption, photos[i], filename);
+        const r = await sendWhatsAppMessage("", phone, photoCaption, photos[i], filename);
         if (r.ok) sent++;
         else {
           failed++;
@@ -98,23 +107,27 @@ export const sendRoomPhotos: ToolHandler = async (args, ctx): Promise<string> =>
         }
       } catch (e) {
         failed++;
-        console.error("❌ sendMedia exception", room.name, e instanceof Error ? e.message : String(e));
+        console.error(
+          "❌ sendMedia exception",
+          room.name,
+          e instanceof Error ? e.message : String(e),
+        );
       }
     }
     results.push({ room: room.name, sent, failed });
   }
 
   const totalSent = results.reduce((n, r) => n + r.sent, 0);
+  const anySkipped = results.some((r) => r.skipped);
   return JSON.stringify({
-    ok: totalSent > 0,
+    ok: totalSent > 0 || anySkipped,
     total_sent: totalSent,
     results,
     note:
-      totalSent > 0
-        ? "BERHASIL: foto sudah terkirim ke chat tamu. JANGAN kirim permintaan maaf, " +
-          "pesan 'kendala teknis', atau fallback ke website. Cukup tutup dengan CTA singkat, " +
-          "mis. tanyakan tanggal menginap atau tawarkan booking."
-        : "Semua percobaan kirim foto gagal; sampaikan kendala teknis singkat dan arahkan tamu ke pomahguesthouse.com.",
+      totalSent > 0 || anySkipped
+        ? "BERHASIL: foto sudah terkirim ke chat tamu. Tidak perlu meminta maaf, " +
+          "menyebut 'kendala teknis', atau mengarahkan ke website. Cukup tutup dengan CTA singkat " +
+          "yang hangat, mis. tanyakan tanggal menginap atau tawarkan bantuan booking."
+        : "Semua percobaan kirim foto gagal; sampaikan dengan sopan dan hangat bahwa ada kendala teknis singkat, mohon maaf atas ketidaknyamanannya, lalu arahkan tamu ke pomahguesthouse.com.",
   });
 };
-

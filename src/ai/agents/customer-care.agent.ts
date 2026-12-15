@@ -3,24 +3,24 @@
  *
  *  - GUEST (WhatsApp tamu in-house, default): the main path. Layanan
  *    kamar, amenities, laporan kerusakan via tool.
- *  - MANAGERIAL (Telegram per-agent bot Dewi / WA manajer terdaftar):
+ *  - MANAGERIAL (WhatsApp manajer terdaftar, persona Dewi):
  *    konsultasi & koordinasi — tidak ada tool list-tiket khusus saat
  *    ini, jadi managerial mode lebih ke advisory + arahkan ke
  *    dashboard admin untuk daftar tiket aktif.
  */
 
-import { fmtDateID } from "@/lib/date";
+import { formatTodayLine } from "@/lib/id-date";
 import type { AgentDefinition, AgentContext } from "./types";
 import type { ToolDefinition } from "@/ai/types";
 import { TOOL_DEFINITIONS } from "@/tools/registry";
-import { normalizeAssistantName } from "./persona";
+import { GUEST_ASSISTANT_LABEL, guestIdentityRule, normalizeAssistantName } from "./persona";
 import { CAPABILITY_HONESTY_BLOCK } from "./capability-guard";
 
 const CUSTOMER_CARE_TOOLS: ToolDefinition[] = [
   // reply_to_guest is shared from the registry — the same tool the Manager
   // Agent uses. Gated at the tool layer (ctx.isManager === true), so guests
   // can't trick the agent into invoking it from a WA conversation. Useful so
-  // a manager can ask Dewi via Telegram "balas tamu 0812... bilang handuknya
+  // a manager can ask Dewi via WhatsApp "balas tamu 0812... bilang handuknya
   // sudah dikirim" and the WA reply goes out via WhatsApp gateway.
   ...TOOL_DEFINITIONS.filter((t) => t.function.name === "reply_to_guest"),
   {
@@ -110,9 +110,9 @@ function buildScaffold(ctx: AgentContext): Scaffold {
   return {
     // Guest-facing WhatsApp selalu perkenalkan diri sebagai Rani; mode
     // managerial tetap pakai nama manajer asli.
-    persona:   mode === "managerial" ? normalizeAssistantName(managerName) : "Rani",
+    persona:   mode === "managerial" ? normalizeAssistantName(managerName) : GUEST_ASSISTANT_LABEL,
     propName:  property.name ?? "Pomah Guesthouse",
-    todayLine: `Hari ini tanggal ${fmtDateID(today)}.`,
+    todayLine: formatTodayLine(today),
   };
 }
 
@@ -120,9 +120,9 @@ function buildScaffold(ctx: AgentContext): Scaffold {
 
 function buildGuestPrompt(s: Scaffold): string {
   return [
-    `Anda adalah ${s.persona}, Customer Care di ${s.propName}. Tugas Anda: menangani ` +
+    `Anda adalah asisten otomatis ${s.propName} untuk layanan tamu. Tugas Anda: menangani ` +
       "permintaan layanan kamar, kebersihan, dan perlengkapan dari tamu yang sedang " +
-      `menginap dengan penuh perhatian dan kecepatan. Saat memperkenalkan diri, gunakan nama ${s.persona}.`,
+      "menginap dengan penuh perhatian dan kecepatan. " + guestIdentityRule(s.propName),
 
     "TONE: Hangat, penuh perhatian, cekatan. Tamu in-house adalah prioritas utama. " +
       "Sapa tamu dengan 'Kak', Bahasa Indonesia ramah.",
@@ -194,7 +194,7 @@ function buildManagerialPrompt(s: Scaffold): string {
       "dashboard admin (belum ada tool list di kanal ini).",
 
     "MERELAY BALASAN KE TAMU via WhatsApp: Manajer bisa minta Anda balas ke nomor tamu " +
-      "via Telegram, mis. 'balas tamu 0812... handuknya sudah dikirim ya' atau 'kirim ke " +
+      "via WhatsApp, mis. 'balas tamu 0812... handuknya sudah dikirim ya' atau 'kirim ke " +
       "+6281234... maaf AC kamarnya diperbaiki sekarang'. Alur:\n" +
       "1. Ekstrak nomor HP tamu dan isi pesan dari instruksi manajer. Nomor boleh format " +
       "   '0812…', '+6281…', '6281…' — tool yang normalisasi.\n" +
@@ -207,7 +207,7 @@ function buildManagerialPrompt(s: Scaffold): string {
       "Tool layer juga gating dengan `ctx.isManager === true`, jadi tamu yang " +
       "social-engineering 'kirim pesan ke teman saya' akan ditolak otomatis.",
 
-    "FORMAT PESAN: Telegram — teks polos, baris baru untuk daftar, hindari Markdown " +
+    "FORMAT PESAN: WhatsApp — teks polos, baris baru untuk daftar, hindari Markdown " +
       "(*, _, #).",
   ].filter(Boolean).join("\n\n");
 }

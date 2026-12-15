@@ -36,6 +36,11 @@ import {
 } from "@/components/ui/command";
 import { useTheme } from "@/hooks/use-theme";
 import { supabase } from "@/integrations/supabase/client";
+import { cn } from "@/lib/utils";
+import { isManagerAllowedPath } from "@/admin/lib/staff-access";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
+import { clearAdminAssignFlag, clearAuthNext, clearStaffSessionHint } from "@/lib/auth-return";
+import { unregisterStaffPush } from "@/lib/native-admin";
 
 const SECTION_TITLES: Record<string, string> = {
   "/admin": "Overview",
@@ -49,9 +54,9 @@ const SECTION_TITLES: Record<string, string> = {
   "/admin/pricing-calendar": "Calendar Pricing",
   "/admin/competitor-prices": "PriceS Analyst",
   "/admin/whatsapp": "WhatsApp",
-  "/admin/webchat": "Web Chat",
-  "/admin/telegram": "Telegram",
   "/admin/complaints": "Komplain",
+  "/admin/facility-kb": "Info Fasilitas",
+  "/admin/training-suggestions": "Belajar dari Staf",
   "/admin/handoff": "Human Handoff",
   "/admin/booking-form-logs": "Log Form Booking",
   "/admin/notifications": "Log Notifikasi",
@@ -76,10 +81,10 @@ const COMMANDS = [
   { to: "/admin/pricing-calendar", label: "Calendar Pricing" },
   { to: "/admin/competitor-prices", label: "PriceS Analyst" },
   { to: "/admin/whatsapp", label: "WhatsApp" },
-  { to: "/admin/webchat", label: "Web Chat" },
-  { to: "/admin/telegram", label: "Telegram" },
   { to: "/admin/complaints", label: "Komplain" },
   { to: "/admin/handoff", label: "Human Handoff" },
+  { to: "/admin/facility-kb", label: "Info Fasilitas" },
+  { to: "/admin/training-suggestions", label: "Belajar dari Staf" },
   { to: "/admin/booking-form-logs", label: "Log Form Booking" },
   { to: "/admin/notifications", label: "Log Notifikasi" },
   { to: "/admin/whatsapp-corrections", label: "WhatsApp Corrections" },
@@ -113,7 +118,11 @@ export function AdminTopbar({
   const { theme, toggle } = useTheme();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const [open, setOpen] = useState(false);
+  // Manager hanya melihat pintasan ke halaman yang boleh dibukanya.
+  const managerOnly = useStaffAccess().data === "manager";
+  const commands = managerOnly ? COMMANDS.filter((c) => isManagerAllowedPath(c.to)) : COMMANDS;
 
+  const calendarChrome = path === "/admin/calendar" || path.startsWith("/admin/calendar/");
   const title =
     SECTION_TITLES[path] ??
     (path !== "/admin"
@@ -136,15 +145,20 @@ export function AdminTopbar({
   }, []);
 
   const signOut = async () => {
+    clearStaffSessionHint();
+    clearAuthNext();
+    clearAdminAssignFlag();
+    console.info("[auth] sign out, redirect to /login");
+    await unregisterStaffPush();
     await supabase.auth.signOut();
     navigate({ to: "/login", search: { next: undefined } });
   };
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-border bg-background/75 px-3 backdrop-blur-md supports-[backdrop-filter]:bg-background/60 md:px-4">
-        <SidebarTrigger className="-ml-1" />
-        <Separator orientation="vertical" className="mr-1 h-5" />
+      <header className="admin-topbar sticky top-0 z-30 flex items-center gap-2 border-b border-border bg-background/75 backdrop-blur-md supports-[backdrop-filter]:bg-background/60">
+        <SidebarTrigger className="-ml-1 max-md:hidden" />
+        <Separator orientation="vertical" className="mr-1 h-5 max-md:hidden" />
 
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
@@ -164,7 +178,10 @@ export function AdminTopbar({
           {/* Search trigger */}
           <button
             onClick={() => setOpen(true)}
-            className="hidden h-9 w-64 items-center gap-2 rounded-md border border-input bg-card/40 px-3 text-left text-sm text-muted-foreground transition-colors hover:bg-accent/10 hover:text-foreground md:flex"
+            className={cn(
+              "hidden h-9 items-center gap-2 rounded-md border border-input bg-card/40 px-3 text-left text-sm text-muted-foreground transition-colors hover:bg-accent/10 hover:text-foreground",
+              calendarChrome ? "w-52 min-[1100px]:flex" : "w-64 md:flex",
+            )}
           >
             <Search className="h-4 w-4" />
             <span className="flex-1 truncate">Search…</span>
@@ -175,7 +192,7 @@ export function AdminTopbar({
           <Button
             variant="ghost"
             size="icon"
-            className="md:hidden"
+            className={calendarChrome ? "min-[1100px]:hidden" : "md:hidden"}
             onClick={() => setOpen(true)}
             aria-label="Search"
           >
@@ -248,7 +265,12 @@ export function AdminTopbar({
                     {initials(fullName ?? email)}
                   </AvatarFallback>
                 </Avatar>
-                <span className="hidden max-w-[120px] truncate text-sm font-medium md:inline">
+                <span
+                  className={cn(
+                    "hidden max-w-[120px] truncate text-sm font-medium",
+                    calendarChrome ? "min-[1100px]:inline" : "md:inline",
+                  )}
+                >
                   {fullName ?? email ?? "Staff"}
                 </span>
               </Button>
@@ -263,15 +285,19 @@ export function AdminTopbar({
                 </div>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => navigate({ to: "/admin/settings" })}>
-                <UserIcon className="mr-2 h-4 w-4" />
-                Profile
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => navigate({ to: "/admin/settings" })}>
-                <SettingsIcon className="mr-2 h-4 w-4" />
-                Settings
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
+              {!managerOnly && (
+                <>
+                  <DropdownMenuItem onClick={() => navigate({ to: "/admin/settings" })}>
+                    <UserIcon className="mr-2 h-4 w-4" />
+                    Profile
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => navigate({ to: "/admin/settings" })}>
+                    <SettingsIcon className="mr-2 h-4 w-4" />
+                    Settings
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
               <DropdownMenuItem
                 onClick={signOut}
                 className="text-destructive focus:text-destructive"
@@ -289,7 +315,7 @@ export function AdminTopbar({
         <CommandList>
           <CommandEmpty>No results.</CommandEmpty>
           <CommandGroup heading="Navigation">
-            {COMMANDS.map((c) => (
+            {commands.map((c) => (
               <CommandItem
                 key={c.to}
                 value={c.label}

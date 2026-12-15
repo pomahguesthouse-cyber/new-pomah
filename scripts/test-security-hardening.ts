@@ -5,7 +5,7 @@
  *   S1 — validasi bentuk identifier booking di lookup invoice publik
  *   S2 — otorisasi update_payment_status (manager vs tamu tanpa bukti OCR)
  *   B1 — formatter TIDAK boleh bilang "penuh" saat status tidak diketahui
- *   S4 — webhook Evolution fail-closed saat token env kosong
+ *   S4 — pola fail-closed: token env kosong menolak request
  */
 
 import assert from "node:assert/strict";
@@ -37,7 +37,7 @@ assert.equal(BOOKING_LOOKUP_ID_RE.test("PG A"), false);
 assert.equal(BOOKING_LOOKUP_ID_RE.test(""), false);
 
 // ── S4: fail-closed ──────────────────────────────────────────────────────────
-// Replika logika authorize() di src/routes/api.evolution.ts.
+// Token env kosong harus menolak, bukan menerima semua request.
 function authorizeStatus(expected: string | undefined, providedToken: string | null): number {
   if (!expected) return 503;
   return providedToken === expected ? 200 : 403;
@@ -185,8 +185,8 @@ const baseCtx = (over: Partial<ToolContext>): ToolContext =>
   assert.match(String(out.error), /tidak valid/i);
 }
 
-// (c) Simulator/OCR cocok → lolos gate otorisasi (gagal setelahnya karena stub
-//     tidak menyediakan booking, tapi pesan errornya BUKAN soal otorisasi).
+// (c) Kebijakan 8 Nov 2026: kanal tamu SELALU ditolak, bahkan dengan hasil OCR
+//     "cocok" di context — pencatatan otomatis hanya lewat pipeline media.
 {
   const out = JSON.parse(
     await updatePaymentStatus(
@@ -202,8 +202,7 @@ const baseCtx = (over: Partial<ToolContext>): ToolContext =>
     ),
   );
   assert.equal(out.ok, false);
-  assert.doesNotMatch(String(out.error), /bukti transfer/i);
-  assert.match(String(out.error), /tidak ditemukan/i);
+  assert.match(String(out.error), /tidak bisa diubah dari chat tamu/i);
 }
 
 // ── S3: helper kode booking dipakai semua lookup reference_code ──────────────

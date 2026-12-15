@@ -13,13 +13,14 @@
  * PG-XXXXX jadi lunas" cukup untuk mengubah status pembayaran tanpa bukti.
  * Sekarang ada dua jalur sah:
  *   1. Kanal managerial (`ctx.isManager === true`) — admin boleh set apa pun.
- *   2. Kanal tamu — HANYA bila ada hasil OCR `status="matched"` di thread nomor
- *      tersebut untuk kode booking yang sama, dan booking itu memang milik
- *      nomor penelepon.
+ *   2. Kanal tamu — SELALU ditolak (8 Nov 2026). Bukti cocok dicatat
+ *      deterministik oleh pipeline media (payment-auto-apply).
  */
 
 import { bookingBelongsToPhone, invalidBookingCodeError, normalizeBookingCode } from "@/lib/booking-code";
 import type { ToolContext, ToolHandler } from "@/tools/types";
+import { getPendingAction, rememberPendingAction } from "@/services/manager-chat/pending-actions";
+import { roleCanUseTool, unauthorizedToolMessage } from "@/services/manager-chat/rbac";
 
 type PaymentStatus = "unpaid" | "partial" | "paid";
 
@@ -40,63 +41,16 @@ function sameCode(a: unknown, b: string): boolean {
  * (string) bila tidak sah, atau `null` bila boleh lanjut.
  */
 async function guestProofRejectionReason(
-  ctx: ToolContext,
+  _ctx: ToolContext,
   refCode: string,
 ): Promise<string | null> {
-  if (!ctx.phone) {
-    return "Tool ini hanya bisa dipakai dari percakapan tamu yang nomornya dikenali.";
-  }
-
-  // Simulator AI Lab menyuntikkan hasil OCR langsung ke context.
-  const injected = ctx.recentOcrResult?.match as
-    | { status?: unknown; booking_code?: unknown }
-    | undefined;
-  if (injected && injected.status === "matched" && sameCode(injected.booking_code, refCode)) {
-    return null;
-  }
-
-  const db = ctx.supabaseAdmin as any;
-
-  const { data: thread } = await db
-    .from("whatsapp_threads")
-    .select("id")
-    .eq("phone", ctx.phone)
-    .limit(1);
-  const threadId = (thread ?? [])[0]?.id;
-  if (!threadId) {
-    return "Belum ada bukti transfer yang terverifikasi untuk nomor ini.";
-  }
-
-  const sinceIso = new Date(Date.now() - OCR_PROOF_MAX_AGE_MS).toISOString();
-  const { data: rows } = await db
-    .from("whatsapp_messages")
-    .select("metadata, sent_at")
-    .eq("thread_id", threadId)
-    .eq("direction", "in")
-    .gte("sent_at", sinceIso)
-    .order("sent_at", { ascending: false })
-    .limit(20);
-
-  const matched = ((rows ?? []) as Array<{ metadata: Record<string, unknown> | null }>).some((row) => {
-    const match = (row.metadata as { ocr_match?: { status?: unknown; booking_code?: unknown } } | null)
-      ?.ocr_match;
-    return !!match && match.status === "matched" && sameCode(match.booking_code, refCode);
-  });
-
-  if (!matched) {
-    return (
-      `Belum ada bukti transfer terverifikasi (OCR cocok) untuk booking ${refCode} dari nomor ini. ` +
-      `Minta tamu mengirim ulang bukti transfer, atau teruskan ke admin untuk verifikasi manual.`
-    );
-  }
-
-  // Pertahanan berlapis: pastikan booking-nya memang milik nomor ini.
-  const owned = await bookingBelongsToPhone(db, refCode, ctx.phone);
-  if (owned !== true) {
-    return `Booking ${refCode.toUpperCase()} tidak terdaftar atas nomor ini.`;
-  }
-
-  return null;
+  // Kanal tamu TIDAK PERNAH boleh mengubah status lewat argumen tool (bisa
+  // dipalsukan lewat prompt). Pencatatan dari bukti transfer dilakukan
+  // deterministik oleh pipeline media (payment-auto-apply) dari hasil OCR.
+  return (
+    `Status pembayaran ${refCode.toUpperCase()} tidak bisa diubah dari chat tamu. ` +
+    `Bukti transfer yang cocok dicatat otomatis oleh sistem; selain itu diteruskan ke staf.`
+  );
 }
 
 function buildInvoiceUrl(refOrId: string, ctx: ToolContext): string {
@@ -162,7 +116,7 @@ export const updatePaymentStatus: ToolHandler = async (
   try {
     const { data: booking, error: bErr } = await (ctx.supabaseAdmin as any)
       .from("bookings")
-      .select("id, reference_code")
+      .select("id, reference_code, payment_status, paid_amount, total_amount")
       .eq("reference_code", code)
       .order("created_at", { ascending: false })
       .limit(1)
@@ -172,6 +126,39 @@ export const updatePaymentStatus: ToolHandler = async (
         ok: false,
         error: `Booking "${refCode}" tidak ditemukan.`,
       });
+    }
+
+    if (ctx.isManager === true) {
+      if (!roleCanUseTool(ctx.managerRole, "update_payment_status")) {
+        return JSON.stringify({ ok: false, error: unauthorizedToolMessage(ctx.managerRole, "update_payment_status") });
+      }
+      const pending = getPendingAction(ctx.phone ?? "");
+      const allowedConfirm = args.confirmed === true && pending?.toolName === "update_payment_status";
+      if (!allowedConfirm) {
+        const preview =
+          `Konfirmasi ubah pembayaran ${booking.reference_code ?? refCode}: ` +
+          `${booking.payment_status ?? "?"} → ${rawStatus}.`;
+        if (ctx.phone) {
+          rememberPendingAction({
+            phone: ctx.phone,
+            toolName: "update_payment_status",
+            args: { ...args, reference_code: code, new_status: rawStatus, confirmed: true },
+            preview,
+          });
+        }
+        return JSON.stringify({
+          ok: false,
+          needs_confirmation: true,
+          action: "update_payment_status",
+          target: {
+            reference_code: booking.reference_code ?? refCode,
+            current_status: booking.payment_status,
+            new_status: rawStatus,
+          },
+          preview,
+          error: preview,
+        });
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -197,6 +184,20 @@ export const updatePaymentStatus: ToolHandler = async (
       })
       .eq("booking_id", booking.id);
 
+    // Pemberitahuan ke tamu HANYA dari kanal manajer (verifikasi oleh orang).
+    // "paid" dari tool ini tidak mengubah paid_amount, jadi notifikasi LUNAS
+    // hanya terkirim bila paid_amount memang sudah menutup total; selain itu
+    // modul notifikasi melewatinya (staf perlu mencatat nominal).
+    let paymentNotice: { status: string; reason?: string } | null = null;
+    if (ctx.isManager === true && booking.payment_status !== rawStatus) {
+      const { notifyPaymentStatusChange } = await import("@/services/payment-status-notice");
+      paymentNotice = await notifyPaymentStatusChange({
+        supabase: ctx.supabaseAdmin as any,
+        bookingId: booking.id,
+        before: { payment_status: booking.payment_status, paid_amount: booking.paid_amount },
+      });
+    }
+
     // Once payment is confirmed paid, release the booking state machine
     // so the guest's next turn is handled normally instead of staying
     // pinned to PAYMENT_PENDING.
@@ -218,6 +219,7 @@ export const updatePaymentStatus: ToolHandler = async (
       new_status: rawStatus,
       status_label: rawStatus === "paid" ? "LUNAS" : rawStatus === "partial" ? "DIBAYAR SEBAGIAN" : "BELUM DIBAYAR",
       invoice_url: buildInvoiceUrl(booking.reference_code ?? booking.id, ctx),
+      guest_notice: paymentNotice,
     });
   } catch (e) {
     const m = e instanceof Error ? e.message : String(e);

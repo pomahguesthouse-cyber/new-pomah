@@ -1,6 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
+import {
+  cashReceivedInPeriod,
+  EXCLUDED_BOOKING_STATUS_FILTER,
+  roomsInBooking,
+  wibCreatedRange,
+} from "@/admin/modules/finance/finance-calc";
 
 /**
  * Laporan keuangan gaya hotel:
@@ -64,22 +70,24 @@ function nightsOf(checkIn: string, checkOut: string): number {
 
 /** Laporan lengkap untuk satu periode. */
 export const getFinanceReport = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => rangeSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { supabase } = context;
     const { from, to } = data;
 
-    // Booking yang berpotensi menyentuh periode: check_out > from dan check_in <= to
-    const [bookingsRes, roomsRes, expensesRes] = await Promise.all([
+    // Booking yang berpotensi menyentuh periode: check_out > from dan check_in <= to.
+    // Batal & kedaluwarsa (belum bayar, auto-expire) bukan pendapatan.
+    const created = wibCreatedRange(from, to);
+    const [bookingsRes, roomsRes, expensesRes, cashRes] = await Promise.all([
       supabase
         .from("bookings")
         .select(
-          "id, reference_code, check_in, check_out, nights, nightly_rate, total_amount, paid_amount, status, source, payment_status, created_at, guests(full_name)",
+          "id, reference_code, check_in, check_out, nights, nightly_rate, total_amount, paid_amount, status, source, payment_status, created_at, guests(full_name), booking_rooms(booking_status)",
         )
         .lte("check_in", to)
         .gt("check_out", from)
-        .neq("status", "cancelled"),
+        .not("status", "in", EXCLUDED_BOOKING_STATUS_FILTER),
       supabase.from("rooms").select("id"),
       supabase
         .from("expenses")
@@ -87,6 +95,13 @@ export const getFinanceReport = createServerFn({ method: "GET" })
         .gte("expense_date", from)
         .lte("expense_date", to)
         .order("expense_date", { ascending: false }),
+      // Kas: booking yang DIBUAT di periode ini, berapa pun tanggal menginapnya.
+      supabase
+        .from("bookings")
+        .select("created_at, paid_amount, status")
+        .gte("created_at", created.gte)
+        .lt("created_at", created.lt)
+        .not("status", "in", EXCLUDED_BOOKING_STATUS_FILTER),
     ]);
 
     const bookings = bookingsRes.data ?? [];
@@ -109,24 +124,19 @@ export const getFinanceReport = createServerFn({ method: "GET" })
     for (const b of bookings) {
       const nights = b.nights && b.nights > 0 ? b.nights : nightsOf(b.check_in, b.check_out);
       const perNight = Number(b.total_amount ?? 0) / nights;
+      const rooms = roomsInBooking((b as { booking_rooms?: Array<{ booking_status?: string | null }> }).booking_rooms);
       for (const d of daysBetween(b.check_in, b.check_out)) {
         if (d === b.check_out) continue; // malam terakhir tidak dihitung
         if (!dailyRevenue.has(d)) continue;
         dailyRevenue.set(d, (dailyRevenue.get(d) ?? 0) + perNight);
-        dailyRoomNights.set(d, (dailyRoomNights.get(d) ?? 0) + 1);
+        dailyRoomNights.set(d, (dailyRoomNights.get(d) ?? 0) + rooms);
         accrualRevenue += perNight;
-        roomNightsSold += 1;
+        roomNightsSold += rooms;
       }
     }
 
-    // ── Kas: uang diterima, diakui pada tanggal booking dibuat ───────────────
-    let cashRevenue = 0;
-    for (const b of bookings) {
-      const createdDate = String(b.created_at ?? "").slice(0, 10);
-      if (createdDate >= from && createdDate <= to) {
-        cashRevenue += Number(b.paid_amount ?? 0);
-      }
-    }
+    // ── Kas: uang diterima, diakui pada tanggal booking dibuat (WIB) ─────────
+    const cashRevenue = cashReceivedInPeriod(cashRes.data ?? [], from, to);
 
     // ── Pengeluaran ──────────────────────────────────────────────────────────
     const expenseByCategory: Record<string, number> = {};
@@ -237,7 +247,7 @@ export const getFinanceReport = createServerFn({ method: "GET" })
 
 /** Daftar pengeluaran untuk tabel admin. */
 export const listExpenses = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => rangeSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { data: rows, error } = await context.supabase
@@ -252,7 +262,7 @@ export const listExpenses = createServerFn({ method: "GET" })
   });
 
 export const createExpense = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => expenseInputSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { data: row, error } = await context.supabase
@@ -265,7 +275,7 @@ export const createExpense = createServerFn({ method: "POST" })
   });
 
 export const updateExpense = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => expenseInputSchema.extend({ id: z.string().min(1) }).parse(d))
   .handler(async ({ data, context }) => {
     const { id, ...patch } = data;
@@ -280,7 +290,7 @@ export const updateExpense = createServerFn({ method: "POST" })
   });
 
 export const deleteExpense = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().min(1) }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("expenses").delete().eq("id", data.id);
@@ -290,7 +300,7 @@ export const deleteExpense = createServerFn({ method: "POST" })
 
 /** Impor massal dari file CSV/Excel yang sudah di-parse di sisi browser. */
 export const importExpenses = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ rows: z.array(expenseInputSchema).min(1).max(1000) }).parse(d))
   .handler(async ({ data, context }) => {
     const payload = data.rows.map((r) => ({ ...r, created_by: context.userId }));

@@ -10,7 +10,9 @@ import { getNotificationLogs } from "@/admin/modules/settings/settings.functions
 export const Route = createFileRoute("/admin/notifications")({
   component: NotificationsPage,
   errorComponent: ({ error }) => (
-    <div className="p-6 text-sm text-red-600">Gagal memuat log: {error.message}</div>
+    <div className="p-6 text-sm text-red-600">
+      Gagal memuat log: {error instanceof Error ? error.message : "Unknown error"}
+    </div>
   ),
   notFoundComponent: () => <div className="p-6">Halaman tidak ditemukan.</div>,
 });
@@ -24,6 +26,7 @@ const EVENT_LABEL: Record<string, { label: string; color: string }> = {
   new_session: { label: "Sesi Baru", color: "bg-indigo-100 text-indigo-700" },
   bot_loop: { label: "Bot Loop", color: "bg-orange-100 text-orange-700" },
   zombie_timeout: { label: "Zombie Worker", color: "bg-rose-100 text-rose-700" },
+  booking_write_failed: { label: "Booking Bot Gagal", color: "bg-red-100 text-red-700" },
 };
 
 function StatusBadge({ status }: { status: string }) {

@@ -6,7 +6,7 @@
  */
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 const STATUS_VALUES = ["pending", "sent", "failed", "superseded"] as const;
 export type BookingFormSendStatus = (typeof STATUS_VALUES)[number];
@@ -41,7 +41,7 @@ const listInput = z
   });
 
 export const listBookingFormSendLogs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => listInput.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -65,7 +65,7 @@ export const listBookingFormSendLogs = createServerFn({ method: "GET" })
 const resendInput = z.object({ logId: z.string().uuid() });
 
 export const resendBookingFormLink = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => resendInput.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     // Otorisasi: hanya admin/manager yang boleh memicu pengiriman ulang.
@@ -87,25 +87,26 @@ export const resendBookingFormLink = createServerFn({ method: "POST" })
       .maybeSingle();
     if (logErr || !log) throw new Error("Log tidak ditemukan.");
 
-    // Resolusi kredensial WhatsApp gateway + base URL dari properti terkait.
-    let waToken: string | null = null;
+    // Base URL dari properti terkait. Kirim WhatsApp lewat Meta Cloud API.
     let baseUrl = "https://pomahguesthouse.com";
     let propertyName = "Pomah Guesthouse";
     if (log.property_id) {
       const { data: prop } = await admin
         .from("properties")
-        .select("name, wpp_token, public_domain")
+        .select("name, public_domain")
         .eq("id", log.property_id)
         .maybeSingle();
       if (prop) {
-        waToken = (prop.wpp_token as string | null) ?? null;
         propertyName = (prop.name as string | undefined) ?? propertyName;
         const domain = prop.public_domain as string | undefined;
         if (domain) baseUrl = domain.startsWith("http") ? domain : `https://${domain}`;
       }
     }
-    if (!waToken) {
-      throw new Error("Properti belum mempunyai token WhatsApp gateway aktif.");
+    const { guestWhatsAppAvailable, sendGuestWhatsApp } = await import(
+      "@/services/guest-whatsapp.service"
+    );
+    if (!guestWhatsAppAvailable()) {
+      throw new Error("WhatsApp tamu belum terkonfigurasi. WhatsApp Business (Meta) belum terhubung.");
     }
 
     // Buat token baru memakai prefill yang sama dengan log lama.
@@ -163,8 +164,7 @@ export const resendBookingFormLink = createServerFn({ method: "POST" })
       .single();
     if (insErr) throw new Error(`Gagal mencatat log baru: ${insErr.message}`);
 
-    const { sendWhatsAppMessage } = await import("@/services/whatsapp.service");
-    const result = await sendWhatsAppMessage(waToken, log.phone, message);
+    const result = await sendGuestWhatsApp(log.phone, message);
 
     const patch: Record<string, unknown> = {
       status: result.ok ? "sent" : "failed",

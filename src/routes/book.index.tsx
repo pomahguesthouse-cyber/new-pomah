@@ -1,5 +1,6 @@
 import { canReserveRooms, getAvailableRoomCount, roomAvailabilityLabel } from "@/lib/public-room-availability";
-import { useEffect, useMemo, useState, useRef } from "react";
+import { Suspense, useEffect, useMemo, useState, useRef } from "react";
+import { FULL_PAYMENT_POLICY_TEXT, requiresFullPayment } from "@/lib/deposit-policy";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -7,8 +8,12 @@ import { toast } from "sonner";
 import { getPublicSiteData, submitCartBooking, checkRoomTypeAvailability } from "@/public/functions/public.functions";
 import { PomahNav, PomahFooter, HeroSlider, type Pb } from "@/public/components/public-shell";
 import { mergeHomepageConfig } from "@/admin/modules/homepage/homepage.config";
+import { canonicalHeadTags, resolveBookH1 } from "@/public/lib/public-seo";
+import { kamarMandiLabel, kamarTidurLabel } from "@/lib/room-layout";
+import { buildStorageImageUrl, heroPreloadLinks } from "@/lib/storage-image";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -18,7 +23,7 @@ import {
   CarouselNext,
   CarouselPrevious,
 } from "@/components/ui/carousel";
-import { DateRangePickerID, addDaysIso as isoAddDays } from "@/components/ui/date-range-picker";
+import { DateRangePickerID } from "@/public/components/lazy-public-widgets";
 import { 
   Users, 
   CalendarDays, 
@@ -62,19 +67,20 @@ export const Route = createFileRoute("/book/")({
     const desc =
       bookingSeo.metaDescription ||
       "Booking kamar di Pomah Guesthouse Semarang secara langsung. Proses mudah, tanpa perantara, dan konfirmasi instan via WhatsApp.";
-    const domain = loaderData?.property?.public_domain || "pomahguesthouse.com";
-    const canonicalUrl = `https://${domain.replace(/^https?:\/\//, "")}/book`;
+    const canonical = canonicalHeadTags("/book");
+    const heroUrl = mergeHomepageConfig(
+      (loaderData?.property as { homepage_config?: unknown } | undefined)?.homepage_config,
+    ).bookingHero.slides?.[0]?.imageUrl;
     return {
       meta: [
         { title },
         { name: "description", content: desc },
         { property: "og:title", content: title },
         { property: "og:description", content: desc },
+        ...canonical.meta,
         ...(bookingSeo.ogImageUrl ? [{ property: "og:image", content: bookingSeo.ogImageUrl }] : []),
       ],
-      links: [
-        { rel: "canonical", href: canonicalUrl }
-      ],
+      links: [...canonical.links, ...heroPreloadLinks(heroUrl)],
     };
   },
   component: BookPage,
@@ -85,6 +91,12 @@ type CartItem = {
   quantity: number;
   extraBeds: number;
 };
+
+function isoAddDays(iso: string, n: number): string {
+  const d = new Date(`${iso}T00:00:00`);
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
 
 function BookPage() {
   const loaderData = Route.useLoaderData();
@@ -106,6 +118,7 @@ function BookPage() {
   const pb: Pb = { isBuilder: false, sel: null, onSelect: () => {} };
   const propertyName = data?.property?.name || "Pomah Guesthouse";
   const logoUrl = data?.property?.logo_url ?? null;
+  const whatsappNumber = String(data?.property?.whatsapp_number || "6285190986169").replace(/\D/g, "");
   const cfg = mergeHomepageConfig((data?.property as any)?.homepage_config);
 
   const [form, setForm] = useState({
@@ -254,13 +267,18 @@ function BookPage() {
       <PomahNav name={propertyName} logo={logoUrl} header={cfg.header} pb={pb} />
 
       {/* Hero Section */}
-      <HeroSlider hero={cfg.bookingHero} fallbackTitle="Pesan kamar dengan mudah" />
+      <HeroSlider
+        hero={cfg.bookingHero}
+        fallbackTitle="Pesan kamar dengan mudah"
+        h1Text={resolveBookH1(cfg.bookingSeo?.h1, cfg.bookingHero.slides?.[0]?.heading)}
+      />
       
       <section className="relative -mt-12 mb-12 z-20">
         <div className="mx-auto max-w-[1440px] px-6">
 
           {/* Search Bar — 1 kolom vertikal */}
           <div className="mt-10 bg-white rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col gap-3 w-full max-w-md mx-auto">
+            <Suspense fallback={<div className="h-14 w-full rounded-xl border border-stone-200 bg-white" />}>
             <DateRangePickerID
               checkIn={form.checkIn || null}
               checkOut={form.checkOut || null}
@@ -298,21 +316,19 @@ function BookPage() {
                 </button>
               }
             />
+            </Suspense>
 
             <div className="w-full flex items-center gap-3 rounded-xl border border-stone-200 bg-white px-4 py-3">
               <Users className="w-5 h-5 text-stone-400 shrink-0" />
               <div className="min-w-0 flex flex-col w-full">
                 <span className="text-[11px] font-semibold text-stone-500 uppercase tracking-wide">Tamu</span>
-                <input
-                  type="number"
+                <NumericInput
                   min={1}
                   max={50}
+                  emptyValue={1}
                   value={form.adults}
-                  onChange={(e) => {
-                    const val = parseInt(e.target.value, 10);
-                    setForm({ ...form, adults: Number.isNaN(val) ? 1 : Math.max(1, Math.min(50, val)) });
-                  }}
-                  className="text-sm font-semibold border-none outline-none focus:ring-0 p-0 text-stone-800 bg-transparent w-full"
+                  onValueChange={(adults) => setForm({ ...form, adults })}
+                  className="h-auto w-full border-none bg-transparent p-0 text-sm font-semibold text-stone-800 shadow-none outline-none focus-visible:ring-0"
                 />
               </div>
             </div>
@@ -365,7 +381,7 @@ function BookPage() {
                           </div>
                           <div className="aspect-[4/3] bg-stone-100 relative overflow-hidden">
                             {room.hero_image_url ? (
-                              <img src={room.hero_image_url} alt={room.name} className="w-full h-full object-cover" />
+                              <img src={buildStorageImageUrl(room.hero_image_url, { width: 640, quality: 60 })} width={640} height={480} alt={room.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                             ) : (
                               <div className="w-full h-full flex items-center justify-center text-stone-300">
                                 <BedDouble className="w-12 h-12" />
@@ -390,11 +406,11 @@ function BookPage() {
                               </div>
                               <div className="flex flex-col items-center gap-2 flex-1 border-r border-stone-100 last:border-r-0 px-1">
                                 <Bath className="w-5 h-5 text-stone-700" strokeWidth={1.5} />
-                                <span className="text-[10px] text-stone-500 text-center">1 K. Mandi</span>
+                                <span className="text-[10px] text-stone-500 text-center">{kamarMandiLabel(room.bathrooms)}</span>
                               </div>
                               <div className="flex flex-col items-center gap-2 flex-1 border-r border-stone-100 last:border-r-0 px-1">
                                 <BedDouble className="w-5 h-5 text-stone-700" strokeWidth={1.5} />
-                                <span className="text-[10px] text-stone-500 text-center">1 K. Tidur</span>
+                                <span className="text-[10px] text-stone-500 text-center">{kamarTidurLabel(room.bedrooms)}</span>
                               </div>
                               <div className="flex flex-col items-center gap-2 flex-1 px-1">
                                 <Users className="w-5 h-5 text-stone-700" strokeWidth={1.5} />
@@ -565,17 +581,13 @@ function BookPage() {
                   </div>
                   <div className="space-y-2">
                     <Label className="text-sm font-medium text-stone-700">Jumlah tamu <span className="text-red-500">*</span></Label>
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={1}
                       max={50}
-                      required
+                      emptyValue={1}
                       className="rounded-xl border-stone-200"
                       value={form.adults}
-                      onChange={e => {
-                        const val = parseInt(e.target.value, 10);
-                        setForm({...form, adults: Number.isNaN(val) ? 1 : Math.max(1, Math.min(50, val))});
-                      }}
+                      onValueChange={(adults) => setForm({ ...form, adults })}
                     />
                   </div>
                 </div>
@@ -604,7 +616,7 @@ function BookPage() {
                   </div>
                 </div>
                 <Button variant="outline" className="shrink-0 rounded-xl bg-white border-stone-200 text-stone-700 hover:bg-stone-50" asChild>
-                  <a href="https://wa.me/6281234567890" target="_blank" rel="noreferrer">
+                  <a href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noreferrer">
                     Chat via WhatsApp
                   </a>
                 </Button>
@@ -673,6 +685,11 @@ function BookPage() {
                     <span className="text-stone-600 font-medium">Total pembayaran</span>
                     <span className="font-serif text-2xl font-semibold text-stone-900">Rp{grandTotal.toLocaleString("id-ID")}</span>
                   </div>
+                  {requiresFullPayment(nights) && (
+                    <p className="-mt-4 mb-6 text-xs text-amber-700">
+                      Mohon diperhatikan: {FULL_PAYMENT_POLICY_TEXT} (tanpa DP).
+                    </p>
+                  )}
                   
                   {hasAvailabilityConflict && (
                     <p role="alert" className="mb-3 text-sm text-red-600">Kamar tidak tersedia dalam jumlah yang dipilih. Periksa kembali pilihan kamar.</p>
@@ -691,7 +708,7 @@ function BookPage() {
                       className="w-full h-12 bg-white border-stone-200 text-stone-700 rounded-xl hover:bg-stone-50 flex items-center justify-center gap-2"
                       asChild
                     >
-                      <a href="https://wa.me/6281234567890" target="_blank" rel="noreferrer">
+                      <a href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noreferrer">
                         <MessageCircle className="w-4 h-4 text-green-600" /> Chat admin via WhatsApp
                       </a>
                     </Button>
@@ -717,7 +734,7 @@ function BookPage() {
       {/* Benefits Section */}
       <section className="bg-white border-t border-stone-200 py-12">
         <div className="max-w-[1440px] mx-auto px-6">
-          <h2 className="font-serif text-2xl font-semibold mb-8 text-center md:text-left">Kenapa memilih New Pomah Guesthouse?</h2>
+          <h2 className="font-serif text-2xl font-semibold mb-8 text-center md:text-left">Kenapa memilih Pomah Guesthouse?</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
             <div className="flex gap-4 p-4 rounded-2xl bg-[#F9F9F7] border border-stone-100">
               <div className="w-12 h-12 bg-white rounded-xl shadow-sm flex items-center justify-center shrink-0">
@@ -762,7 +779,7 @@ function BookPage() {
         </div>
       </section>
 
-      <PomahFooter name={propertyName} property={data?.property ?? null} />
+      <PomahFooter name={propertyName} property={data?.property ?? null} rooms={data?.roomTypes} />
     </div>
   );
 }

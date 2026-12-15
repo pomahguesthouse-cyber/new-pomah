@@ -20,17 +20,26 @@
  */
 
 import { isDateString, nextDay, fmtDateID, todayWIB } from "@/lib/date";
+import { soldOutReplyWithWaitlist } from "@/services/guest-retention.service";
 // Parser tanggal Indonesia dipakai bersama dengan jalur WhatsApp & state
 // machine (audit 7 Agu 2026 — B6). Sebelumnya file ini punya ID_MONTHS +
 // coerceDate sendiri yang TIDAK menaikkan tahun untuk bulan yang sudah lewat
 // ("3 Januari" → 3 Jan tahun ini = tanggal lampau, B2) dan tidak memvalidasi
 // tanggal nyata ("31 Februari" diteruskan mentah ke Postgres).
-import { makeIsoDate, resolveIdDate } from "@/lib/id-date";
+import { formatStayEcho, makeIsoDate, nowForStayParsing, resolveIdDate, resolveRelativeDayRange } from "@/lib/id-date";
 import {
   getDailyRatesForRange,
   resolveRoomNightlyRates,
 } from "@/services/pricing/daily-rate.service";
 import type { ToolContext, ToolHandler } from "./types";
+import { formatOptionalExtraBedOffer } from "@/ai/state-machine/extra-bed-parser";
+import { MAX_STATED_PARTY } from "@/lib/guest-party";
+import { formatAvailabilityForGuestCount } from "@/services/wa-autoreply/availability-formatters";
+import {
+  partyExceedsBookingFlow,
+  partyExceedsLargestRoom,
+  withLargeGroupHandoff,
+} from "@/services/wa-autoreply/large-group-availability";
 
 interface AvailabilityRow {
   room_type_id: string;
@@ -55,6 +64,8 @@ type CombinationRoomPick = {
   jumlah_kamar: number;
   kapasitas_standar: number;
   kapasitas_maksimal: number;
+  // Kapasitas yang benar-benar ditawarkan: standar + extra bed yang dialokasikan & dihargai.
+  kapasitas_ditawarkan: number;
   harga_kamar_per_malam: number;
   extra_bed: number;
   tarif_extra_bed_per_malam: number;
@@ -66,7 +77,10 @@ type RoomCombinationRecommendation = {
   alasan: string;
   total_kamar: number;
   total_kapasitas_standar: number;
+  // Info internal: kapasitas bila SEMUA slot extra bed dipakai. Jangan dikutip ke tamu.
   total_kapasitas_maksimal: number;
+  // Kapasitas sesuai penawaran (standar + extra bed teralokasi).
+  total_kapasitas_ditawarkan: number;
   total_extra_bed: number;
   total_per_malam: number;
   kamar: CombinationRoomPick[];
@@ -91,10 +105,6 @@ function coerceDate(v: unknown, today: string): string | null {
   if (!s) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
 
-  if (/\b(malam ini|nanti malam|hari ini|today)\b/i.test(s)) return today;
-  if (/\b(besok|tomorrow)\b/i.test(s)) return nextDay(today);
-  if (/\blusa\b/i.test(s)) return nextDay(nextDay(today));
-
   // YYYY/MM/DD
   let m = s.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/);
   if (m) {
@@ -108,6 +118,12 @@ function coerceDate(v: unknown, today: string): string | null {
     const [, d, mo, yRaw] = m;
     const year = yRaw.length === 2 ? Number(`20${yRaw}`) : Number(yRaw);
     return makeIsoDate(Number(d), Number(mo), year);
+  }
+
+  const resolved = resolveRelativeDayRange(s, nowForStayParsing(today));
+  if (resolved) {
+    if (resolved.needsConfirm) return null;
+    return resolved.checkIn;
   }
 
   // "8 juni 2026" / "8 jun" / "8 sepember" (typo ditoleransi resolveIdDate)
@@ -144,7 +160,7 @@ function allocateExtraBeds(
   return { extraBedsById, extraBedTotal, ok: remaining <= 0 };
 }
 
-function buildRoomCombinationRecommendations(
+export function buildRoomCombinationRecommendations(
   options: CombinationRoomOption[],
   guestCount: number,
 ): RoomCombinationRecommendation[] {
@@ -187,6 +203,7 @@ function buildRoomCombinationRecommendations(
           kapasitas_standar: pick.quantity * pick.option.kapasitas_tamu,
           kapasitas_maksimal:
             pick.quantity * (pick.option.kapasitas_tamu + pick.option.kapasitas_extra_bed),
+          kapasitas_ditawarkan: pick.quantity * pick.option.kapasitas_tamu + extraBed,
           harga_kamar_per_malam: hargaKamar,
           extra_bed: extraBed,
           tarif_extra_bed_per_malam: pick.option.tarif_extra_bed_per_malam,
@@ -202,6 +219,7 @@ function buildRoomCombinationRecommendations(
         total_kamar: totalKamar,
         total_kapasitas_standar: totalKapasitasStandar,
         total_kapasitas_maksimal: totalKapasitasMaksimal,
+        total_kapasitas_ditawarkan: totalKapasitasStandar + extraBedNeeded,
         total_extra_bed: extraBedNeeded,
         total_per_malam: totalPerMalam,
         kamar,
@@ -314,8 +332,8 @@ export const checkRoomAvailability: ToolHandler = async (
       // (cenderung menyimpulkan "penuh"). Teruskan teks ini apa adanya.
       relay_verbatim: true,
       reply_to_guest:
-        "Mohon maaf Kak, sistem ketersediaan kami sedang tersendat sebentar. " +
-        "Boleh saya cek ulang dalam beberapa saat? 🙏",
+        "Mohon maaf, sistem cek kamar kami sedang lambat 🙏 " +
+        "Kami cek terlebih dahulu ya, Kak, lalu segera kami kabari.",
       instruction_to_agent:
         "Pengecekan ketersediaan GAGAL secara teknis — status kamar TIDAK diketahui. " +
         "JANGAN menyimpulkan kamar penuh atau tersedia. Kirim `reply_to_guest` apa adanya.",
@@ -343,8 +361,8 @@ export const checkRoomAvailability: ToolHandler = async (
     return n;
   })();
 
-  const adults = Math.max(0, Math.min(20, Math.floor(Number(args.adults) || 0)));
-  const children = Math.max(0, Math.min(20, Math.floor(Number(args.children) || 0)));
+  const adults = Math.max(0, Math.min(MAX_STATED_PARTY, Math.floor(Number(args.adults) || 0)));
+  const children = Math.max(0, Math.min(MAX_STATED_PARTY, Math.floor(Number(args.children) || 0)));
   const guestCount = adults + children;
 
   const kamarBase = ctx.rooms.map((r) => {
@@ -362,10 +380,22 @@ export const checkRoomAvailability: ToolHandler = async (
     const kapasitasDefault = Math.max(1, Number(r.capacity ?? 1) || 1);
     const kapasitasExtraBed = Math.max(0, Number(r.extrabed_capacity ?? 0) || 0);
     const kapasitasMaksimal = kapasitasDefault + kapasitasExtraBed;
-    const extraBedDibutuhkan = guestCount > kapasitasDefault
+    const kebutuhanExtraBed = guestCount > kapasitasDefault
       ? Math.max(0, guestCount - kapasitasDefault)
       : 0;
     const melewatiKapasitas = guestCount > 0 && guestCount > kapasitasMaksimal;
+    const extraBedDibutuhkan = melewatiKapasitas
+      ? kebutuhanExtraBed
+      : Math.min(kebutuhanExtraBed, kapasitasExtraBed);
+    // Tarif extra bed juga ikut kalender harga (extrabed_rate per tanggal),
+    // fallback room_types.extrabed_rate. Pakai rata-rata per malam menginap.
+    const extraBedRate = resolved.nightly.length > 0
+      ? Math.round(resolved.nightly.reduce((sum, n) => sum + n.extrabed_rate, 0) / resolved.nightly.length)
+      : Number(r.extrabed_rate ?? 0) || 0;
+    const catatanExtraBed =
+      guestCount > 0 && extraBedDibutuhkan > 0 && !melewatiKapasitas
+        ? formatOptionalExtraBedOffer(extraBedDibutuhkan, extraBedRate)
+        : undefined;
     const memenuhiKapasitasJumlahTamu = guestCount > 0
       ? !melewatiKapasitas && (availableEffective ?? 0) > 0
       : undefined;
@@ -397,7 +427,8 @@ export const checkRoomAvailability: ToolHandler = async (
       total_kamar:     d ? d.total : null,
       kapasitas_tamu:  kapasitasDefault,
       kapasitas_extra_bed: kapasitasExtraBed,
-      tarif_extra_bed_per_malam: Number(r.extrabed_rate ?? 0) || 0,
+      tarif_extra_bed_per_malam: extraBedRate,
+      catatan_extra_bed: catatanExtraBed,
       kapasitas_maksimal_dengan_extra_bed: kapasitasMaksimal,
       memenuhi_kapasitas_jumlah_tamu: memenuhiKapasitasJumlahTamu,
       // Field lama tetap dipakai oleh formatter/agent. Setelah ada jumlah tamu,
@@ -471,6 +502,7 @@ export const checkRoomAvailability: ToolHandler = async (
           harga_per_malam: r.harga_per_malam,
           kapasitas_maksimal_dengan_extra_bed: r.kapasitas_maksimal_dengan_extra_bed,
           extra_bed_dibutuhkan: r.extra_bed_dibutuhkan,
+          catatan_extra_bed: r.catatan_extra_bed,
         }))
     : undefined;
 
@@ -519,7 +551,14 @@ export const checkRoomAvailability: ToolHandler = async (
         kapasitas_tamu: Math.max(1, Math.floor(Number(r.kapasitas_tamu ?? 1))),
         kapasitas_extra_bed: Math.max(0, Math.floor(Number(r.kapasitas_extra_bed ?? 0))),
         tarif_extra_bed_per_malam: Math.max(0, Number(r.tarif_extra_bed_per_malam ?? 0)),
-        harga_per_malam: Math.max(0, Number(r.harga_per_malam ?? 0)),
+        // Rata-rata per malam dari kalender harga (beda per malam → adil
+        // dibandingkan antartipe); fallback ke harga malam pertama.
+        harga_per_malam: Math.max(
+          0,
+          Number(r.malam ?? 0) > 0 && Number(r.total_rate ?? 0) > 0
+            ? Math.round(Number(r.total_rate) / Number(r.malam))
+            : Number(r.harga_per_malam ?? 0),
+        ),
       })),
     guestCount,
   );
@@ -539,19 +578,19 @@ export const checkRoomAvailability: ToolHandler = async (
       ? "insufficient_capacity"
       : "available";
 
-  const periode = `${fmtDateID(checkIn)} – ${fmtDateID(checkOut)}`;
+  const periode = formatStayEcho(checkIn, checkOut);
   const terminalAvailabilityResult = availabilityStatus !== "available";
 
   let replyToGuest: string | undefined;
   let instructionToAgent: string | undefined;
 
   if (availabilityStatus === "sold_out") {
-    replyToGuest =
-      `Maaf Kak, untuk tanggal ${periode} seluruh kamar kami sudah penuh. ` +
-      "Terima kasih sudah menghubungi Pomah Guesthouse 🙏";
+    // Kalimat daftar tunggu juga penanda bagi autoreply untuk mencatat nomor
+    // tamu (tag thread) — lihat guest-retention.service.ts.
+    replyToGuest = soldOutReplyWithWaitlist(periode);
     instructionToAgent =
-      "HASIL FINAL SOLD_OUT. Kirim `reply_to_guest` VERBATIM. " +
-      "JANGAN menawarkan tipe kamar lain, opsi kamar lain, tanggal lain, waitlist, atau pertanyaan lanjutan. " +
+      "HASIL FINAL SOLD_OUT. Kirim `reply_to_guest` VERBATIM (termasuk kalimat daftar tunggu). " +
+      "JANGAN menawarkan tipe kamar lain, opsi kamar lain, tanggal lain, atau pertanyaan lanjutan. " +
       "Tanggal alternatif hanya boleh dicek jika tamu memintanya secara eksplisit pada pesan berikutnya.";
   } else if (availabilityStatus === "insufficient_capacity") {
     const daftar = inventoriTersedia
@@ -565,9 +604,13 @@ export const checkRoomAvailability: ToolHandler = async (
         );
       })
       .join("\n");
+    const largeGroup = partyExceedsLargestRoom(guestCount, ctx.rooms);
+    const capacityLine = largeGroup
+      ? `Saat ini tersedia ${totalKamarTersedia} unit dengan kapasitas maksimal ${totalKapasitasTersedia} orang, termasuk extra bed.`
+      : `Stok saat ini hanya dapat menampung maksimal ${totalKapasitasTersedia} orang, termasuk extra bed.`;
     replyToGuest =
       `Maaf Kak, untuk tanggal ${periode} kamar yang tersedia belum cukup untuk menampung ${guestCount} orang.\n` +
-      `Stok saat ini hanya dapat menampung maksimal ${totalKapasitasTersedia} orang, termasuk extra bed.\n\n` +
+      `${capacityLine}\n\n` +
       `Rinciannya:\n${daftar}\n\n` +
       "Saran saya, cek tanggal alternatif agar tersedia kamar Family atau jumlah kamar yang lebih banyak. " +
       "Kalau tanggalnya fleksibel, kirim 1–2 pilihan tanggal dan saya cek langsung.";
@@ -576,7 +619,38 @@ export const checkRoomAvailability: ToolHandler = async (
       "Kirim `reply_to_guest` VERBATIM. Jangan menawarkan tipe, kombinasi, atau extra bed yang tidak ada di hasil tool. " +
       "Balasan ini boleh mengajak tamu mengirim tanggal alternatif, tetapi JANGAN mengarang tanggal yang tersedia. " +
       "Jika tamu mengirim tanggal baru pada turn berikutnya, panggil ulang check_room_availability.";
+  } else if (
+    availabilityStatus === "available" &&
+    partyExceedsLargestRoom(guestCount, ctx.rooms) &&
+    partyExceedsBookingFlow(guestCount) &&
+    kombinasiKamar.length > 0
+  ) {
+    // Alur booking chat memotong jumlah tamu di 8. Jangan minta LLM menyusun
+    // ulang (itu yang timeout 6 Des 2026) dan jangan mulai booking.
+    const preview = formatAvailabilityForGuestCount(
+      JSON.stringify({
+        periode,
+        availability_status: "available",
+        rekomendasi_kombinasi_kamar: kombinasiKamar,
+        kamar,
+      }),
+      { adults, children, total: guestCount },
+    );
+    if (preview?.reply) {
+      replyToGuest = withLargeGroupHandoff(preview.reply, guestCount);
+      instructionToAgent =
+        "HASIL FINAL ROMBONGAN BESAR. Kirim `reply_to_guest` VERBATIM. " +
+        "JANGAN panggil start_booking_details atau create_booking — pemesanan belum dibuat. " +
+        "Kombinasi dan total sudah dihitung dari stok serta kalender harga. Staf yang mencatat.";
+    }
   }
+
+  const largeGroup = partyExceedsLargestRoom(guestCount, ctx.rooms);
+  const handoffLargeGroup =
+    availabilityStatus === "available" &&
+    largeGroup &&
+    partyExceedsBookingFlow(guestCount) &&
+    !!replyToGuest;
 
   return JSON.stringify({
     check_in:  checkIn,
@@ -601,6 +675,11 @@ export const checkRoomAvailability: ToolHandler = async (
           ? false
           : undefined,
     relay_verbatim: replyToGuest ? true : undefined,
+    large_group_handoff: handoffLargeGroup ? true : undefined,
+    booking_not_created: handoffLargeGroup ? true : undefined,
+    rombongan_besar: largeGroup ? true : undefined,
+    maks_unit: largeGroup ? totalKamarTersedia : undefined,
+    maks_kapasitas: largeGroup ? totalKapasitasTersedia : undefined,
     reply_to_guest: replyToGuest,
     instruction_to_agent: instructionToAgent,
     rekomendasi_tipe_kamar: rekomendasiTipeKamar,
@@ -612,6 +691,10 @@ export const checkRoomAvailability: ToolHandler = async (
     aturan_rekomendasi_tipe_kamar: guestCount > 0
       ? "cocok_untuk_jumlah_tamu=true berarti tipe kamar paling pas untuk jumlah tamu. Gunakan availability_status dan total_kapasitas_tersedia untuk keputusan final lintas beberapa kamar."
       : undefined,
+    aturan_harga:
+      "Harga di sini sudah mengikuti KALENDER HARGA per tanggal (fallback harga dasar bila tanggal tidak diatur). " +
+      "Untuk total menginap pakai total_rate (jumlah harga tiap malam), bukan harga_per_malam × malam. " +
+      "Bila nightly_breakdown ada (harga beda per malam), sebutkan rincian per malamnya. Jangan pakai angka harga lain.",
     kamar,
   });
 };

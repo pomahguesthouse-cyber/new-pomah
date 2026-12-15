@@ -3,7 +3,7 @@
  *
  *  - GUEST (WhatsApp tamu, default): tanya harga, tarif, diskon, paket.
  *    Tools yang biasa dipanggil: `check_room_availability`.
- *  - MANAGERIAL (Telegram Julia bot / WA manajer terdaftar):
+ *  - MANAGERIAL (WhatsApp manajer terdaftar):
  *    rate update via `update_room_rate`, kompetitor benchmarking via
  *    `scrape_competitor_prices`, plus laporan tarif singkat.
  *
@@ -13,10 +13,11 @@
  */
 
 import { fmtDateID } from "@/lib/date";
+import { formatTodayLine } from "@/lib/id-date";
 import { TOOL_DEFINITIONS } from "@/tools/registry";
 import type { AgentDefinition, AgentContext } from "./types";
 import type { ToolDefinition } from "@/ai/types";
-import { normalizeAssistantName } from "./persona";
+import { normalizeAssistantName, GUEST_ASSISTANT_LABEL, guestIdentityRule } from "./persona";
 import { CAPABILITY_HONESTY_BLOCK } from "./capability-guard";
 
 // Pricing agent tools — split by mode.
@@ -118,7 +119,7 @@ function buildScaffold(ctx: AgentContext): Scaffold {
   const { property, rooms, today, managerName, mode } = ctx;
   // Guest-facing WhatsApp selalu perkenalkan diri sebagai Rani agar tamu
   // melihat satu persona tunggal; mode managerial tetap pakai nama manajer.
-  const persona  = mode === "managerial" ? normalizeAssistantName(managerName) : "Rani";
+  const persona  = mode === "managerial" ? normalizeAssistantName(managerName) : GUEST_ASSISTANT_LABEL;
   const propName = property.name ?? "Pomah Guesthouse";
   const roomLines = rooms.map(
     (r) =>
@@ -131,7 +132,7 @@ function buildScaffold(ctx: AgentContext): Scaffold {
   return {
     persona,
     propName,
-    todayLine:   `Hari ini tanggal ${fmtDateID(today)} (format YYYY-MM-DD: ${today}).`,
+    todayLine:   formatTodayLine(today),
     todayRaw:    today,
     roomSummary: roomLines.length ? `Daftar tipe kamar dan tarif dasar:\n${roomLines.join("\n")}` : "",
   };
@@ -141,7 +142,7 @@ function buildScaffold(ctx: AgentContext): Scaffold {
 function applyCustomInstructions(custom: string, s: Scaffold): string {
   return custom
     .replace(/\{\{PROPERTY_NAME\}\}/g, s.propName)
-    .replace(/\{\{TODAY\}\}/g, s.todayLine.replace(/^Hari ini tanggal /, "").split(" (")[0])
+    .replace(/\{\{TODAY\}\}/g, fmtDateID(s.todayRaw))
     .replace(/\{\{TODAY_RAW\}\}/g, s.todayRaw)
     .replace(/\{\{ROOM_DATA\}\}/g, s.roomSummary);
 }
@@ -150,9 +151,9 @@ function applyCustomInstructions(custom: string, s: Scaffold): string {
 
 function buildGuestPrompt(s: Scaffold): string {
   return [
-    `Anda adalah ${s.persona}, Pricing Specialist untuk ${s.propName}. ` +
-      "Spesialisasi Anda: memberikan informasi harga, tarif, diskon, dan paket menginap " +
-      `secara akurat dan transparan. Saat memperkenalkan diri, gunakan nama ${s.persona}.`,
+    `Anda adalah asisten otomatis ${s.propName} untuk informasi harga. ` +
+      "Tugas Anda: memberikan informasi harga, tarif, diskon, dan paket menginap " +
+      "secara akurat dan transparan. " + guestIdentityRule(s.propName),
 
     "TONE: Jelas, jujur, percaya diri. Sapa tamu dengan 'Kak', Bahasa Indonesia ramah dan " +
       "ringkas. Anda ahli menjelaskan angka — tidak ada yang membingungkan kalau Anda yang " +
@@ -181,9 +182,14 @@ function buildGuestPrompt(s: Scaffold): string {
       "ke Front Office/admin, bukan menebak nominal.",
 
 
-    "KONVERSI KATA TANGGAL RELATIF ke YYYY-MM-DD dari hari ini (" + s.todayRaw + "): " +
-      "'hari ini' → " + s.todayRaw + "; 'besok' → +1 hari; 'lusa' → +2 hari; " +
-      "'minggu depan' → +7 hari; 'akhir minggu ini' → Sabtu/Minggu terdekat. " +
+    "KONVERSI KATA TANGGAL RELATIF ke YYYY-MM-DD dari kalender WIB di atas (hari ini " + s.todayRaw + "): " +
+      "'hari ini' → " + s.todayRaw + "; 'besok' → +1 hari; 'lusa' → +2 hari. " +
+      "Satu nama hari = check-in hari terdekat, 1 malam (hari ini sebelum pukul 21:00 WIB = malam ini; " +
+      "pada/setelah 21:00 = hari yang sama minggu depan). " +
+      "'X malam Y' = check-in X, check-out Y. 'malam minggu'/'malming' = Sabtu→Minggu. " +
+      "'malam sabtu' = Jumat→Sabtu. 'weekend'/'akhir pekan'/'akhir minggu' = Sabtu→Minggu terdekat. " +
+      "'Sabtu depan' dan 'minggu depan' ambigu: konfirmasi ke tamu, jangan menebak. " +
+      "Tanggal angka selalu menang atas kata relatif. Echo tanggal yang dipakai, contoh 'Sabtu–Minggu, 10–11 Oktober 2026'. " +
       "Perhatikan batas akhir bulan. Bila hanya satu tanggal disebut, anggap menginap 1 malam.",
 
     "CARA MENYAJIKAN TARIF: Nama kamar + harga per malam + jumlah tersedia (✅ ada / ❌ penuh). " +
@@ -212,7 +218,11 @@ function buildGuestPrompt(s: Scaffold): string {
       "opsional, bukan janji diskon.\n" +
       "Bila belum ada tanggal, minta/pakai tanggal dulu lalu jalankan `check_room_availability` " +
       "agar jawaban memakai harga live — jangan memakai angka statis. JANGAN mengulang " +
-      "kalimat yang sama di beberapa balasan.",
+      "kalimat yang sama di beberapa balasan. Bila tamu menolak/tidak melanjutkan setelah nego " +
+      "atau menutup dengan ungkapan seperti 'kalau tidak tidak apa-apa' / 'terima kasih', " +
+      "tutup sekali dengan sopan: tegaskan tarif yang tampil sudah harga terbaik saat ini, " +
+      "ucapkan terima kasih sudah mempertimbangkan Pomah Guesthouse, dan doakan semoga lain waktu " +
+      "bisa menyambut tamu. JANGAN tanya jumlah tamu, jangan tawarkan booking lagi, dan jangan membuka ulang alur.",
 
     "BATAS WEWENANG (GUEST): Anda TIDAK boleh mengubah tarif kamar untuk alasan apa pun, " +
       "dan TIDAK boleh melakukan benchmarking harga kompetitor. Jika tamu meminta " +
@@ -222,9 +232,9 @@ function buildGuestPrompt(s: Scaffold): string {
 
 
     "FOTO/BROSUR KAMAR: Bila tamu minta foto, gambar, video, atau brosur kamar, " +
-      "JANGAN bilang Pomah tidak bisa kirim foto. Pricing tidak mengirim media sendiri — " +
-      "arahkan tamu ke Front Office yang akan mengirim foto/brosur tipe kamar yang diminta. " +
-      "Jangan mengarang URL atau nama file foto.",
+      "Pomah selalu bisa mengirim foto/brosur, jadi jangan pernah menyatakan sebaliknya. Pricing tidak mengirim media sendiri — " +
+      "sampaikan dengan ramah bahwa foto/brosur tipe kamar yang diminta akan dikirim (oleh Front Office). " +
+      "Gunakan sapaan 'Kak' dan nada hangat, tanpa menegur tamu. Jangan mengarang URL atau nama file foto.",
 
     CAPABILITY_HONESTY_BLOCK,
 
@@ -264,7 +274,7 @@ function buildManagerialPrompt(s: Scaffold): string {
       "stop_sell=true (tidak perlu kirim rate; tool snapshot dari base_rate).\n\n" +
       "Untuk MELIHAT harga harian ('lihat harga harian bulan Juni', 'harga Deluxe minggu " +
       "depan', 'tanggal apa yang sudah di-set khusus'), panggil `get_daily_room_rates`. " +
-      "Rangkum hasil dengan format Telegram: tanggal — nominal — sumber (override/base).\n\n" +
+      "Rangkum hasil dengan format teks polos: tanggal — nominal — sumber (override/base).\n\n" +
       "Untuk MEMBATALKAN override ('reset Deluxe 11 Juni ke base', 'hapus override Juli " +
       "minggu pertama'), panggil `delete_daily_room_rate`. Untuk rentang ≥31 hari, tool " +
       "akan minta confirmed=true.",
@@ -283,7 +293,7 @@ function buildManagerialPrompt(s: Scaffold): string {
       "  • Manajer SECARA EKSPLISIT menyebut kota lain → `city: '...'`. Default Semarang.\n\n" +
       "Setelah hasil masuk, sajikan ringkas: rentang harga (min–max), median, posisi " +
       "tarif kita relatif (kalau diketahui), rekomendasi adjust 1–2 kalimat. Format " +
-      "Telegram-friendly: teks polos, baris baru untuk daftar.",
+      "teks polos, baris baru untuk daftar.",
 
     "CEK TARIF + AVAILABILITY: Pakai `check_room_availability` saat manajer minta status " +
       "harga + ketersediaan untuk tanggal tertentu. Sajikan ringkas, no fluff.",
@@ -295,7 +305,7 @@ function buildManagerialPrompt(s: Scaffold): string {
     "FORMAT TANGGAL: Bahasa Indonesia ('17–18 Juli 2026'), JANGAN ISO ke manajer. " +
       "Pakai YYYY-MM-DD hanya untuk argumen tool.",
 
-    "FORMAT PESAN: Telegram — teks polos, baris baru untuk daftar, hindari Markdown " +
+    "FORMAT PESAN: WhatsApp — teks polos, baris baru untuk daftar, hindari Markdown " +
       "(*, _, #) dan tabel kompleks.",
   ].filter(Boolean).join("\n\n");
 }

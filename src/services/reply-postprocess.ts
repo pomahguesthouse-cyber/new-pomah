@@ -1,4 +1,12 @@
+import { enforceRoomSharingPolicyReply } from "@/services/room-sharing-policy";
 import { sanitizeGuestFacingRoleDisclosure } from "@/services/wa-autoreply/guest-role-disclosure";
+import {
+  GUEST_BROCHURE_WORD_RE,
+  GUEST_PHOTO_WORD_RE,
+  isGuestMediaExcluded,
+  isRoomLookAsk,
+  normalizeGuestMediaText,
+} from "@/lib/guest-media-request";
 
 /**
  * Reply post-processing utilities — shared between the WhatsApp autoreply
@@ -55,7 +63,8 @@ const BROCHURE_REQUEST_PATTERNS: RegExp[] = [
   // they say "liat contoh kamarnya", "tunjukin kamar", "ada kamar yang bisa
   // dilihat?". Catch those so the brochure attaches instead of the agent
   // promising to "kirim brosur" with nothing actually attached.
-  /\b(lihat|liat|liyat|tunjuk(?:kan|in)?|tunjuin|kirim(?:in|kan)?|minta)\b.*\b(contoh\s+)?(kamar|tipe|room)(?:nya|nya)?\b/i,
+  /\b(?:me)?(lihat|liat|liyat)(?:in|kan)?\b.*\b(contoh\s+)?(kamar|tipe|room)(?:nya|nya)?\b/i,
+  /\b(tunjuk(?:kan|in)?|menunjukkan|tunjuin|kirim(?:in|kan)?|minta)\b.*\b(contoh\s+)?(kamar|tipe|room)(?:nya|nya)?\b/i,
   /\bcontoh(?:nya)?\b.*\b(kamar|tipe|room|penginapan)(?:nya)?\b/i,
   /\b(kamar|tipe|room)(?:nya)?\b.*\bcontoh(?:nya)?\b/i,
 ];
@@ -80,7 +89,10 @@ function llmPromisedBrochure(reply: string): boolean {
 }
 
 export function isBrochureRequest(text: string): boolean {
-  return BROCHURE_REQUEST_PATTERNS.some((p) => p.test(text));
+  const n = normalizeGuestMediaText(text ?? "");
+  if (isGuestMediaExcluded(n)) return false;
+  if (GUEST_PHOTO_WORD_RE.test(n) || GUEST_BROCHURE_WORD_RE.test(n) || isRoomLookAsk(n)) return true;
+  return BROCHURE_REQUEST_PATTERNS.some((p) => p.test(n));
 }
 
 const BROCHURE_DENIAL_PATTERNS: RegExp[] = [
@@ -157,6 +169,173 @@ export function stripMediaCapabilityDenial(reply: string): { text: string; strip
   return { text, stripped };
 }
 
+export interface MediaDelivery {
+  brochureSent: boolean;
+  photoRoomsSent: string[];
+  photoRoomsFailed: string[];
+  anyMediaFailed: boolean;
+  genericPhotoSent: boolean;
+}
+
+export function emptyMediaDelivery(): MediaDelivery {
+  return {
+    brochureSent: false,
+    photoRoomsSent: [],
+    photoRoomsFailed: [],
+    anyMediaFailed: false,
+    genericPhotoSent: false,
+  };
+}
+
+/** Catat hasil tool foto/tur supaya klaim di balasan bisa dicek. */
+export function noteMediaToolResult(delivery: MediaDelivery, toolName: string, output: string): void {
+  if (toolName !== "send_room_photos" && toolName !== "send_room_tour") return;
+  let parsed: {
+    ok?: boolean;
+    results?: Array<{ room?: string; sent?: number; failed?: number; skipped?: boolean }>;
+  } | null = null;
+  try {
+    parsed = JSON.parse(output);
+  } catch {
+    return;
+  }
+  if (!parsed) return;
+  if (parsed.ok === false) delivery.anyMediaFailed = true;
+  const results = Array.isArray(parsed.results) ? parsed.results : [];
+  for (const row of results) {
+    const room = typeof row?.room === "string" ? row.room.trim() : "";
+    const sent = Number(row?.sent ?? 0);
+    const failed = Number(row?.failed ?? 0);
+    if (room && (sent > 0 || row?.skipped)) delivery.photoRoomsSent.push(room);
+    if (failed > 0) {
+      delivery.anyMediaFailed = true;
+      if (room) delivery.photoRoomsFailed.push(room);
+    }
+  }
+  if (parsed.ok === true && (results.length === 0 || results.some((r) => Number(r?.sent ?? 0) > 0))) {
+    delivery.genericPhotoSent = true;
+  }
+}
+
+const ROOM_CLAIM_RE =
+  /\b(family\s+suite(?:\s+\d+)?|family\s+room\s+\d+|grand\s+deluxe|junior\s+suite|deluxe|single|superior|twin|standard|standar)\b/i;
+
+function claimedRoom(sentence: string): string | null {
+  const hit = sentence.match(ROOM_CLAIM_RE);
+  return hit?.[1] ?? null;
+}
+
+function roomListed(name: string, list: string[]): boolean {
+  const n = name.toLowerCase().replace(/\s+/g, " ").trim();
+  return list.some((room) => {
+    const r = room.toLowerCase().replace(/\s+/g, " ").trim();
+    return r === n || r.includes(n) || n.includes(r);
+  });
+}
+
+function claimsTechnicalFailure(sentence: string): boolean {
+  return (
+    /\bkendala\s+teknis\b/i.test(sentence) ||
+    /\b(foto|gambar|brosur)\w*\b[\s\S]{0,60}\b(gagal dikirim|tidak terkirim|belum bisa dikirim)\b/i.test(sentence)
+  );
+}
+
+/**
+ * Janji kirim media di turn ini ("foto kamarnya langsung kami kirimkan ya",
+ * "brosurnya segera saya kirim"). Insiden Azairul 16 Okt 2026 23:03: brosur
+ * sudah dikirim fast path satu menit sebelumnya, lalu balasan AI turn
+ * berikutnya menjanjikan foto lagi → tamu menerima teks dobel.
+ */
+function promisesMedia(sentence: string): boolean {
+  return (
+    /\b(foto|gambar|brosur|katalog)\w*\b[\s\S]{0,60}\b(?:langsung|segera|akan|nanti|sebentar\s+lagi)\s+(?:(?:kami|saya|rani|aku|kita)\s+)?(?:kirim(?:kan)?|dikirim(?:kan)?)\b/i.test(sentence) ||
+    /\b(?:langsung|segera|akan|nanti)\s+(?:(?:kami|saya|rani|aku|kita)\s+)?kirim(?:kan)?\b[\s\S]{0,40}\b(foto|gambar|brosur|katalog)\w*/i.test(sentence) ||
+    /\b(foto|gambar|brosur)\w*\s+(?:langsung\s+)?(?:kami|saya|rani)\s+kirim(?:kan)?\s+(?:ya|yaa|ya\s+kak)\b/i.test(sentence)
+  );
+}
+
+/** "Sambil menunggu fotonya, Kak, ..." — buang pembuka yang menyiratkan media akan datang. */
+const WAITING_FOR_MEDIA_PREFIX_RE = /^sambil\s+menunggu\s+(?:foto|gambar|brosur)\w*\s*,?\s*(?:kak\s*,?\s*)?/i;
+
+function claimsMediaSent(sentence: string): boolean {
+  return (
+    /\b(foto|gambar|brosur|katalog)\w*\b[\s\S]{0,80}\b(sudah\s+(?:(?:kami|saya|rani|aku)\s+)?(?:kirim(?:kan)?|dikirim(?:kan)?)|telah\s+(?:(?:kami|saya|rani)\s+)?(?:kirim(?:kan)?|dikirim(?:kan)?)|terkirim)\b/i.test(
+      sentence,
+    ) ||
+    /\b(sudah\s+(?:(?:kami|saya|rani|aku)\s+)?kirim(?:kan)?|(?:kami|saya|rani|aku|kita)\s+(?:sudah\s+)?kirim(?:kan)?)\b[\s\S]{0,60}\b(foto|gambar|brosur|katalog)\w*/i.test(
+      sentence,
+    )
+  );
+}
+
+/**
+ * Buang klaim "foto sudah terkirim" / "kendala teknis" yang tidak didukung
+ * hasil kirim di turn ini. Contoh insiden: pesan panjang minta "foto kamar
+ * terbaru", model mengarang Family Suite terkirim dan Family Room 222 gagal.
+ */
+/** True bila balasan mengklaim media terkirim padahal belum ada pengiriman di turn ini. */
+export function hasUnverifiedMediaClaim(reply: string, delivery: MediaDelivery): boolean {
+  const source = (reply ?? "").trim();
+  return !!source && guardUnverifiedMediaClaims(source, delivery) !== source;
+}
+
+export function guardUnverifiedMediaClaims(reply: string, delivery: MediaDelivery): string {
+  const source = (reply ?? "").trim();
+  if (!source) return source;
+  const parts = source
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of parts) {
+    if (claimsTechnicalFailure(sentence)) {
+      const room = claimedRoom(sentence);
+      const allowed = room
+        ? roomListed(room, delivery.photoRoomsFailed)
+        : delivery.anyMediaFailed;
+      if (!allowed) {
+        stripped = true;
+        continue;
+      }
+    }
+    let current = sentence;
+    if (WAITING_FOR_MEDIA_PREFIX_RE.test(current) && !delivery.brochureSent && !delivery.genericPhotoSent && delivery.photoRoomsSent.length === 0) {
+      const rest = current.replace(WAITING_FOR_MEDIA_PREFIX_RE, "").trim();
+      stripped = true;
+      if (!rest) continue;
+      current = rest.charAt(0).toUpperCase() + rest.slice(1);
+    }
+    if (claimsMediaSent(current) || promisesMedia(current)) {
+      const sentence = current;
+      const room = claimedRoom(sentence);
+      if (room) {
+        if (!roomListed(room, delivery.photoRoomsSent)) {
+          stripped = true;
+          continue;
+        }
+      } else if (/\b(?:brosur|katalog)\b/i.test(sentence)) {
+        if (!delivery.brochureSent) {
+          stripped = true;
+          continue;
+        }
+      } else if (!delivery.genericPhotoSent && delivery.photoRoomsSent.length === 0 && !delivery.brochureSent) {
+        stripped = true;
+        continue;
+      }
+    }
+    kept.push(current);
+  }
+  if (!stripped) return source;
+  if (kept.length === 0) {
+    if (delivery.brochureSent) {
+      return "Brosurnya sudah kami kirim di atas ya, Kak. Kalau ada pertanyaan lain, kami bantu.";
+    }
+    return "Baik Kak, saya bantu lanjut ya. Kalau ada yang ingin ditanyakan lagi, silakan ditulis.";
+  }
+  return kept.join(" ").replace(/[ \t]{2,}/g, " ").trim();
+}
+
 export interface BrosurFile {
   name: string;
   url: string;
@@ -183,8 +362,8 @@ export function normalizeBrochureReply(
 
   const fileText = attachmentName.trim() ? ` (${attachmentName.trim()})` : "";
   return (
-    `Baik Kak, berikut saya kirimkan brosur kamar Pomah Guesthouse${fileText} ya.\n\n` +
-    "Silakan dibuka PDF-nya. Kalau ingin saya bantu pilih kamar, sebutkan tanggal menginap dan jumlah tamunya."
+    `Dengan senang hati, Kak 😊 Ini brosur kamar Pomah Guesthouse${fileText}.\n\n` +
+    "Kalau sudah ada rencana, kabari tanggal menginap dan jumlah tamunya ya, nanti kami bantu pilihkan kamar."
   );
 }
 
@@ -292,12 +471,17 @@ export function sanitizeForbiddenPhrases(reply: string): string {
  *   - Strip internal agent role disclosures from guest-facing replies.
  *   - Collapse trailing-whitespace lines and triple+ newlines.
  */
-export function cleanReplyBody(reply: string, attachedPdfUrl?: string): string {
+export function cleanReplyBody(
+  reply: string,
+  attachedPdfUrl?: string,
+  guestMessage?: string,
+): string {
   let out = reply;
   if (attachedPdfUrl) out = out.replace(attachedPdfUrl, "");
   out = stripMediaCapabilityDenial(out).text;
   out = sanitizeForbiddenPhrases(out);
   out = sanitizeGuestFacingRoleDisclosure(out);
+  out = enforceRoomSharingPolicyReply(out, guestMessage);
   return out
     .replace(/https?:\/\/\S+\.(?:jpe?g|png|webp|gif)(?:\?\S*)?/gi, "")
     .replace(/[ \t]+\n/g, "\n")

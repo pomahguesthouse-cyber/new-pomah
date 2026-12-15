@@ -14,6 +14,61 @@ export type Database = {
   }
   public: {
     Tables: {
+      _bak_alertwa_20261207_notification_logs: {
+        Row: {
+          attachment_url: string | null
+          attempts: number | null
+          channel: string | null
+          created_at: string | null
+          dedupe_key: string | null
+          error: string | null
+          event_type: string | null
+          id: string | null
+          message: string | null
+          provider_message_id: string | null
+          recipient_phone: string | null
+          recipient_role: string | null
+          related_id: string | null
+          sent_at: string | null
+          status: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          attachment_url?: string | null
+          attempts?: number | null
+          channel?: string | null
+          created_at?: string | null
+          dedupe_key?: string | null
+          error?: string | null
+          event_type?: string | null
+          id?: string | null
+          message?: string | null
+          provider_message_id?: string | null
+          recipient_phone?: string | null
+          recipient_role?: string | null
+          related_id?: string | null
+          sent_at?: string | null
+          status?: string | null
+        }
+        Update: {
+          attachment_url?: string | null
+          attempts?: number | null
+          channel?: string | null
+          created_at?: string | null
+          dedupe_key?: string | null
+          error?: string | null
+          event_type?: string | null
+          id?: string | null
+          message?: string | null
+          provider_message_id?: string | null
+          recipient_phone?: string | null
+          recipient_role?: string | null
+          related_id?: string | null
+          sent_at?: string | null
+          status?: string | null
+        }
+        Relationships: []
+      }
       ai_conversation_logs: {
         Row: {
           ai_response: string
@@ -32,11 +87,12 @@ export type Database = {
           used: boolean
           user_message: string | null
         }
+        ComputedFields: never
         Insert: {
           ai_response: string
           correction?: string | null
           created_at?: string
-          effective_answer?: string | null
+          effective_answer?: never
           embedding?: string | null
           embedding_updated_at?: string | null
           id?: string
@@ -53,7 +109,7 @@ export type Database = {
           ai_response?: string
           correction?: string | null
           created_at?: string
-          effective_answer?: string | null
+          effective_answer?: never
           embedding?: string | null
           embedding_updated_at?: string | null
           id?: string
@@ -76,6 +132,7 @@ export type Database = {
           patterns: string[]
           weight: number
         }
+        ComputedFields: never
         Insert: {
           category: string
           created_at?: string | null
@@ -106,6 +163,7 @@ export type Database = {
           resolved: boolean
           thread_id: string | null
         }
+        ComputedFields: never
         Insert: {
           agent_key: string
           attempt: number
@@ -149,70 +207,57 @@ export type Database = {
           },
         ]
       }
-      ai_suggestions: {
+      booking_drafts: {
         Row: {
-          action_payload: Json | null
-          body: string
+          booking_code: string | null
+          check_in: string | null
+          check_out: string | null
           created_at: string
+          guest_name: string | null
           id: string
-          kind: string
-          status: Database["public"]["Enums"]["suggestion_status"]
-          title: string
+          idempotency_key: string
+          last_error: string | null
+          payload: NonNullable<Json>
+          phone: string
+          quoted_total: number | null
+          room_type: string | null
+          status: string
+          updated_at: string
         }
+        ComputedFields: never
         Insert: {
-          action_payload?: Json | null
-          body: string
+          booking_code?: string | null
+          check_in?: string | null
+          check_out?: string | null
           created_at?: string
+          guest_name?: string | null
           id?: string
-          kind: string
-          status?: Database["public"]["Enums"]["suggestion_status"]
-          title: string
+          idempotency_key: string
+          last_error?: string | null
+          payload?: NonNullable<Json>
+          phone: string
+          quoted_total?: number | null
+          room_type?: string | null
+          status?: string
+          updated_at?: string
         }
         Update: {
-          action_payload?: Json | null
-          body?: string
+          booking_code?: string | null
+          check_in?: string | null
+          check_out?: string | null
           created_at?: string
+          guest_name?: string | null
           id?: string
-          kind?: string
-          status?: Database["public"]["Enums"]["suggestion_status"]
-          title?: string
+          idempotency_key?: string
+          last_error?: string | null
+          payload?: NonNullable<Json>
+          phone?: string
+          quoted_total?: number | null
+          room_type?: string | null
+          status?: string
+          updated_at?: string
         }
         Relationships: []
-      }
-      booking_events: {
-        Row: {
-          actor_id: string | null
-          booking_id: string
-          created_at: string
-          id: string
-          payload: Json | null
-          type: string
-        }
-        Insert: {
-          actor_id?: string | null
-          booking_id: string
-          created_at?: string
-          id?: string
-          payload?: Json | null
-          type: string
-        }
-        Update: {
-          actor_id?: string | null
-          booking_id?: string
-          created_at?: string
-          id?: string
-          payload?: Json | null
-          type?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "booking_events_booking_id_fkey"
-            columns: ["booking_id"]
-            isOneToOne: false
-            referencedRelation: "bookings"
-            referencedColumns: ["id"]
-          },
-        ]
       }
       booking_form_send_logs: {
         Row: {
@@ -223,7 +268,7 @@ export type Database = {
           created_at: string
           failure_reason: string | null
           id: string
-          metadata: Json
+          metadata: NonNullable<Json>
           phone: string
           property_id: string | null
           room_type_name: string | null
@@ -234,6 +279,7 @@ export type Database = {
           updated_at: string
           url: string
         }
+        ComputedFields: never
         Insert: {
           attempts?: number
           booking_id?: string | null
@@ -242,7 +288,7 @@ export type Database = {
           created_at?: string
           failure_reason?: string | null
           id?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           phone: string
           property_id?: string | null
           room_type_name?: string | null
@@ -261,7 +307,7 @@ export type Database = {
           created_at?: string
           failure_reason?: string | null
           id?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           phone?: string
           property_id?: string | null
           room_type_name?: string | null
@@ -295,7 +341,7 @@ export type Database = {
           expires_at: string
           id: string
           phone: string
-          prefill_data: Json
+          prefill_data: NonNullable<Json>
           property_id: string | null
           reminder_sent_at: string | null
           status: string
@@ -305,12 +351,13 @@ export type Database = {
           token: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           expires_at?: string
           id?: string
           phone: string
-          prefill_data?: Json
+          prefill_data?: NonNullable<Json>
           property_id?: string | null
           reminder_sent_at?: string | null
           status?: string
@@ -325,7 +372,7 @@ export type Database = {
           expires_at?: string
           id?: string
           phone?: string
-          prefill_data?: Json
+          prefill_data?: NonNullable<Json>
           property_id?: string | null
           reminder_sent_at?: string | null
           status?: string
@@ -359,6 +406,7 @@ export type Database = {
           room_id: string | null
           room_type_id: string
         }
+        ComputedFields: never
         Insert: {
           booking_id: string
           booking_status?: string | null
@@ -438,6 +486,7 @@ export type Database = {
           total_amount: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           adults?: number
           check_in: string
@@ -536,6 +585,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           channel: string
           fallback_enabled?: boolean
@@ -577,6 +627,7 @@ export type Database = {
           updated_at: string | null
           user_message: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           embedding?: string | null
@@ -615,6 +666,60 @@ export type Database = {
         }
         Relationships: []
       }
+      chatbot_training_suggestions: {
+        Row: {
+          created_at: string
+          dedupe_key: string
+          flags: string[]
+          guest_question: string
+          id: string
+          reviewed_at: string | null
+          reviewed_by: string | null
+          source_message_id: string
+          staff_answer: string
+          status: string
+          thread_id: string | null
+          training_example_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          dedupe_key: string
+          flags?: string[]
+          guest_question: string
+          id?: string
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          source_message_id: string
+          staff_answer: string
+          status?: string
+          thread_id?: string | null
+          training_example_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          dedupe_key?: string
+          flags?: string[]
+          guest_question?: string
+          id?: string
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          source_message_id?: string
+          staff_answer?: string
+          status?: string
+          thread_id?: string | null
+          training_example_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "chatbot_training_suggestions_thread_id_fkey"
+            columns: ["thread_id"]
+            isOneToOne: false
+            referencedRelation: "whatsapp_threads"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       competitor_prices: {
         Row: {
           city: string
@@ -631,6 +736,7 @@ export type Database = {
           source_url: string | null
           star_rating: number | null
         }
+        ComputedFields: never
         Insert: {
           city?: string
           created_at?: string
@@ -677,6 +783,7 @@ export type Database = {
           prev_total: number | null
           property_id: string
         }
+        ComputedFields: never
         Insert: {
           actor?: string | null
           created_at?: string
@@ -713,6 +820,34 @@ export type Database = {
           },
         ]
       }
+      device_tokens: {
+        Row: {
+          created_at: string
+          id: string
+          platform: string
+          token: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          platform: string
+          token: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          platform?: string
+          token?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       expenses: {
         Row: {
           amount: number
@@ -728,6 +863,7 @@ export type Database = {
           updated_at: string
           vendor: string | null
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           category?: string
@@ -769,11 +905,13 @@ export type Database = {
           image_url: string | null
           is_published: boolean
           location_text: string | null
+          meta_description: string | null
           rating: number | null
           sort_order: number
           title: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           badge?: string | null
           category: string
@@ -784,6 +922,7 @@ export type Database = {
           image_url?: string | null
           is_published?: boolean
           location_text?: string | null
+          meta_description?: string | null
           rating?: number | null
           sort_order?: number
           title: string
@@ -799,6 +938,7 @@ export type Database = {
           image_url?: string | null
           is_published?: boolean
           location_text?: string | null
+          meta_description?: string | null
           rating?: number | null
           sort_order?: number
           title?: string
@@ -823,6 +963,7 @@ export type Database = {
           thread_id: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           assigned_to?: string | null
           booking_id?: string | null
@@ -881,7 +1022,7 @@ export type Database = {
           next_action: string | null
           payment_status: string | null
           preference_notes: string | null
-          raw_summary: Json
+          raw_summary: NonNullable<Json>
           room_type: string | null
           source_channel: string | null
           special_requests: string | null
@@ -889,6 +1030,7 @@ export type Database = {
           unresolved_question: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           adults?: number | null
           booking_status?: string | null
@@ -912,7 +1054,7 @@ export type Database = {
           next_action?: string | null
           payment_status?: string | null
           preference_notes?: string | null
-          raw_summary?: Json
+          raw_summary?: NonNullable<Json>
           room_type?: string | null
           source_channel?: string | null
           special_requests?: string | null
@@ -943,7 +1085,7 @@ export type Database = {
           next_action?: string | null
           payment_status?: string | null
           preference_notes?: string | null
-          raw_summary?: Json
+          raw_summary?: NonNullable<Json>
           room_type?: string | null
           source_channel?: string | null
           special_requests?: string | null
@@ -984,6 +1126,7 @@ export type Database = {
           updated_at: string
           whatsapp_id: string | null
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           country?: string | null
@@ -1042,7 +1185,7 @@ export type Database = {
         Row: {
           assigned_to: string | null
           booking_code: string | null
-          booking_context: Json
+          booking_context: NonNullable<Json>
           booking_summary: string
           created_at: string
           frustration_kind: string
@@ -1056,10 +1199,11 @@ export type Database = {
           trigger_message: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           assigned_to?: string | null
           booking_code?: string | null
-          booking_context?: Json
+          booking_context?: NonNullable<Json>
           booking_summary?: string
           created_at?: string
           frustration_kind: string
@@ -1076,7 +1220,7 @@ export type Database = {
         Update: {
           assigned_to?: string | null
           booking_code?: string | null
-          booking_context?: Json
+          booking_context?: NonNullable<Json>
           booking_summary?: string
           created_at?: string
           frustration_kind?: string
@@ -1104,6 +1248,7 @@ export type Database = {
           regenerated_at: string | null
           wa_sent_at: string | null
         }
+        ComputedFields: never
         Insert: {
           booking_id: string
           created_at?: string
@@ -1136,107 +1281,13 @@ export type Database = {
           },
         ]
       }
-      landing_page_versions: {
-        Row: {
-          content: Json
-          created_at: string
-          created_by: string | null
-          id: string
-          label: string | null
-          page_id: string
-          version_number: number
-        }
-        Insert: {
-          content: Json
-          created_at?: string
-          created_by?: string | null
-          id?: string
-          label?: string | null
-          page_id: string
-          version_number: number
-        }
-        Update: {
-          content?: Json
-          created_at?: string
-          created_by?: string | null
-          id?: string
-          label?: string | null
-          page_id?: string
-          version_number?: number
-        }
-        Relationships: [
-          {
-            foreignKeyName: "landing_page_versions_page_id_fkey"
-            columns: ["page_id"]
-            isOneToOne: false
-            referencedRelation: "landing_pages"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      landing_pages: {
-        Row: {
-          canonical_url: string | null
-          content: Json
-          created_at: string
-          created_by: string | null
-          id: string
-          noindex: boolean
-          og_image_url: string | null
-          published_at: string | null
-          published_content: Json | null
-          seo_description: string | null
-          seo_title: string | null
-          slug: string
-          status: string
-          tags: string[]
-          title: string
-          updated_at: string
-        }
-        Insert: {
-          canonical_url?: string | null
-          content?: Json
-          created_at?: string
-          created_by?: string | null
-          id?: string
-          noindex?: boolean
-          og_image_url?: string | null
-          published_at?: string | null
-          published_content?: Json | null
-          seo_description?: string | null
-          seo_title?: string | null
-          slug: string
-          status?: string
-          tags?: string[]
-          title: string
-          updated_at?: string
-        }
-        Update: {
-          canonical_url?: string | null
-          content?: Json
-          created_at?: string
-          created_by?: string | null
-          id?: string
-          noindex?: boolean
-          og_image_url?: string | null
-          published_at?: string | null
-          published_content?: Json | null
-          seo_description?: string | null
-          seo_title?: string | null
-          slug?: string
-          status?: string
-          tags?: string[]
-          title?: string
-          updated_at?: string
-        }
-        Relationships: []
-      }
       manager_test_modes: {
         Row: {
           guest_mode: boolean
           phone: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           guest_mode?: boolean
           phone: string
@@ -1256,6 +1307,7 @@ export type Database = {
           name: string
           parent_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1289,12 +1341,14 @@ export type Database = {
           event_type: string
           id: string
           message: string
+          provider_message_id: string | null
           recipient_phone: string
           recipient_role: string | null
           related_id: string | null
           sent_at: string | null
           status: string
         }
+        ComputedFields: never
         Insert: {
           attachment_url?: string | null
           attempts?: number
@@ -1305,6 +1359,7 @@ export type Database = {
           event_type: string
           id?: string
           message: string
+          provider_message_id?: string | null
           recipient_phone: string
           recipient_role?: string | null
           related_id?: string | null
@@ -1321,6 +1376,7 @@ export type Database = {
           event_type?: string
           id?: string
           message?: string
+          provider_message_id?: string | null
           recipient_phone?: string
           recipient_role?: string | null
           related_id?: string | null
@@ -1331,23 +1387,24 @@ export type Database = {
       }
       page_elements: {
         Row: {
-          content: Json
+          content: NonNullable<Json>
           created_at: string
-          desktop_style: Json
+          desktop_style: NonNullable<Json>
           id: string
-          mobile_style: Json
+          mobile_style: NonNullable<Json>
           page_id: string
           section_id: string
           sort_order: number
           type: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
-          content?: Json
+          content?: NonNullable<Json>
           created_at?: string
-          desktop_style?: Json
+          desktop_style?: NonNullable<Json>
           id?: string
-          mobile_style?: Json
+          mobile_style?: NonNullable<Json>
           page_id: string
           section_id: string
           sort_order?: number
@@ -1355,11 +1412,11 @@ export type Database = {
           updated_at?: string
         }
         Update: {
-          content?: Json
+          content?: NonNullable<Json>
           created_at?: string
-          desktop_style?: Json
+          desktop_style?: NonNullable<Json>
           id?: string
-          mobile_style?: Json
+          mobile_style?: NonNullable<Json>
           page_id?: string
           section_id?: string
           sort_order?: number
@@ -1386,21 +1443,22 @@ export type Database = {
       page_sections: {
         Row: {
           created_at: string
-          desktop_config: Json
+          desktop_config: NonNullable<Json>
           id: string
           is_mobile_custom: boolean
-          mobile_config: Json
+          mobile_config: NonNullable<Json>
           page_id: string
           sort_order: number
           type: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
-          desktop_config?: Json
+          desktop_config?: NonNullable<Json>
           id?: string
           is_mobile_custom?: boolean
-          mobile_config?: Json
+          mobile_config?: NonNullable<Json>
           page_id: string
           sort_order?: number
           type: string
@@ -1408,10 +1466,10 @@ export type Database = {
         }
         Update: {
           created_at?: string
-          desktop_config?: Json
+          desktop_config?: NonNullable<Json>
           id?: string
           is_mobile_custom?: boolean
-          mobile_config?: Json
+          mobile_config?: NonNullable<Json>
           page_id?: string
           sort_order?: number
           type?: string
@@ -1427,6 +1485,132 @@ export type Database = {
           },
         ]
       }
+      payment_applications: {
+        Row: {
+          amount: number
+          booking_id: string
+          created_at: string
+          id: string
+          kind: string
+          notice_attempts: number
+          notice_claim_token: string | null
+          notice_error: string | null
+          notice_lease_until: string | null
+          notice_sent_at: string | null
+          notice_status: string
+          paid_after: number
+          paid_before: number
+          received_amount: number
+          reference_no: string
+          reference_norm: string
+          source: string
+          source_message_id: string
+          status_after: string
+          status_before: string
+          transfer_fee: number
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          booking_id: string
+          created_at?: string
+          id?: string
+          kind: string
+          notice_attempts?: number
+          notice_claim_token?: string | null
+          notice_error?: string | null
+          notice_lease_until?: string | null
+          notice_sent_at?: string | null
+          notice_status?: string
+          paid_after: number
+          paid_before: number
+          received_amount: number
+          reference_no: string
+          reference_norm: string
+          source?: string
+          source_message_id: string
+          status_after: string
+          status_before: string
+          transfer_fee?: number
+        }
+        Update: {
+          amount?: number
+          booking_id?: string
+          created_at?: string
+          id?: string
+          kind?: string
+          notice_attempts?: number
+          notice_claim_token?: string | null
+          notice_error?: string | null
+          notice_lease_until?: string | null
+          notice_sent_at?: string | null
+          notice_status?: string
+          paid_after?: number
+          paid_before?: number
+          received_amount?: number
+          reference_no?: string
+          reference_norm?: string
+          source?: string
+          source_message_id?: string
+          status_after?: string
+          status_before?: string
+          transfer_fee?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payment_applications_booking_id_fkey"
+            columns: ["booking_id"]
+            isOneToOne: false
+            referencedRelation: "bookings"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payment_status_notices: {
+        Row: {
+          attempts: number
+          booking_id: string
+          claim_token: string
+          created_at: string
+          last_error: string | null
+          lease_until: string
+          notice_key: string
+          sent_at: string | null
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempts?: number
+          booking_id: string
+          claim_token: string
+          created_at?: string
+          last_error?: string | null
+          lease_until: string
+          notice_key: string
+          sent_at?: string | null
+          status?: string
+        }
+        Update: {
+          attempts?: number
+          booking_id?: string
+          claim_token?: string
+          created_at?: string
+          last_error?: string | null
+          lease_until?: string
+          notice_key?: string
+          sent_at?: string | null
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payment_status_notices_booking_id_fkey"
+            columns: ["booking_id"]
+            isOneToOne: false
+            referencedRelation: "bookings"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       profiles: {
         Row: {
           avatar_url: string | null
@@ -1435,6 +1619,7 @@ export type Database = {
           id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           created_at?: string
@@ -1456,20 +1641,21 @@ export type Database = {
           address: string | null
           ai_api_key: string | null
           ai_base_url: string | null
-          ai_lab_config: Json
+          ai_lab_config: NonNullable<Json>
           ai_model: string | null
           booking_form_enabled: boolean
           city: string | null
-          competitor_hotels: Json
+          competitor_hotels: NonNullable<Json>
           country: string | null
           created_at: string
           currency: string
           custom_google_rating: number | null
+          custom_google_reviews_checked_at: string | null
           custom_google_reviews_json: Json | null
           custom_google_reviews_total: number | null
           description: string | null
           email: string | null
-          explore_config: Json
+          explore_config: NonNullable<Json>
           facebook_url: string | null
           favicon_url: string | null
           google_analytics_id: string | null
@@ -1478,7 +1664,7 @@ export type Database = {
           google_search_console: string | null
           google_tag_manager_id: string | null
           hero_image_url: string | null
-          homepage_config: Json
+          homepage_config: NonNullable<Json>
           hotel_policy: string | null
           id: string
           instagram_url: string | null
@@ -1490,13 +1676,11 @@ export type Database = {
           payment_bank_name: string | null
           phone: string | null
           public_domain: string | null
+          review_source_badges: NonNullable<Json>
           serper_api_key: string | null
           smart_delay_config: Json | null
           tagline: string | null
           tavily_api_key: string | null
-          telegram_bot_token: string | null
-          telegram_bot_username: string | null
-          telegram_webhook_secret: string | null
           tiktok_url: string | null
           timezone: string
           updated_at: string
@@ -1504,24 +1688,26 @@ export type Database = {
           wpp_token: string | null
           youtube_url: string | null
         }
+        ComputedFields: never
         Insert: {
           address?: string | null
           ai_api_key?: string | null
           ai_base_url?: string | null
-          ai_lab_config?: Json
+          ai_lab_config?: NonNullable<Json>
           ai_model?: string | null
           booking_form_enabled?: boolean
           city?: string | null
-          competitor_hotels?: Json
+          competitor_hotels?: NonNullable<Json>
           country?: string | null
           created_at?: string
           currency?: string
           custom_google_rating?: number | null
+          custom_google_reviews_checked_at?: string | null
           custom_google_reviews_json?: Json | null
           custom_google_reviews_total?: number | null
           description?: string | null
           email?: string | null
-          explore_config?: Json
+          explore_config?: NonNullable<Json>
           facebook_url?: string | null
           favicon_url?: string | null
           google_analytics_id?: string | null
@@ -1530,7 +1716,7 @@ export type Database = {
           google_search_console?: string | null
           google_tag_manager_id?: string | null
           hero_image_url?: string | null
-          homepage_config?: Json
+          homepage_config?: NonNullable<Json>
           hotel_policy?: string | null
           id?: string
           instagram_url?: string | null
@@ -1542,13 +1728,11 @@ export type Database = {
           payment_bank_name?: string | null
           phone?: string | null
           public_domain?: string | null
+          review_source_badges?: NonNullable<Json>
           serper_api_key?: string | null
           smart_delay_config?: Json | null
           tagline?: string | null
           tavily_api_key?: string | null
-          telegram_bot_token?: string | null
-          telegram_bot_username?: string | null
-          telegram_webhook_secret?: string | null
           tiktok_url?: string | null
           timezone?: string
           updated_at?: string
@@ -1560,20 +1744,21 @@ export type Database = {
           address?: string | null
           ai_api_key?: string | null
           ai_base_url?: string | null
-          ai_lab_config?: Json
+          ai_lab_config?: NonNullable<Json>
           ai_model?: string | null
           booking_form_enabled?: boolean
           city?: string | null
-          competitor_hotels?: Json
+          competitor_hotels?: NonNullable<Json>
           country?: string | null
           created_at?: string
           currency?: string
           custom_google_rating?: number | null
+          custom_google_reviews_checked_at?: string | null
           custom_google_reviews_json?: Json | null
           custom_google_reviews_total?: number | null
           description?: string | null
           email?: string | null
-          explore_config?: Json
+          explore_config?: NonNullable<Json>
           facebook_url?: string | null
           favicon_url?: string | null
           google_analytics_id?: string | null
@@ -1582,7 +1767,7 @@ export type Database = {
           google_search_console?: string | null
           google_tag_manager_id?: string | null
           hero_image_url?: string | null
-          homepage_config?: Json
+          homepage_config?: NonNullable<Json>
           hotel_policy?: string | null
           id?: string
           instagram_url?: string | null
@@ -1594,13 +1779,11 @@ export type Database = {
           payment_bank_name?: string | null
           phone?: string | null
           public_domain?: string | null
+          review_source_badges?: NonNullable<Json>
           serper_api_key?: string | null
           smart_delay_config?: Json | null
           tagline?: string | null
           tavily_api_key?: string | null
-          telegram_bot_token?: string | null
-          telegram_bot_username?: string | null
-          telegram_webhook_secret?: string | null
           tiktok_url?: string | null
           timezone?: string
           updated_at?: string
@@ -1620,11 +1803,8 @@ export type Database = {
           phone: string
           property_id: string
           role: string
-          telegram_chat_id: string | null
-          telegram_link_token: string | null
-          telegram_linked_at: string | null
-          telegram_token_expires_at: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1634,10 +1814,6 @@ export type Database = {
           phone: string
           property_id: string
           role: string
-          telegram_chat_id?: string | null
-          telegram_link_token?: string | null
-          telegram_linked_at?: string | null
-          telegram_token_expires_at?: string | null
         }
         Update: {
           created_at?: string
@@ -1648,10 +1824,6 @@ export type Database = {
           phone?: string
           property_id?: string
           role?: string
-          telegram_chat_id?: string | null
-          telegram_link_token?: string | null
-          telegram_linked_at?: string | null
-          telegram_token_expires_at?: string | null
         }
         Relationships: [
           {
@@ -1674,6 +1846,7 @@ export type Database = {
           start_date: string
           status: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           created_by?: string | null
@@ -1717,6 +1890,7 @@ export type Database = {
           stop_sell: boolean
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           date: string
@@ -1751,12 +1925,71 @@ export type Database = {
           },
         ]
       }
+      room_facility_knowledge: {
+        Row: {
+          checkin_point: string | null
+          cooking_tools: string | null
+          hairdryer: string | null
+          id: string
+          kitchen: string | null
+          maps_url: string | null
+          notes: string | null
+          room_type_id: string | null
+          towels: string | null
+          updated_at: string
+          updated_by: string | null
+          wifi_password: string | null
+          wifi_password_location: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          checkin_point?: string | null
+          cooking_tools?: string | null
+          hairdryer?: string | null
+          id?: string
+          kitchen?: string | null
+          maps_url?: string | null
+          notes?: string | null
+          room_type_id?: string | null
+          towels?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          wifi_password?: string | null
+          wifi_password_location?: string | null
+        }
+        Update: {
+          checkin_point?: string | null
+          cooking_tools?: string | null
+          hairdryer?: string | null
+          id?: string
+          kitchen?: string | null
+          maps_url?: string | null
+          notes?: string | null
+          room_type_id?: string | null
+          towels?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          wifi_password?: string | null
+          wifi_password_location?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "room_facility_knowledge_room_type_id_fkey"
+            columns: ["room_type_id"]
+            isOneToOne: true
+            referencedRelation: "room_types"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       room_types: {
         Row: {
           amenities: string[] | null
           base_rate: number
+          bathrooms: number
           bed_size: string | null
           bed_type: string | null
+          bedrooms: number
           capacity: number
           created_at: string
           description: string | null
@@ -1780,11 +2013,14 @@ export type Database = {
           total_units: number | null
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           amenities?: string[] | null
           base_rate?: number
+          bathrooms?: number
           bed_size?: string | null
           bed_type?: string | null
+          bedrooms?: number
           capacity?: number
           created_at?: string
           description?: string | null
@@ -1811,8 +2047,10 @@ export type Database = {
         Update: {
           amenities?: string[] | null
           base_rate?: number
+          bathrooms?: number
           bed_size?: string | null
           bed_type?: string | null
+          bedrooms?: number
           capacity?: number
           created_at?: string
           description?: string | null
@@ -1855,6 +2093,7 @@ export type Database = {
           room_type_id: string
           status: Database["public"]["Enums"]["room_status"]
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1889,6 +2128,7 @@ export type Database = {
           id: string
           rpc_name: string
         }
+        ComputedFields: never
         Insert: {
           context?: Json | null
           created_at?: string
@@ -1905,42 +2145,6 @@ export type Database = {
         }
         Relationships: []
       }
-      seasonal_rates: {
-        Row: {
-          created_at: string
-          end_date: string
-          id: string
-          min_stay: number
-          multiplier: number
-          name: string
-          nightly_rate: number | null
-          room_type_id: string
-          start_date: string
-        }
-        Insert: {
-          created_at?: string
-          end_date: string
-          id?: string
-          min_stay?: number
-          multiplier?: number
-          name: string
-          nightly_rate?: number | null
-          room_type_id: string
-          start_date: string
-        }
-        Update: {
-          created_at?: string
-          end_date?: string
-          id?: string
-          min_stay?: number
-          multiplier?: number
-          name?: string
-          nightly_rate?: number | null
-          room_type_id?: string
-          start_date?: string
-        }
-        Relationships: []
-      }
       seo_agent_logs: {
         Row: {
           agent_key: string
@@ -1950,6 +2154,7 @@ export type Database = {
           status: string
           task_description: string
         }
+        ComputedFields: never
         Insert: {
           agent_key: string
           created_at?: string
@@ -1974,15 +2179,16 @@ export type Database = {
           id: string
           last_checked: string
           mention_count: number | null
-          uncovered_topics: Json
+          uncovered_topics: NonNullable<Json>
           visibility_score: number | null
         }
+        ComputedFields: never
         Insert: {
           engine: string
           id?: string
           last_checked?: string
           mention_count?: number | null
-          uncovered_topics?: Json
+          uncovered_topics?: NonNullable<Json>
           visibility_score?: number | null
         }
         Update: {
@@ -1990,7 +2196,7 @@ export type Database = {
           id?: string
           last_checked?: string
           mention_count?: number | null
-          uncovered_topics?: Json
+          uncovered_topics?: NonNullable<Json>
           visibility_score?: number | null
         }
         Relationships: []
@@ -2012,6 +2218,7 @@ export type Database = {
           topic: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           category: string
           created_at?: string
@@ -2046,68 +2253,24 @@ export type Database = {
         }
         Relationships: []
       }
-      seo_content_tasks: {
-        Row: {
-          content: string | null
-          created_at: string
-          id: string
-          keyword_focus: string | null
-          meta_description: string | null
-          meta_title: string | null
-          readability_score: number | null
-          seo_score: number | null
-          status: string | null
-          title: string
-          type: string | null
-          updated_at: string
-        }
-        Insert: {
-          content?: string | null
-          created_at?: string
-          id?: string
-          keyword_focus?: string | null
-          meta_description?: string | null
-          meta_title?: string | null
-          readability_score?: number | null
-          seo_score?: number | null
-          status?: string | null
-          title: string
-          type?: string | null
-          updated_at?: string
-        }
-        Update: {
-          content?: string | null
-          created_at?: string
-          id?: string
-          keyword_focus?: string | null
-          meta_description?: string | null
-          meta_title?: string | null
-          readability_score?: number | null
-          seo_score?: number | null
-          status?: string | null
-          title?: string
-          type?: string | null
-          updated_at?: string
-        }
-        Relationships: []
-      }
       seo_faq_insights: {
         Row: {
           created_at: string
           id: string
           question: string
           recurring_count: number | null
-          source_conversations: Json
+          source_conversations: NonNullable<Json>
           status: string | null
           suggested_answer: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
           question: string
           recurring_count?: number | null
-          source_conversations?: Json
+          source_conversations?: NonNullable<Json>
           status?: string | null
           suggested_answer?: string | null
           updated_at?: string
@@ -2117,7 +2280,7 @@ export type Database = {
           id?: string
           question?: string
           recurring_count?: number | null
-          source_conversations?: Json
+          source_conversations?: NonNullable<Json>
           status?: string | null
           suggested_answer?: string | null
           updated_at?: string
@@ -2135,14 +2298,15 @@ export type Database = {
           id: string
           image_url: string | null
           meta_description: string | null
-          paragraphs: Json
+          paragraphs: NonNullable<Json>
           schedule_id: string | null
-          sources: Json
+          sources: NonNullable<Json>
           status: string
-          tags: Json
+          tags: NonNullable<Json>
           title: string
           topic: string | null
         }
+        ComputedFields: never
         Insert: {
           category: string
           created_at?: string
@@ -2153,11 +2317,11 @@ export type Database = {
           id?: string
           image_url?: string | null
           meta_description?: string | null
-          paragraphs?: Json
+          paragraphs?: NonNullable<Json>
           schedule_id?: string | null
-          sources?: Json
+          sources?: NonNullable<Json>
           status?: string
-          tags?: Json
+          tags?: NonNullable<Json>
           title: string
           topic?: string | null
         }
@@ -2171,11 +2335,11 @@ export type Database = {
           id?: string
           image_url?: string | null
           meta_description?: string | null
-          paragraphs?: Json
+          paragraphs?: NonNullable<Json>
           schedule_id?: string | null
-          sources?: Json
+          sources?: NonNullable<Json>
           status?: string
-          tags?: Json
+          tags?: NonNullable<Json>
           title?: string
           topic?: string | null
         }
@@ -2197,11 +2361,12 @@ export type Database = {
           meta_description: string | null
           meta_title: string | null
           published: boolean | null
-          schema_markup: Json
+          schema_markup: NonNullable<Json>
           slug: string
           title: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           content?: string | null
           created_at?: string
@@ -2209,7 +2374,7 @@ export type Database = {
           meta_description?: string | null
           meta_title?: string | null
           published?: boolean | null
-          schema_markup?: Json
+          schema_markup?: NonNullable<Json>
           slug: string
           title: string
           updated_at?: string
@@ -2221,7 +2386,7 @@ export type Database = {
           meta_description?: string | null
           meta_title?: string | null
           published?: boolean | null
-          schema_markup?: Json
+          schema_markup?: NonNullable<Json>
           slug?: string
           title?: string
           updated_at?: string
@@ -2238,6 +2403,7 @@ export type Database = {
           suggested_by_ai: boolean | null
           target_url: string
         }
+        ComputedFields: never
         Insert: {
           anchor_text: string
           created_at?: string
@@ -2271,6 +2437,7 @@ export type Database = {
           traffic_opportunity: number | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           difficulty?: number | null
@@ -2297,9 +2464,79 @@ export type Database = {
         }
         Relationships: []
       }
+      seo_landing_briefs: {
+        Row: {
+          created_at: string
+          explore_slugs: string[]
+          faq_seeds: string[]
+          id: string
+          intent: string
+          landing_page_id: string | null
+          landmark_ids: string[]
+          min_capacity: number | null
+          primary_keyword: string
+          review_keywords: string[]
+          room_type_ids: string[]
+          secondary_keywords: string[]
+          slug: string
+          status: string
+          target_audience: string
+          unique_angle: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          explore_slugs?: string[]
+          faq_seeds?: string[]
+          id?: string
+          intent?: string
+          landing_page_id?: string | null
+          landmark_ids?: string[]
+          min_capacity?: number | null
+          primary_keyword: string
+          review_keywords?: string[]
+          room_type_ids?: string[]
+          secondary_keywords?: string[]
+          slug: string
+          status?: string
+          target_audience?: string
+          unique_angle?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          explore_slugs?: string[]
+          faq_seeds?: string[]
+          id?: string
+          intent?: string
+          landing_page_id?: string | null
+          landmark_ids?: string[]
+          min_capacity?: number | null
+          primary_keyword?: string
+          review_keywords?: string[]
+          room_type_ids?: string[]
+          secondary_keywords?: string[]
+          slug?: string
+          status?: string
+          target_audience?: string
+          unique_angle?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "seo_landing_briefs_landing_page_id_fkey"
+            columns: ["landing_page_id"]
+            isOneToOne: false
+            referencedRelation: "seo_landing_pages"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       seo_landing_pages: {
         Row: {
           body_content: string | null
+          brief_id: string | null
           created_at: string
           custom_head: string | null
           custom_json_ld: string | null
@@ -2313,17 +2550,21 @@ export type Database = {
           json_ld_enabled: boolean
           meta_description: string | null
           meta_title: string | null
+          noindex: boolean
           og_image_url: string | null
           property_id: string | null
           published: boolean
+          related_explore_slugs: string[]
           sections: Json | null
           slug: string
           target_keyword: string | null
           title: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           body_content?: string | null
+          brief_id?: string | null
           created_at?: string
           custom_head?: string | null
           custom_json_ld?: string | null
@@ -2337,9 +2578,11 @@ export type Database = {
           json_ld_enabled?: boolean
           meta_description?: string | null
           meta_title?: string | null
+          noindex?: boolean
           og_image_url?: string | null
           property_id?: string | null
           published?: boolean
+          related_explore_slugs?: string[]
           sections?: Json | null
           slug: string
           target_keyword?: string | null
@@ -2348,6 +2591,7 @@ export type Database = {
         }
         Update: {
           body_content?: string | null
+          brief_id?: string | null
           created_at?: string
           custom_head?: string | null
           custom_json_ld?: string | null
@@ -2361,9 +2605,11 @@ export type Database = {
           json_ld_enabled?: boolean
           meta_description?: string | null
           meta_title?: string | null
+          noindex?: boolean
           og_image_url?: string | null
           property_id?: string | null
           published?: boolean
+          related_explore_slugs?: string[]
           sections?: Json | null
           slug?: string
           target_keyword?: string | null
@@ -2372,6 +2618,13 @@ export type Database = {
         }
         Relationships: [
           {
+            foreignKeyName: "seo_landing_pages_brief_id_fkey"
+            columns: ["brief_id"]
+            isOneToOne: false
+            referencedRelation: "seo_landing_briefs"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "seo_landing_pages_property_id_fkey"
             columns: ["property_id"]
             isOneToOne: false
@@ -2379,6 +2632,52 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      seo_landmarks: {
+        Row: {
+          category: string
+          created_at: string
+          id: string
+          lat: number | null
+          lng: number | null
+          name: string
+          notes: string | null
+          road_distance_km: number | null
+          sort_order: number
+          travel_minutes: number | null
+          updated_at: string
+          verified: boolean
+        }
+        ComputedFields: never
+        Insert: {
+          category?: string
+          created_at?: string
+          id?: string
+          lat?: number | null
+          lng?: number | null
+          name: string
+          notes?: string | null
+          road_distance_km?: number | null
+          sort_order?: number
+          travel_minutes?: number | null
+          updated_at?: string
+          verified?: boolean
+        }
+        Update: {
+          category?: string
+          created_at?: string
+          id?: string
+          lat?: number | null
+          lng?: number | null
+          name?: string
+          notes?: string | null
+          road_distance_km?: number | null
+          sort_order?: number
+          travel_minutes?: number | null
+          updated_at?: string
+          verified?: boolean
+        }
+        Relationships: []
       }
       seo_pages: {
         Row: {
@@ -2389,6 +2688,7 @@ export type Database = {
           title: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           description?: string | null
           id?: string
@@ -2411,35 +2711,36 @@ export type Database = {
         Row: {
           content: string | null
           created_at: string
-          extracted_keywords: Json
+          extracted_keywords: NonNullable<Json>
           guest_name: string | null
           id: string
           rating: number | null
           review_source: string
           sentiment: string | null
-          seo_suggestions: Json
+          seo_suggestions: NonNullable<Json>
         }
+        ComputedFields: never
         Insert: {
           content?: string | null
           created_at?: string
-          extracted_keywords?: Json
+          extracted_keywords?: NonNullable<Json>
           guest_name?: string | null
           id?: string
           rating?: number | null
           review_source: string
           sentiment?: string | null
-          seo_suggestions?: Json
+          seo_suggestions?: NonNullable<Json>
         }
         Update: {
           content?: string | null
           created_at?: string
-          extracted_keywords?: Json
+          extracted_keywords?: NonNullable<Json>
           guest_name?: string | null
           id?: string
           rating?: number | null
           review_source?: string
           sentiment?: string | null
-          seo_suggestions?: Json
+          seo_suggestions?: NonNullable<Json>
         }
         Relationships: []
       }
@@ -2448,16 +2749,17 @@ export type Database = {
           active: boolean | null
           created_at: string
           id: string
-          json_ld: Json
+          json_ld: NonNullable<Json>
           name: string
           schema_type: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean | null
           created_at?: string
           id?: string
-          json_ld: Json
+          json_ld: NonNullable<Json>
           name: string
           schema_type: string
           updated_at?: string
@@ -2466,9 +2768,34 @@ export type Database = {
           active?: boolean | null
           created_at?: string
           id?: string
-          json_ld?: Json
+          json_ld?: NonNullable<Json>
           name?: string
           schema_type?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      seo_slug_redirects: {
+        Row: {
+          created_at: string
+          from_slug: string
+          id: string
+          to_slug: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          from_slug: string
+          id?: string
+          to_slug: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          from_slug?: string
+          id?: string
+          to_slug?: string
           updated_at?: string
         }
         Relationships: []
@@ -2482,6 +2809,7 @@ export type Database = {
           id: string
           source_url: string | null
         }
+        ComputedFields: never
         Insert: {
           content: string
           created_at?: string
@@ -2523,7 +2851,9 @@ export type Database = {
           property_id: string | null
           source_url: string | null
           storage_bucket: string | null
+          updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           agent_key?: string | null
           content?: string | null
@@ -2538,6 +2868,7 @@ export type Database = {
           property_id?: string | null
           source_url?: string | null
           storage_bucket?: string | null
+          updated_at?: string | null
         }
         Update: {
           agent_key?: string | null
@@ -2553,6 +2884,7 @@ export type Database = {
           property_id?: string | null
           source_url?: string | null
           storage_bucket?: string | null
+          updated_at?: string | null
         }
         Relationships: [
           {
@@ -2571,98 +2903,73 @@ export type Database = {
           },
         ]
       }
-      telegram_agent_bots: {
+      staff_push_config: {
         Row: {
-          agent_key: string
-          bot_token: string
-          bot_username: string | null
-          is_active: boolean
+          fcm_service_account: Json | null
+          function_url: string | null
+          id: number
           updated_at: string
           webhook_secret: string | null
-          webhook_set_at: string | null
         }
+        ComputedFields: never
         Insert: {
-          agent_key: string
-          bot_token: string
-          bot_username?: string | null
-          is_active?: boolean
+          fcm_service_account?: Json | null
+          function_url?: string | null
+          id: number
           updated_at?: string
           webhook_secret?: string | null
-          webhook_set_at?: string | null
         }
         Update: {
-          agent_key?: string
-          bot_token?: string
-          bot_username?: string | null
-          is_active?: boolean
+          fcm_service_account?: Json | null
+          function_url?: string | null
+          id?: number
           updated_at?: string
           webhook_secret?: string | null
-          webhook_set_at?: string | null
         }
         Relationships: []
       }
-      telegram_agent_channels: {
+      staff_push_seen: {
         Row: {
-          agent_key: string
-          chat_id: string
-          chat_type: string | null
           created_at: string
-          id: string
-          is_active: boolean
-          label: string | null
-          message_thread_id: string | null
+          dedupe_key: string
+          thread_id: string | null
         }
+        ComputedFields: never
         Insert: {
-          agent_key: string
-          chat_id: string
-          chat_type?: string | null
           created_at?: string
-          id?: string
-          is_active?: boolean
-          label?: string | null
-          message_thread_id?: string | null
+          dedupe_key: string
+          thread_id?: string | null
         }
         Update: {
-          agent_key?: string
-          chat_id?: string
-          chat_type?: string | null
           created_at?: string
-          id?: string
-          is_active?: boolean
-          label?: string | null
-          message_thread_id?: string | null
+          dedupe_key?: string
+          thread_id?: string | null
         }
         Relationships: []
       }
-      telegram_agent_conversations: {
+      staff_push_throttle: {
         Row: {
-          agent_key: string
-          chat_id: string
-          created_at: string
-          id: string
-          message_thread_id: string | null
-          messages: Json
-          updated_at: string
+          last_sent_at: string
+          thread_id: string
         }
+        ComputedFields: never
         Insert: {
-          agent_key: string
-          chat_id: string
-          created_at?: string
-          id?: string
-          message_thread_id?: string | null
-          messages?: Json
-          updated_at?: string
+          last_sent_at?: string
+          thread_id: string
         }
         Update: {
-          agent_key?: string
-          chat_id?: string
-          created_at?: string
-          id?: string
-          message_thread_id?: string | null
-          messages?: Json
-          updated_at?: string
+          last_sent_at?: string
+          thread_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "staff_push_throttle_thread_id_fkey"
+            columns: ["thread_id"]
+            isOneToOne: true
+            referencedRelation: "whatsapp_threads"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       user_modes: {
         Row: {
@@ -2670,6 +2977,7 @@ export type Database = {
           phone: string
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           mode: string
           phone: string
@@ -2689,6 +2997,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -2705,31 +3014,32 @@ export type Database = {
       }
       wa_booking_states: {
         Row: {
-          context: Json
+          context: NonNullable<Json>
           last_entity: Json | null
           last_topic: string | null
           phone: string
-          slots: Json
+          slots: NonNullable<Json>
           state: string
           topic_updated_at: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
-          context?: Json
+          context?: NonNullable<Json>
           last_entity?: Json | null
           last_topic?: string | null
           phone: string
-          slots?: Json
+          slots?: NonNullable<Json>
           state?: string
           topic_updated_at?: string | null
           updated_at?: string
         }
         Update: {
-          context?: Json
+          context?: NonNullable<Json>
           last_entity?: Json | null
           last_topic?: string | null
           phone?: string
-          slots?: Json
+          slots?: NonNullable<Json>
           state?: string
           topic_updated_at?: string | null
           updated_at?: string
@@ -2762,6 +3072,7 @@ export type Database = {
           updated_at: string
           worker_id: string | null
         }
+        ComputedFields: never
         Insert: {
           attempt?: number
           completed_at?: string | null
@@ -2826,8 +3137,8 @@ export type Database = {
         Row: {
           bot_wrong_reply: string
           canonical_phone: string | null
-          context_after: Json
-          context_before: Json
+          context_after: NonNullable<Json>
+          context_before: NonNullable<Json>
           correct_agent: string | null
           correct_intent: string | null
           created_at: string
@@ -2849,11 +3160,12 @@ export type Database = {
           user_message_id: string | null
           wrong_reply_message_id: string | null
         }
+        ComputedFields: never
         Insert: {
           bot_wrong_reply: string
           canonical_phone?: string | null
-          context_after?: Json
-          context_before?: Json
+          context_after?: NonNullable<Json>
+          context_before?: NonNullable<Json>
           correct_agent?: string | null
           correct_intent?: string | null
           created_at?: string
@@ -2878,8 +3190,8 @@ export type Database = {
         Update: {
           bot_wrong_reply?: string
           canonical_phone?: string | null
-          context_after?: Json
-          context_before?: Json
+          context_after?: NonNullable<Json>
+          context_before?: NonNullable<Json>
           correct_agent?: string | null
           correct_intent?: string | null
           created_at?: string
@@ -2964,13 +3276,13 @@ export type Database = {
         Row: {
           canonical_phone: string | null
           conversation_summary: string | null
-          corrected_transcript: Json
+          corrected_transcript: NonNullable<Json>
           created_at: string
           created_by: string | null
           embedding: string | null
           embedding_updated_at: string | null
-          full_transcript: Json
-          guest_memory_snapshot: Json
+          full_transcript: NonNullable<Json>
+          guest_memory_snapshot: NonNullable<Json>
           id: string
           source: string
           status: string
@@ -2978,16 +3290,17 @@ export type Database = {
           title: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           canonical_phone?: string | null
           conversation_summary?: string | null
-          corrected_transcript?: Json
+          corrected_transcript?: NonNullable<Json>
           created_at?: string
           created_by?: string | null
           embedding?: string | null
           embedding_updated_at?: string | null
-          full_transcript?: Json
-          guest_memory_snapshot?: Json
+          full_transcript?: NonNullable<Json>
+          guest_memory_snapshot?: NonNullable<Json>
           id?: string
           source?: string
           status?: string
@@ -2998,13 +3311,13 @@ export type Database = {
         Update: {
           canonical_phone?: string | null
           conversation_summary?: string | null
-          corrected_transcript?: Json
+          corrected_transcript?: NonNullable<Json>
           created_at?: string
           created_by?: string | null
           embedding?: string | null
           embedding_updated_at?: string | null
-          full_transcript?: Json
-          guest_memory_snapshot?: Json
+          full_transcript?: NonNullable<Json>
+          guest_memory_snapshot?: NonNullable<Json>
           id?: string
           source?: string
           status?: string
@@ -3032,11 +3345,12 @@ export type Database = {
           first_seen_at: string
           is_active: boolean
           last_seen_at: string
-          metadata: Json
+          metadata: NonNullable<Json>
           role: string
           source: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           alias_type?: string
           alias_value: string
@@ -3046,7 +3360,7 @@ export type Database = {
           first_seen_at?: string
           is_active?: boolean
           last_seen_at?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           role?: string
           source?: string | null
           updated_at?: string
@@ -3060,138 +3374,12 @@ export type Database = {
           first_seen_at?: string
           is_active?: boolean
           last_seen_at?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           role?: string
           source?: string | null
           updated_at?: string
         }
         Relationships: []
-      }
-      wa_message_queue: {
-        Row: {
-          body: string
-          created_at: string
-          delay_ms: number
-          id: string
-          message_id: string | null
-          phone: string
-          status: string
-          thread_id: string | null
-          updated_at: string
-          winner_seq: number
-        }
-        Insert: {
-          body: string
-          created_at?: string
-          delay_ms?: number
-          id?: string
-          message_id?: string | null
-          phone: string
-          status?: string
-          thread_id?: string | null
-          updated_at?: string
-          winner_seq: number
-        }
-        Update: {
-          body?: string
-          created_at?: string
-          delay_ms?: number
-          id?: string
-          message_id?: string | null
-          phone?: string
-          status?: string
-          thread_id?: string | null
-          updated_at?: string
-          winner_seq?: number
-        }
-        Relationships: [
-          {
-            foreignKeyName: "wa_message_queue_message_id_fkey"
-            columns: ["message_id"]
-            isOneToOne: false
-            referencedRelation: "ai_routing_audit"
-            referencedColumns: ["message_id"]
-          },
-          {
-            foreignKeyName: "wa_message_queue_message_id_fkey"
-            columns: ["message_id"]
-            isOneToOne: false
-            referencedRelation: "ai_routing_review"
-            referencedColumns: ["message_id"]
-          },
-          {
-            foreignKeyName: "wa_message_queue_message_id_fkey"
-            columns: ["message_id"]
-            isOneToOne: false
-            referencedRelation: "whatsapp_messages"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "wa_message_queue_thread_id_fkey"
-            columns: ["thread_id"]
-            isOneToOne: false
-            referencedRelation: "whatsapp_threads"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      wa_processing_queue: {
-        Row: {
-          attempts: number
-          body: string
-          created_at: string
-          id: string
-          last_error: string | null
-          message_id: string | null
-          phone: string
-          status: string
-          updated_at: string
-        }
-        Insert: {
-          attempts?: number
-          body: string
-          created_at?: string
-          id?: string
-          last_error?: string | null
-          message_id?: string | null
-          phone: string
-          status?: string
-          updated_at?: string
-        }
-        Update: {
-          attempts?: number
-          body?: string
-          created_at?: string
-          id?: string
-          last_error?: string | null
-          message_id?: string | null
-          phone?: string
-          status?: string
-          updated_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "wa_processing_queue_message_id_fkey"
-            columns: ["message_id"]
-            isOneToOne: false
-            referencedRelation: "ai_routing_audit"
-            referencedColumns: ["message_id"]
-          },
-          {
-            foreignKeyName: "wa_processing_queue_message_id_fkey"
-            columns: ["message_id"]
-            isOneToOne: false
-            referencedRelation: "ai_routing_review"
-            referencedColumns: ["message_id"]
-          },
-          {
-            foreignKeyName: "wa_processing_queue_message_id_fkey"
-            columns: ["message_id"]
-            isOneToOne: false
-            referencedRelation: "whatsapp_messages"
-            referencedColumns: ["id"]
-          },
-        ]
       }
       wa_training_ignored_threads: {
         Row: {
@@ -3207,6 +3395,7 @@ export type Database = {
           thread_id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           display_name?: string | null
@@ -3243,74 +3432,6 @@ export type Database = {
           },
         ]
       }
-      wa_wpp_sync_state: {
-        Row: {
-          created_at: string
-          error_message: string | null
-          external_chat_id: string | null
-          finished_at: string | null
-          id: string
-          imported_count: number
-          last_cursor: string | null
-          last_synced_at: string | null
-          metadata: Json
-          phone: string | null
-          skipped_count: number
-          started_at: string | null
-          status: string
-          sync_type: string
-          thread_id: string | null
-          updated_at: string
-          updated_count: number
-        }
-        Insert: {
-          created_at?: string
-          error_message?: string | null
-          external_chat_id?: string | null
-          finished_at?: string | null
-          id?: string
-          imported_count?: number
-          last_cursor?: string | null
-          last_synced_at?: string | null
-          metadata?: Json
-          phone?: string | null
-          skipped_count?: number
-          started_at?: string | null
-          status?: string
-          sync_type: string
-          thread_id?: string | null
-          updated_at?: string
-          updated_count?: number
-        }
-        Update: {
-          created_at?: string
-          error_message?: string | null
-          external_chat_id?: string | null
-          finished_at?: string | null
-          id?: string
-          imported_count?: number
-          last_cursor?: string | null
-          last_synced_at?: string | null
-          metadata?: Json
-          phone?: string | null
-          skipped_count?: number
-          started_at?: string | null
-          status?: string
-          sync_type?: string
-          thread_id?: string | null
-          updated_at?: string
-          updated_count?: number
-        }
-        Relationships: [
-          {
-            foreignKeyName: "wa_wpp_sync_state_thread_id_fkey"
-            columns: ["thread_id"]
-            isOneToOne: false
-            referencedRelation: "whatsapp_threads"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       walkthrough_hotspots: {
         Row: {
           created_at: string
@@ -3323,6 +3444,7 @@ export type Database = {
           type: string
           yaw: number
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -3372,6 +3494,7 @@ export type Database = {
           title: string | null
           tour_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -3412,6 +3535,7 @@ export type Database = {
           title: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           default_scene_id?: string | null
@@ -3458,142 +3582,6 @@ export type Database = {
           },
         ]
       }
-      webchat_messages: {
-        Row: {
-          attachment_type: string | null
-          attachment_url: string | null
-          body: string | null
-          created_at: string
-          id: string
-          metadata: Json
-          property_id: string | null
-          sender_name: string | null
-          sender_type: string
-          thread_id: string
-        }
-        Insert: {
-          attachment_type?: string | null
-          attachment_url?: string | null
-          body?: string | null
-          created_at?: string
-          id?: string
-          metadata?: Json
-          property_id?: string | null
-          sender_name?: string | null
-          sender_type: string
-          thread_id: string
-        }
-        Update: {
-          attachment_type?: string | null
-          attachment_url?: string | null
-          body?: string | null
-          created_at?: string
-          id?: string
-          metadata?: Json
-          property_id?: string | null
-          sender_name?: string | null
-          sender_type?: string
-          thread_id?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "webchat_messages_property_id_fkey"
-            columns: ["property_id"]
-            isOneToOne: false
-            referencedRelation: "properties"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "webchat_messages_thread_id_fkey"
-            columns: ["thread_id"]
-            isOneToOne: false
-            referencedRelation: "webchat_threads"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      webchat_threads: {
-        Row: {
-          booking_code: string | null
-          booking_id: string | null
-          context_summary: string
-          context_summary_json: Json
-          created_at: string
-          guest_email: string | null
-          guest_name: string | null
-          guest_phone: string | null
-          handoff_status: string
-          handoff_until: string | null
-          id: string
-          last_message_at: string
-          property_id: string | null
-          source: string
-          status: string
-          updated_at: string
-          whatsapp_thread_id: string | null
-        }
-        Insert: {
-          booking_code?: string | null
-          booking_id?: string | null
-          context_summary?: string
-          context_summary_json?: Json
-          created_at?: string
-          guest_email?: string | null
-          guest_name?: string | null
-          guest_phone?: string | null
-          handoff_status?: string
-          handoff_until?: string | null
-          id?: string
-          last_message_at?: string
-          property_id?: string | null
-          source?: string
-          status?: string
-          updated_at?: string
-          whatsapp_thread_id?: string | null
-        }
-        Update: {
-          booking_code?: string | null
-          booking_id?: string | null
-          context_summary?: string
-          context_summary_json?: Json
-          created_at?: string
-          guest_email?: string | null
-          guest_name?: string | null
-          guest_phone?: string | null
-          handoff_status?: string
-          handoff_until?: string | null
-          id?: string
-          last_message_at?: string
-          property_id?: string | null
-          source?: string
-          status?: string
-          updated_at?: string
-          whatsapp_thread_id?: string | null
-        }
-        Relationships: [
-          {
-            foreignKeyName: "webchat_threads_booking_id_fkey"
-            columns: ["booking_id"]
-            isOneToOne: false
-            referencedRelation: "bookings"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "webchat_threads_property_id_fkey"
-            columns: ["property_id"]
-            isOneToOne: false
-            referencedRelation: "properties"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "webchat_threads_whatsapp_thread_id_fkey"
-            columns: ["whatsapp_thread_id"]
-            isOneToOne: false
-            referencedRelation: "whatsapp_threads"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       whatsapp_messages: {
         Row: {
           ai_draft: boolean
@@ -3612,6 +3600,7 @@ export type Database = {
           thread_id: string
           wpp_id: string | null
         }
+        ComputedFields: never
         Insert: {
           ai_draft?: boolean
           body: string
@@ -3656,14 +3645,52 @@ export type Database = {
           },
         ]
       }
+      whatsapp_meta_outbound: {
+        Row: {
+          body: string | null
+          created_at: string
+          error: Json | null
+          id: string
+          provider_message_id: string | null
+          recipient: string
+          status: string
+          status_timestamps: NonNullable<Json>
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          body?: string | null
+          created_at?: string
+          error?: Json | null
+          id?: string
+          provider_message_id?: string | null
+          recipient: string
+          status?: string
+          status_timestamps?: NonNullable<Json>
+          updated_at?: string
+        }
+        Update: {
+          body?: string | null
+          created_at?: string
+          error?: Json | null
+          id?: string
+          provider_message_id?: string | null
+          recipient?: string
+          status?: string
+          status_timestamps?: NonNullable<Json>
+          updated_at?: string
+        }
+        Relationships: []
+      }
       whatsapp_threads: {
         Row: {
           ai_analysis: Json | null
           ai_auto: boolean
+          ai_paused_until: string | null
           assigned_to: string | null
           canonical_phone: string | null
           chat_summary: string | null
-          chat_summary_json: Json
+          chat_summary_json: NonNullable<Json>
           chat_summary_updated_at: string | null
           chat_summary_version: number
           created_at: string
@@ -3680,19 +3707,22 @@ export type Database = {
           lid_alias: string | null
           phone: string
           pinned: boolean
+          provider: string
           status: Database["public"]["Enums"]["thread_status"]
           sync_error: string | null
           sync_status: string
           tags: string[] | null
           unread_count: number
         }
+        ComputedFields: never
         Insert: {
           ai_analysis?: Json | null
           ai_auto?: boolean
+          ai_paused_until?: string | null
           assigned_to?: string | null
           canonical_phone?: string | null
           chat_summary?: string | null
-          chat_summary_json?: Json
+          chat_summary_json?: NonNullable<Json>
           chat_summary_updated_at?: string | null
           chat_summary_version?: number
           created_at?: string
@@ -3709,6 +3739,7 @@ export type Database = {
           lid_alias?: string | null
           phone: string
           pinned?: boolean
+          provider?: string
           status?: Database["public"]["Enums"]["thread_status"]
           sync_error?: string | null
           sync_status?: string
@@ -3718,10 +3749,11 @@ export type Database = {
         Update: {
           ai_analysis?: Json | null
           ai_auto?: boolean
+          ai_paused_until?: string | null
           assigned_to?: string | null
           canonical_phone?: string | null
           chat_summary?: string | null
-          chat_summary_json?: Json
+          chat_summary_json?: NonNullable<Json>
           chat_summary_updated_at?: string | null
           chat_summary_version?: number
           created_at?: string
@@ -3738,6 +3770,7 @@ export type Database = {
           lid_alias?: string | null
           phone?: string
           pinned?: boolean
+          provider?: string
           status?: Database["public"]["Enums"]["thread_status"]
           sync_error?: string | null
           sync_status?: string
@@ -3753,6 +3786,43 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      whatsapp_webhook_events: {
+        Row: {
+          attempts: number
+          delivery_id: string
+          event: string
+          id: string
+          next_attempt_at: string
+          payload: NonNullable<Json>
+          processed_at: string | null
+          processing_error: string | null
+          received_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempts?: number
+          delivery_id: string
+          event: string
+          id?: string
+          next_attempt_at?: string
+          payload: NonNullable<Json>
+          processed_at?: string | null
+          processing_error?: string | null
+          received_at?: string
+        }
+        Update: {
+          attempts?: number
+          delivery_id?: string
+          event?: string
+          id?: string
+          next_attempt_at?: string
+          payload?: NonNullable<Json>
+          processed_at?: string | null
+          processing_error?: string | null
+          received_at?: string
+        }
+        Relationships: []
       }
     }
     Views: {
@@ -3771,6 +3841,7 @@ export type Database = {
           title: string | null
           topic: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           description?: string | null
@@ -3810,6 +3881,7 @@ export type Database = {
           resolved_count: number | null
           total: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
       ai_routing_audit: {
@@ -3825,6 +3897,7 @@ export type Database = {
           sent_at: string | null
           thread_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "whatsapp_messages_thread_id_fkey"
@@ -3845,6 +3918,7 @@ export type Database = {
           low_confidence_count: number | null
           total: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
       ai_routing_review: {
@@ -3860,6 +3934,7 @@ export type Database = {
           sent_at: string | null
           thread_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "whatsapp_messages_thread_id_fkey"
@@ -3883,17 +3958,7 @@ export type Database = {
           sent: number | null
           total_bursts: number | null
         }
-        Relationships: []
-      }
-      wa_queue_stats_today: {
-        Row: {
-          avg_delay_ms: number | null
-          hour_wib: string | null
-          replied: number | null
-          still_pending: number | null
-          superseded: number | null
-          total: number | null
-        }
+        ComputedFields: never
         Relationships: []
       }
     }
@@ -3905,13 +3970,47 @@ export type Database = {
       _jsonb_date: { Args: { p_json: Json; p_key: string }; Returns: string }
       _jsonb_int: { Args: { p_json: Json; p_key: string }; Returns: number }
       _jsonb_text: { Args: { p_json: Json; p_key: string }; Returns: string }
-      claim_queue_winner: {
+      apply_payment_proof: {
         Args: {
-          p_body: string
-          p_delay_ms: number
+          p_amount: number
+          p_booking_id: string
+          p_expected_paid: number
+          p_kind: string
           p_message_id: string
           p_phone: string
-          p_thread_id: string
+          p_received: number
+          p_reference: string
+        }
+        Returns: Json
+      }
+      apply_whatsapp_message_reaction: {
+        Args: {
+          p_at: string
+          p_direction?: string
+          p_emoji: string
+          p_message_id: string
+          p_reactor: string
+        }
+        Returns: boolean
+      }
+      apply_whatsapp_meta_status: {
+        Args: {
+          p_errors: Json
+          p_message_id: string
+          p_status: string
+          p_ts: string
+        }
+        Returns: boolean
+      }
+      claim_payment_notice: {
+        Args: { p_application_id: string; p_lease_seconds?: number }
+        Returns: string
+      }
+      claim_payment_status_notice: {
+        Args: {
+          p_booking_id: string
+          p_lease_seconds?: number
+          p_notice_key: string
         }
         Returns: string
       }
@@ -3950,27 +4049,58 @@ export type Database = {
         }
         Returns: string
       }
-      delete_past_city_guide_events: { Args: never; Returns: number }
-      enqueue_processing_job: {
-        Args: { p_body: string; p_message_id: string; p_phone: string }
+      delete_past_city_guide_events: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      enqueue_staff_push: { Args: { p_payload: Json }; Returns: undefined }
+      finish_payment_notice: {
+        Args: {
+          p_application_id: string
+          p_claim_token: string
+          p_error?: string
+          p_outcome: string
+        }
+        Returns: boolean
+      }
+      finish_payment_status_notice: {
+        Args: {
+          p_claim_token: string
+          p_error?: string
+          p_notice_key: string
+          p_ok: boolean
+        }
+        Returns: boolean
+      }
+      generate_booking_reference: {
+        Args: Record<PropertyKey, never>
         Returns: string
       }
-      generate_booking_reference: { Args: never; Returns: string }
       get_active_booking_state: { Args: { p_phone: string }; Returns: Json }
       get_autoreply_context: { Args: { p_phone: string }; Returns: Json }
       get_google_reviews_config: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           custom_google_rating: number
+          custom_google_reviews_checked_at: string
           custom_google_reviews_json: Json
           custom_google_reviews_total: number
           google_place_id: string
           google_places_api_key: string
+          review_source_badges: Json
         }[]
       }
       get_guest_structured_memory: { Args: { p_phone: string }; Returns: Json }
       get_public_booking_invoice: { Args: { p_id: string }; Returns: Json }
-      get_public_property: { Args: never; Returns: Json }
+      get_public_property: { Args: Record<PropertyKey, never>; Returns: Json }
+      get_staff_property_profile: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      has_pgvector_extension: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
       has_role: {
         Args: {
           _role: Database["public"]["Enums"]["app_role"]
@@ -3979,17 +4109,23 @@ export type Database = {
         Returns: boolean
       }
       is_lid_identity: { Args: { p_raw: string }; Returns: boolean }
-      is_newest_pending_for_phone: {
-        Args: { p_phone: string; p_queue_id: string }
-        Returns: boolean
-      }
       is_public_wa_phone: { Args: { p_raw: string }; Returns: boolean }
       is_resolved_public_wa_phone: {
         Args: { p_identity: string }
         Returns: boolean
       }
+      is_restricted_manager: { Args: { _user_id: string }; Returns: boolean }
       is_staff: { Args: { _user_id: string }; Returns: boolean }
-      is_still_winner: { Args: { p_entry_id: string }; Returns: boolean }
+      kick_wa_queue_drain: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      list_staff_push_tokens: {
+        Args: { p_user_ids?: string[] }
+        Returns: {
+          token: string
+        }[]
+      }
       list_wa_correction_candidates: {
         Args: { p_limit?: number }
         Returns: {
@@ -4007,16 +4143,6 @@ export type Database = {
           wrong_reply_message_id: string
         }[]
       }
-      log_webchat_message: {
-        Args: {
-          p_ai_response: string
-          p_metadata?: Json
-          p_thread_id: string
-          p_user_message: string
-        }
-        Returns: undefined
-      }
-      mark_queue_done: { Args: { p_entry_id: string }; Returns: undefined }
       match_bad_training_examples: {
         Args: {
           match_count?: number
@@ -4105,21 +4231,6 @@ export type Database = {
           user_message: string
         }[]
       }
-      match_wa_correction_session_examples: {
-        Args: {
-          match_count?: number
-          match_threshold?: number
-          query_embedding: string
-        }
-        Returns: {
-          id: string
-          ideal_assistant_response: string
-          intent: string
-          similarity: number
-          stage: string
-          user_message: string
-        }[]
-      }
       merge_wa_threads_to_canonical_phone: {
         Args: { p_canonical_phone: string }
         Returns: number
@@ -4136,6 +4247,8 @@ export type Database = {
         Args: { p_value: string }
         Returns: string
       }
+      normalize_guest_phone_digits: { Args: { p: string }; Returns: string }
+      normalize_payment_reference: { Args: { p: string }; Returns: string }
       normalize_phone_id: { Args: { p_raw: string }; Returns: string }
       normalize_wa_identity: { Args: { p_raw: string }; Returns: string }
       receive_whatsapp_message:
@@ -4168,16 +4281,13 @@ export type Database = {
             }
             Returns: string
           }
+      register_device_token: {
+        Args: { p_platform: string; p_token: string }
+        Returns: undefined
+      }
       resolve_wa_canonical_phone: {
         Args: { p_identity: string }
         Returns: string
-      }
-      room_type_availability: {
-        Args: { p_check_in: string; p_check_out: string }
-        Returns: {
-          available: boolean
-          room_type_id: string
-        }[]
       }
       room_type_availability_detail: {
         Args: { p_check_in: string; p_check_out: string }
@@ -4201,7 +4311,8 @@ export type Database = {
         }
         Returns: string
       }
-      test_context_summary: { Args: never; Returns: string }
+      strip_secret_json_keys: { Args: { input: Json }; Returns: Json }
+      unregister_device_token: { Args: { p_token: string }; Returns: undefined }
       update_booking_room_with_lock: {
         Args: {
           p_booking_id: string
@@ -4244,14 +4355,10 @@ export type Database = {
         }
         Returns: string
       }
-      wa_queue_claim: {
-        Args: { p_entry_id: string; p_worker_id: string }
-        Returns: {
-          attempt: number
-          claimed: boolean
-          last_message_body: string
-          message_count: number
-        }[]
+      wa_push_media_label: { Args: { p_hint: string }; Returns: string }
+      wa_push_preview: {
+        Args: { p_body: string; p_metadata?: Json }
+        Returns: string
       }
       wa_queue_claim_next: {
         Args: { p_worker_id: string }
@@ -4264,16 +4371,10 @@ export type Database = {
           thread_id: string
         }[]
       }
-      wa_queue_claim_retry: {
-        Args: { p_entry_id: string; p_worker_id: string }
-        Returns: {
-          attempt: number
-          claimed: boolean
-          last_message_body: string
-          message_count: number
-        }[]
+      wa_queue_cleanup_zombies: {
+        Args: Record<PropertyKey, never>
+        Returns: number
       }
-      wa_queue_cleanup_zombies: { Args: never; Returns: number }
       wa_queue_complete: {
         Args: { p_entry_id: string; p_reply: string; p_worker_id: string }
         Returns: undefined
@@ -4281,13 +4382,6 @@ export type Database = {
       wa_queue_fail: {
         Args: { p_entry_id: string; p_error: string; p_worker_id: string }
         Returns: string
-      }
-      wa_queue_get_retrying: {
-        Args: { p_phone: string }
-        Returns: {
-          attempt: number
-          entry_id: string
-        }[]
       }
       wa_queue_heartbeat: {
         Args: { p_entry_id: string; p_worker_id: string }
@@ -4310,7 +4404,7 @@ export type Database = {
       }
     }
     Enums: {
-      app_role: "admin" | "staff"
+      app_role: "admin" | "staff" | "manager"
       booking_source:
         | "direct"
         | "whatsapp"
@@ -4462,7 +4556,7 @@ export type CompositeTypes<
 export const Constants = {
   public: {
     Enums: {
-      app_role: ["admin", "staff"],
+      app_role: ["admin", "staff", "manager"],
       booking_source: [
         "direct",
         "whatsapp",

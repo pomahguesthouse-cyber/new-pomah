@@ -1,0 +1,97 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1790245848888,
+      "tag": "0000_whatsapp_meta_channel",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1790247763809,
+      "tag": "0001_enable_ai_thread_and_faster_delay",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1790702085425,
+      "tag": "0002_wa_queue_upsert_idempotent_message",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1794435047068,
+      "tag": "0003_lock_backup_tables_and_staff_policies",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795138160484,
+      "tag": "0004_migration",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795330279781,
+      "tag": "0005_restrict_seo_pages_public_read",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795563645966,
+      "tag": "0006_lock_nov22_backup_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796655997322,
+      "tag": "0007_drop_unused_objects",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797165576889,
+      "tag": "0008_manager_least_privilege",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797165727046,
+      "tag": "0009_manager_booking_update_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797193316348,
+      "tag": "0010_manager_rpc_and_payment_validation",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797193508497,
+      "tag": "0011_manager_room_line_insert_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797193664672,
+      "tag": "0012_manager_private_read_boundaries",
+      "breakpoints": true
+    }
+  ]
+}

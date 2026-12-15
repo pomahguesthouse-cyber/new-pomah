@@ -32,6 +32,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -63,6 +64,8 @@ export type ManagedRoomType = {
   bed_size?: string | null;
   floor_info?: string | null;
   size_sqm?: number | null;
+  bedrooms?: number | null;
+  bathrooms?: number | null;
   capacity?: number | null;
   extrabed_capacity?: number | null;
   extrabed_rate?: number | null;
@@ -106,6 +109,8 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
   const [bedSize, setBedSize] = React.useState("");
   const [floorInfo, setFloorInfo] = React.useState("");
   const [capacity, setCapacity] = React.useState(2);
+  const [bedrooms, setBedrooms] = React.useState(1);
+  const [bathrooms, setBathrooms] = React.useState(1);
   const [extrabedCapacity, setExtrabedCapacity] = React.useState(0);
   const [extrabedRate, setExtrabedRate] = React.useState(0);
   const [baseRate, setBaseRate] = React.useState(0);
@@ -183,6 +188,8 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
       setBedSize(roomType.bed_size ?? "");
       setFloorInfo(roomType.floor_info ?? "");
       setCapacity(roomType.capacity ?? 2);
+      setBedrooms(roomType.bedrooms ?? 1);
+      setBathrooms(roomType.bathrooms ?? 1);
       setExtrabedCapacity(roomType.extrabed_capacity ?? 0);
       setExtrabedRate(Number(roomType.extrabed_rate ?? 0));
       setBaseRate(Number(roomType.base_rate ?? 0));
@@ -209,6 +216,8 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
       setBedSize("");
       setFloorInfo("");
       setCapacity(2);
+      setBedrooms(1);
+      setBathrooms(1);
       setExtrabedCapacity(0);
       setExtrabedRate(0);
       setBaseRate(0);
@@ -234,6 +243,8 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
         bed_size: bedSize.trim() || null,
         floor_info: floorInfo.trim() || null,
         size_sqm: sizeSqm === "" ? null : Number(sizeSqm),
+        bedrooms: Number(bedrooms) || 1,
+        bathrooms: Number(bathrooms) || 1,
         capacity: Number(capacity) || 1,
         extrabed_capacity: Number(extrabedCapacity) || 0,
         extrabed_rate: Number(extrabedRate) || 0,
@@ -248,11 +259,17 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
         meta_description: seoMeta.trim() || null,
       };
       let typeId: string | undefined = roomType?.id;
+      let layoutSaved = true;
       if (mode === "edit" && roomType) {
-        await fnUpdate({ data: { id: roomType.id, ...payload } });
+        const res = await fnUpdate({ data: { id: roomType.id, ...payload } });
+        layoutSaved = res?.layoutSaved !== false;
       } else {
         const res = await fnCreate({ data: payload });
         typeId = res?.id;
+        layoutSaved = res?.layoutSaved !== false;
+      }
+      if (!layoutSaved) {
+        toast.warning("Jumlah kamar tidur dan kamar mandi belum tersimpan. Jalankan migration database terlebih dahulu.");
       }
       if (typeId) {
         await fnSetNumbers({ data: { room_type_id: typeId, numbers: roomNumbers } });
@@ -343,22 +360,29 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="grid gap-1.5">
                   <Label className="text-xs">Kapasitas (tamu)</Label>
-                  <Input
-                    type="number"
+                  <NumericInput
                     min={1}
                     max={20}
+                    emptyValue={1}
                     value={capacity}
-                    onChange={(e) => setCapacity(Number(e.target.value))}
+                    onValueChange={setCapacity}
                   />
                 </div>
                 <div className="grid gap-1.5">
+                  <Label className="text-xs">Kamar tidur</Label>
+                  <NumericInput min={1} max={20} emptyValue={1} value={bedrooms} onValueChange={setBedrooms} />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label className="text-xs">Kamar mandi</Label>
+                  <NumericInput min={1} max={20} emptyValue={1} value={bathrooms} onValueChange={setBathrooms} />
+                </div>
+                <div className="grid gap-1.5">
                   <Label className="text-xs">Extrabed</Label>
-                  <Input
-                    type="number"
+                  <NumericInput
                     min={0}
                     max={10}
                     value={extrabedCapacity}
-                    onChange={(e) => setExtrabedCapacity(Number(e.target.value))}
+                    onValueChange={setExtrabedCapacity}
                   />
                 </div>
                 <div className="grid gap-1.5">
@@ -432,13 +456,7 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
             <div className="grid gap-4">
               <div className="grid gap-1.5">
                 <Label className="text-xs">Tarif dasar (per malam, Rp)</Label>
-                <Input
-                  type="number"
-                  min={0}
-                  step={1000}
-                  value={baseRate}
-                  onChange={(e) => setBaseRate(Number(e.target.value))}
-                />
+                <NumericInput min={0} value={baseRate} onValueChange={setBaseRate} />
                 <p className="text-[10px] text-muted-foreground">
                   Harga acuan per malam untuk tipe kamar ini.
                 </p>
@@ -449,13 +467,7 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="grid gap-1.5">
                     <Label className="text-xs">Harga Extra Bed (per malam, Rp)</Label>
-                    <Input
-                      type="number"
-                      min={0}
-                      step={1000}
-                      value={extrabedRate}
-                      onChange={(e) => setExtrabedRate(Number(e.target.value))}
-                    />
+                    <NumericInput min={0} value={extrabedRate} onValueChange={setExtrabedRate} />
                     <p className="text-[10px] text-muted-foreground">
                       Biaya tambahan per malam jika tamu menambah extra bed.
                       Isi 0 jika gratis atau tidak tersedia.
@@ -463,12 +475,11 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
                   </div>
                   <div className="grid gap-1.5">
                     <Label className="text-xs">Maks Extra Bed</Label>
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={0}
                       max={10}
                       value={extrabedCapacity}
-                      onChange={(e) => setExtrabedCapacity(Number(e.target.value))}
+                      onValueChange={setExtrabedCapacity}
                     />
                     <p className="text-[10px] text-muted-foreground">
                       Jumlah maksimal extra bed yang bisa ditambahkan ke kamar ini.
@@ -629,7 +640,7 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
                 <Label className="text-xs">H1 halaman</Label>
                 <Input
                   value={seoH1}
-                  placeholder="mis. Kamar Deluxe, Penginapan Dekat UNNES"
+                  placeholder="mis. Kamar Deluxe"
                   onChange={(e) => setSeoH1(e.target.value)}
                 />
               </div>
@@ -637,7 +648,7 @@ export function RoomTypeDialog({ mode, open, roomType, onClose, onSaved }: Props
                 <Label className="text-xs">SEO title ({seoTitle.length}/60)</Label>
                 <Input
                   value={seoTitle}
-                  placeholder="mis. Kamar Deluxe | Penginapan Dekat UNNES Semarang"
+                  placeholder="mis. Kamar Deluxe – Pomah Guesthouse Semarang"
                   onChange={(e) => setSeoTitle(e.target.value)}
                 />
               </div>

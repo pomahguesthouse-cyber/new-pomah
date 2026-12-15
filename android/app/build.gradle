@@ -1,0 +1,100 @@
+import java.io.FileInputStream
+import java.util.Properties
+
+apply plugin: 'com.android.application'
+
+def firebaseServices = file('google-services.json')
+def firebaseConfigured = firebaseServices.exists() && firebaseServices.length() > 0
+
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
+android {
+    namespace = "com.pomahguesthouse.admin"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.pomahguesthouse.admin"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // Read at runtime before any Firebase or push call. False when google-services.json is absent.
+        resValue "bool", "pomah_firebase_configured", firebaseConfigured ? "true" : "false"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        release {
+            if (keystorePropertiesFile.exists()) {
+                storeFile rootProject.file(keystoreProperties['storeFile'])
+                storePassword keystoreProperties['storePassword']
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystorePropertiesFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.activity:activity:$androidxActivityVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    implementation "com.google.firebase:firebase-messaging:25.0.1"
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+if (firebaseConfigured) {
+    apply plugin: 'com.google.gms.google-services'
+} else {
+    logger.lifecycle("google-services.json not found. Push registration is skipped and will not crash the app.")
+}
+
+// cap sync writes the stock push plugin class. Route it through the safe wrapper
+// so PushNotifications.register() cannot kill the process when Firebase is absent.
+tasks.register("guardCapacitorPushPlugin") {
+    doLast {
+        def pluginsFile = file("src/main/assets/capacitor.plugins.json")
+        if (!pluginsFile.exists()) {
+            logger.warn("capacitor.plugins.json is missing; run cap sync before assembling")
+            return
+        }
+        def original = "com.capacitorjs.plugins.pushnotifications.PushNotificationsPlugin"
+        def safe = "com.pomahguesthouse.admin.SafePushNotificationsPlugin"
+        def text = pluginsFile.getText("UTF-8")
+        if (text.contains(original)) {
+            pluginsFile.write(text.replace(original, safe), "UTF-8")
+            logger.lifecycle("Push plugin routed through SafePushNotificationsPlugin")
+        }
+    }
+}
+preBuild.dependsOn guardCapacitorPushPlugin

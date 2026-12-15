@@ -1,16 +1,22 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { supabasePublic } from "@/integrations/supabase/client.server";
+import { CANONICAL_ORIGIN } from "@/public/lib/public-seo";
+import { toPublicSettings } from "@/public/lib/public-settings";
+import { attachTodayRates } from "@/public/lib/today-rate.server";
+import { effectivePublicRate } from "@/public/lib/today-rate";
 
 export const Route = createFileRoute("/llms.txt")({
   server: {
     handlers: {
-      GET: async ({ request }) => {
-        const origin = new URL(request.url).origin;
+      GET: async () => {
+        const origin = CANONICAL_ORIGIN;
         const { data: propData } = await supabasePublic.rpc("get_public_property" as never);
-        const property = (propData ?? {}) as Record<string, string | null | undefined>;
-        const { data: roomTypes } = await supabasePublic
+        const property = (toPublicSettings(propData) ?? {}) as Record<string, string | null | undefined>;
+        const { data: roomRows } = await supabasePublic
           .from("room_types")
-          .select("name, slug, description, base_rate, capacity, bed_type");
+          .select("id, name, slug, description, base_rate, capacity, bed_type");
+        // Harga efektif hari ini (WIB) dari room_daily_rates, fallback base_rate.
+        const roomTypes = await attachTodayRates(supabasePublic, roomRows ?? []);
 
         const lines: string[] = [];
         lines.push(`# ${property?.name ?? "Pomah Guesthouse"}`);
@@ -25,7 +31,7 @@ export const Route = createFileRoute("/llms.txt")({
         lines.push(`- [Book](${origin}/book)`);
         lines.push("", "## Rooms");
         for (const r of roomTypes ?? []) {
-          const rateFormatted = `Rp ${Number(r.base_rate).toLocaleString("id-ID")}`;
+          const rateFormatted = `Rp ${Number(effectivePublicRate(r) ?? 0).toLocaleString("id-ID")}`;
           lines.push(
             `- [${r.name}](${origin}/rooms/${r.slug}) (${rateFormatted}/night, sleeps ${r.capacity}${r.bed_type ? `, ${r.bed_type}` : ""}): ${r.description ?? ""}`,
           );

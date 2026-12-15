@@ -10,15 +10,27 @@
  * Semua pengiriman dicatat ke `notification_logs` (status, attempts, error)
  * dengan `dedupe_key` unik untuk mencegah pengiriman ganda.
  *
- * Pemicu di hot-path memanggil fungsi-fungsi ini secara fire-and-forget
- * agar tidak memblokir alur utama (booking creation, webhook reply).
+ * Booking baru ditunggu pemanggil lewat `awaitNotifyNewBooking` (batas waktu)
+ * supaya Worker tidak memutus kirim. Event lain boleh tetap fire-and-forget.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fmtDateID } from "@/lib/date";
+import { formatPaymentProofSummary } from "./payment-proof-match";
+import type { PaymentProofResult } from "./payment-proof.service";
+import { findNotificationThreadId } from "./notification-thread-resolver";
+import { isMetaConfigured, sendMetaTemplateMessage } from "./whatsapp-meta.service";
 import { sendWhatsAppMessage } from "./whatsapp.service";
-import { sendMessage as tgSendMessage, sendPhoto as tgSendPhoto, type ReplyMarkup } from "./telegram.service";
-import { normalizeAssistantName } from "@/ai/agents/persona";
+import {
+  STAFF_ALERT_MAX_ATTEMPTS,
+  STAFF_BOOKING_ALERT_TIMEOUT_MS,
+  buildGenericStaffTemplateParams,
+  buildStaffBookingAlert,
+  buildStaffPushFromMessage,
+  deliverStaffBookingMessage,
+  isCutOffPendingLog,
+  resolveStaffBookingTemplate,
+  staffAlertDedupeKey, staffAlertWhatsAppEnabled } from "./staff-booking-alert";
 
 type Db = SupabaseClient<any, any, any>;
 
@@ -27,150 +39,25 @@ interface ManagerContact {
   name: string;
   phone: string;
   role: string;
-  telegram_chat_id: string | null;
 }
 
-type Channel = "wa" | "telegram";
+type Channel = "wa";
 
-interface PropertyTokens {
-  waToken: string | null;
-  telegramToken: string | null;
+/** A notification_logs row left `pending` longer than this is treated as failed and retried. */
+export const PENDING_STALE_MS = 10 * 60 * 1000;
+
+/** Backoff before attempts 1..3. Tests may replace entries to avoid sleeping. */
+export const STAFF_NOTIFY_RETRY_DELAYS_MS = [0, 1000, 2000, 4000];
+
+export function isRetryablePendingLog(
+  row: { status?: string | null; created_at?: string | null } | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (!row || row.status !== "pending") return false;
+  const created = Date.parse(row.created_at ?? "");
+  if (!Number.isFinite(created)) return true;
+  return now - created > PENDING_STALE_MS;
 }
-
-async function getPropertyTokens(db: Db): Promise<PropertyTokens> {
-  const { data } = await db
-    .from("properties")
-    .select("wpp_token, telegram_bot_token")
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-  return {
-    waToken: (data?.wpp_token as string | null) ?? null,
-    telegramToken: (data?.telegram_bot_token as string | null) ?? null,
-  };
-}
-
-/* ---------------- Agent persona + channel resolution ---------------- */
-
-/** Default persona names (mirror src/routes/admin/ai-lab.tsx). */
-const DEFAULT_PERSONA: Record<string, string> = {
-  "front-office": "Rania",
-  pricing: "Julia",
-  "customer-care": "Dewi",
-  finance: "Santi",
-  content: "Rara",
-  manager: "Alexandria",
-};
-
-const AGENT_LABEL: Record<string, string> = {
-  "front-office": "Front Office",
-  pricing: "Pricing",
-  "customer-care": "Customer Care",
-  finance: "Finance",
-  content: "Content Manager",
-  manager: "Manager",
-};
-
-async function loadAgentPersonas(db: Db): Promise<Record<string, string>> {
-  const personas: Record<string, string> = { ...DEFAULT_PERSONA };
-  try {
-    const { data } = await db
-      .from("properties")
-      .select("ai_lab_config")
-      .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-    const agents = ((data?.ai_lab_config as any)?.agents ?? {}) as Record<string, any>;
-    for (const key of Object.keys(personas)) {
-      const name = normalizeAssistantName(agents?.[key]?.managerName, "");
-      if (name) personas[key] = name;
-    }
-  } catch (e) {
-    console.warn("[ManagerNotifier] persona load failed:", e);
-  }
-  return personas;
-}
-
-function signature(agentKey: string, personas: Record<string, string>): string {
-  const name = personas[agentKey] ?? DEFAULT_PERSONA[agentKey] ?? "Tim";
-  const role = AGENT_LABEL[agentKey] ?? "Tim";
-  return `\n\n— ${name} (${role})`;
-}
-
-interface AgentChannelRow {
-  chat_id: string;
-  agent_key: string;
-  label: string | null;
-  message_thread_id: string | null;
-}
-
-async function loadAgentChannels(db: Db, agentKeys: string[]): Promise<AgentChannelRow[]> {
-  if (agentKeys.length === 0) return [];
-  const { data, error } = await db
-    .from("telegram_agent_channels")
-    .select("chat_id, agent_key, label, message_thread_id")
-    .in("agent_key", agentKeys)
-    .eq("is_active", true);
-  if (error) {
-    console.warn("[ManagerNotifier] agent channels load failed:", error.message);
-    return [];
-  }
-  return (data ?? []) as AgentChannelRow[];
-}
-
-/**
- * Send a notification to the Telegram group(s) bound to each agent key.
- * Each agent gets the message with their own persona signature so the
- * group sees who "spoke" — useful when several agents share one Telegram
- * workspace.
- */
-async function fanOutToAgentChannels(
-  db: Db,
-  agentKeys: string[],
-  base: {
-    eventType: SendOptions["eventType"];
-    message: string;
-    fileUrl?: string;
-    replyMarkup?: ReplyMarkup;
-    relatedId?: string | null;
-    dedupeKeyFor: (agentKey: string, chatId: string) => string;
-  },
-): Promise<void> {
-  const [channels, personas] = await Promise.all([loadAgentChannels(db, agentKeys), loadAgentPersonas(db)]);
-  if (channels.length === 0) return;
-
-  const tasks = await Promise.all(
-    channels.map(async (ch) => {
-      const messageWithSig = base.message + signature(ch.agent_key, personas);
-      const dedupSuffix = ch.message_thread_id ? `${ch.chat_id}:t${ch.message_thread_id}` : ch.chat_id;
-      // Resolve per-agent bot token; falls back to property-wide token.
-      const agentBotToken = await getAgentBotToken(db, ch.agent_key);
-      return sendWithRetry(db, null, {
-        eventType: base.eventType,
-        message: messageWithSig,
-        fileUrl: base.fileUrl,
-        relatedId: base.relatedId,
-        channel: "telegram",
-        dedupeKey: base.dedupeKeyFor(ch.agent_key, dedupSuffix),
-        replyMarkup: base.replyMarkup,
-        messageThreadId: ch.message_thread_id ?? undefined,
-        agentBotToken,
-        recipient: {
-          id: `agent:${ch.agent_key}:${ch.chat_id}${ch.message_thread_id ? ":t" + ch.message_thread_id : ""}`,
-          name: ch.label || `${AGENT_LABEL[ch.agent_key] ?? ch.agent_key} channel`,
-          phone: "",
-          role: "agent_channel",
-          telegram_chat_id: ch.chat_id,
-        },
-      });
-    }),
-  );
-  await Promise.all(tasks);
-}
-
-/* ------------------------------------------------------------------ */
-/* Helpers                                                            */
-/* ------------------------------------------------------------------ */
 
 async function getWaToken(db: Db): Promise<string | null> {
   const { data } = await db
@@ -182,15 +69,22 @@ async function getWaToken(db: Db): Promise<string | null> {
   return (data?.wpp_token as string | null) ?? null;
 }
 
+/* ------------------------------------------------------------------ */
+/* Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
 async function getActiveManagers(db: Db, role?: string): Promise<ManagerContact[]> {
-  let query = db.from("property_managers").select("id, name, phone, role, telegram_chat_id, is_active");
+  // TODO: Jangan mulai menghormati property_managers.is_muted. Pengelola yang
+  // di-mute (mis. Bu Titik, booking_manager) tetap harus menerima alert
+  // operasional, termasuk booking baru.
+  let query = db.from("property_managers").select("id, name, phone, role, is_active");
 
   if (role) query = query.eq("role", role);
   let { data, error } = await query;
 
   if (error && (error.code === "PGRST106" || String(error.message).includes("is_active"))) {
     console.warn("[ManagerNotifier] Failed with is_active, falling back");
-    let fallbackQuery = db.from("property_managers").select("id, name, phone, role, telegram_chat_id");
+    let fallbackQuery = db.from("property_managers").select("id, name, phone, role");
     if (role) fallbackQuery = fallbackQuery.eq("role", role);
     const fallback = await fallbackQuery;
     data = fallback.data as any;
@@ -219,7 +113,10 @@ interface SendOptions {
     | "zombie_timeout"
     | "booking_stuck"
     | "rpc_failure"
-    | "ai_credit_low";
+    | "ai_credit_low"
+    | "booking_write_failed"
+    | "booking_change_request"
+    | "admin_handoff";
   recipient: ManagerContact;
   message: string;
   fileUrl?: string;
@@ -227,63 +124,72 @@ interface SendOptions {
   relatedId?: string | null;
   /** Channel this delivery targets — affects log row + dedupe scoping. */
   channel: Channel;
-  /** Optional inline keyboard (Telegram-only; ignored for WA). */
-  replyMarkup?: ReplyMarkup;
-  /** Telegram Topic ID for supergroup forum threads. */
-  messageThreadId?: string;
-  /** Override Telegram bot token (per-agent bot). Falls back to
-   *  the property-wide token when null/undefined. */
-  agentBotToken?: string | null;
+  /**
+   * Bila diisi, alert booking baru dikirim sebagai template Utility,
+   * bukan teks bebas. `message` tetap disimpan di notification_logs.
+   */
+  staffTemplate?: {
+    name: string;
+    languageCode: string;
+    bodyParams: string[];
+  };
 }
 
+type WaDeliverResult = { ok: boolean; error?: string; messageId?: string | null };
+
+type WaDeliver = (opts: SendOptions, waToken: string | null) => Promise<WaDeliverResult>;
+
 /**
- * Kirim pesan ke satu manager via satu channel (wa atau telegram), dengan
- * retry 3x backoff. `notification_logs` di-dedupe per (channel, dedupe_key)
- * sehingga dua channel untuk event yang sama berjalan independen — hanya
- * memblokir kalau channel + key persis sama (mis. webhook + agent untuk
- * payment proof yang sama).
+ * Kirim pesan WhatsApp ke satu manager, dengan retry 3x backoff.
+ * `notification_logs` di-dedupe per (channel, dedupe_key).
+ * Baris `pending` yang lebih tua dari 10 menit dianggap gagal dan dicoba lagi.
+ * Mengembalikan true hanya jika pengiriman kali ini benar-benar sukses.
  */
-async function sendWithRetry(db: Db, waToken: string | null, opts: SendOptions): Promise<void> {
-  // Cegah duplikat per channel: jika (channel, dedupe_key) sudah ada
-  // dengan status sent, skip.
+export async function sendWithRetry(
+  db: Db,
+  waToken: string | null,
+  opts: SendOptions,
+  deliver: WaDeliver = dispatchByChannel,
+): Promise<boolean> {
   const { data: existing } = await db
     .from("notification_logs")
-    .select("id, status")
+    .select("id, status, created_at, attempts")
     .eq("dedupe_key", opts.dedupeKey)
     .eq("channel", opts.channel)
     .maybeSingle();
 
   if (existing) {
     const status = (existing as any).status as string;
-    if (status === "sent") {
+    if (status === "sent" || status === "delivered" || status === "read") {
       console.info(`[ManagerNotifier] Skip — sudah terkirim: ${opts.dedupeKey}`);
-      return;
+      return false;
     }
     if (status === "pending") {
-      // Pengiriman sedang dalam proses (atau baru saja di-insert oleh cron
-      // menit sebelumnya dan belum selesai) — jangan kirim ganda.
-      console.info(`[ManagerNotifier] Skip — sedang pending: ${opts.dedupeKey}`);
-      return;
+      const cutOff = isCutOffPendingLog(existing as any);
+      const stale = isRetryablePendingLog(existing as any);
+      if (!cutOff && !stale) {
+        console.info(`[ManagerNotifier] Skip — sedang pending: ${opts.dedupeKey}`);
+        return false;
+      }
+      console.info(
+        `[ManagerNotifier] ${cutOff ? "Pending 0 attempt terputus" : "Pending >10 menit"}, dicoba ulang: ${opts.dedupeKey}`,
+      );
     }
     if (status === "failed") {
-      // Sudah dicoba 3x dan gagal dalam window 30 menit ini (WhatsApp gateway down?).
+      // Sudah dicoba 3x dan gagal dalam window ini (WhatsApp gateway down?).
       // Biarkan window berikutnya yang retry agar tidak spam tiap menit.
       console.info(`[ManagerNotifier] Skip — gagal di window ini, tunggu window berikutnya: ${opts.dedupeKey}`);
-      return;
+      return false;
     }
   }
 
-  // Insert/upsert log row sebagai pending.
   let logId: string | null = (existing as any)?.id ?? null;
   if (!logId) {
     const { data: inserted, error: insErr } = await db
       .from("notification_logs")
       .insert({
         event_type: opts.eventType,
-        recipient_phone:
-          opts.channel === "telegram"
-            ? (opts.recipient.telegram_chat_id ?? opts.recipient.phone)
-            : opts.recipient.phone,
+        recipient_phone: opts.recipient.phone,
         recipient_role: opts.recipient.role,
         message: opts.message,
         attachment_url: opts.fileUrl ?? null,
@@ -296,7 +202,6 @@ async function sendWithRetry(db: Db, waToken: string | null, opts: SendOptions):
       .select("id")
       .single();
     if (insErr || !inserted) {
-      // Race condition pada unique key → ambil baris yang sudah ada.
       const { data: again } = await db
         .from("notification_logs")
         .select("id")
@@ -306,23 +211,24 @@ async function sendWithRetry(db: Db, waToken: string | null, opts: SendOptions):
       logId = (again as any)?.id ?? null;
       if (!logId) {
         console.error("[ManagerNotifier] Gagal insert log:", insErr?.message);
-        return;
+        return false;
       }
     } else {
       logId = inserted.id as string;
     }
   }
 
-  const delays = [0, 1000, 2000, 4000];
   let lastError = "";
 
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    if (delays[attempt - 1] > 0) {
-      await new Promise((r) => setTimeout(r, delays[attempt - 1]));
+  for (let attempt = 1; attempt <= STAFF_ALERT_MAX_ATTEMPTS; attempt++) {
+    const delay = STAFF_NOTIFY_RETRY_DELAYS_MS[attempt - 1] ?? 0;
+    if (delay > 0) {
+      await new Promise((r) => setTimeout(r, delay));
     }
-    const result = await dispatchByChannel(opts, waToken);
+    const result = await deliver(opts, waToken);
+    const wamid = result.messageId?.trim() ?? "";
 
-    if (result.ok) {
+    if (result.ok && wamid) {
       await db
         .from("notification_logs")
         .update({
@@ -330,78 +236,127 @@ async function sendWithRetry(db: Db, waToken: string | null, opts: SendOptions):
           attempts: attempt,
           sent_at: new Date().toISOString(),
           error: null,
+          provider_message_id: wamid,
         })
         .eq("id", logId);
       console.info(`[ManagerNotifier] Terkirim ke ${opts.recipient.name} via ${opts.channel} (attempt ${attempt})`);
-      return;
+      return true;
     }
-    lastError = result.error ?? "unknown error";
+    lastError = result.ok
+      ? result.error?.trim() || "Meta tidak mengembalikan id pesan"
+      : result.error ?? "unknown error";
     console.warn(
       `[ManagerNotifier] Gagal kirim ke ${opts.recipient.name} via ${opts.channel} (attempt ${attempt}): ${lastError}`,
     );
   }
 
-  await db.from("notification_logs").update({ status: "failed", attempts: 3, error: lastError }).eq("id", logId);
+  await db
+    .from("notification_logs")
+    .update({ status: "failed", attempts: STAFF_ALERT_MAX_ATTEMPTS, error: lastError })
+    .eq("id", logId);
+  return false;
 }
 
-async function dispatchByChannel(
-  opts: SendOptions,
-  waToken: string | null,
-): Promise<{ ok: boolean; error?: string }> {
-  if (opts.channel === "wa") {
-    if (!waToken) return { ok: false, error: "no whatsapp token" };
-    const r = await sendWhatsAppMessage(waToken, opts.recipient.phone, opts.message, opts.fileUrl);
-    return { ok: r.ok, error: r.error ?? undefined };
-  }
-  // telegram
-  const tgToken = opts.agentBotToken ?? (await getTelegramTokenCached());
-  if (!tgToken) return { ok: false, error: "no telegram token" };
-  if (!opts.recipient.telegram_chat_id) return { ok: false, error: "no telegram chat_id" };
-  const sendOpts: any = {};
-  if (opts.replyMarkup) sendOpts.reply_markup = opts.replyMarkup;
-  if (opts.messageThreadId) sendOpts.message_thread_id = opts.messageThreadId;
-  if (opts.fileUrl) {
-    return tgSendPhoto(tgToken, opts.recipient.telegram_chat_id, opts.fileUrl, opts.message, sendOpts);
-  }
-  return tgSendMessage(tgToken, opts.recipient.telegram_chat_id, opts.message, sendOpts);
-}
-
-// Per-invocation cache so a notif that fans out to N managers doesn't
-// re-query the properties row N times.
-let cachedTelegramToken: { value: string | null; at: number } | null = null;
-const TG_TOKEN_TTL_MS = 60_000;
-async function getTelegramTokenCached(): Promise<string | null> {
-  const now = Date.now();
-  if (cachedTelegramToken && now - cachedTelegramToken.at < TG_TOKEN_TTL_MS) {
-    return cachedTelegramToken.value;
-  }
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const tokens = await getPropertyTokens(supabaseAdmin as any);
-  cachedTelegramToken = { value: tokens.telegramToken, at: now };
-  return tokens.telegramToken;
-}
-
-/** Per-agent bot token cache (so a notif fanning out to N agent channels
- *  doesn't N-query the bots table). Keyed by agent_key. */
-const cachedAgentBots = new Map<string, { token: string | null; at: number }>();
-async function getAgentBotToken(db: Db, agentKey: string): Promise<string | null> {
-  const cached = cachedAgentBots.get(agentKey);
-  if (cached && Date.now() - cached.at < TG_TOKEN_TTL_MS) return cached.token;
-  const { data } = await db
-    .from("telegram_agent_bots")
-    .select("bot_token, is_active")
-    .eq("agent_key", agentKey)
-    .maybeSingle();
-  const token = data?.is_active && data?.bot_token ? (data.bot_token as string) : null;
-  cachedAgentBots.set(agentKey, { token, at: Date.now() });
-  return token;
+function acceptedMetaResult(result: {
+  ok: boolean;
+  error?: string | null;
+  messageId?: string | null;
+}): WaDeliverResult {
+  if (!result.ok) return { ok: false, error: result.error ?? undefined, messageId: result.messageId ?? null };
+  const messageId = result.messageId?.trim() ?? "";
+  if (!messageId) return { ok: false, error: "Meta tidak mengembalikan id pesan" };
+  return { ok: true, messageId };
 }
 
 /**
- * High-level fan-out: send the same notification to every active manager
- * via every channel they have configured (WA + Telegram in parallel).
- * `dedupeKey` should be unique per (event, manager) — the channel suffix
- * is added internally so the two channels for one manager don't collide.
+ * Template untuk satu kiriman staf: template khusus event bila ada, kalau
+ * tidak template handoff generik (`WHATSAPP_STAFF_HANDOFF_TEMPLATE_NAME`).
+ * Teks bebas ke staf ditolak Meta di luar jendela 24 jam (131047/131026):
+ * 32 dari 32 alert WA staf gagal karena itu (Nov–Des 2026).
+ */
+export function resolveDeliveryTemplate(
+  opts: Pick<SendOptions, "message" | "staffTemplate">,
+  env: Record<string, string | undefined> = process.env,
+): { name: string; lang: string; bodyParams: string[] } | null {
+  if (opts.staffTemplate) {
+    return {
+      name: opts.staffTemplate.name,
+      lang: opts.staffTemplate.languageCode,
+      bodyParams: opts.staffTemplate.bodyParams,
+    };
+  }
+  const generic = resolveStaffHandoffTemplate(env);
+  if (!generic) return null;
+  return { name: generic.name, lang: generic.lang, bodyParams: buildGenericStaffTemplateParams(opts.message) };
+}
+
+async function dispatchByChannel(opts: SendOptions, _waToken: string | null): Promise<WaDeliverResult> {
+  if (!isMetaConfigured()) return { ok: false, error: "WhatsApp Business belum terhubung" };
+  const template = resolveDeliveryTemplate(opts);
+  const sent = await deliverStaffBookingMessage(
+    {
+      phone: opts.recipient.phone,
+      message: opts.message,
+      fileUrl: template ? undefined : opts.fileUrl,
+      template,
+    },
+    {
+      sendTemplate: sendMetaTemplateMessage,
+      sendText: (phone, message, fileUrl) => sendWhatsAppMessage("", phone, message, fileUrl),
+    },
+  );
+  return acceptedMetaResult(sent);
+}
+
+export { staffAlertWhatsAppEnabled };
+
+/**
+ * Alert kesehatan bot ke super admin: push sekali per `dedupeBase` saat WA
+ * mati, atau WA per admin (dedupe `waKeyFor`) saat WA hidup.
+ * True bila ada yang benar-benar dikirim kali ini.
+ */
+async function alertSuperAdmins(
+  db: Db,
+  waToken: string | null,
+  superAdmins: ManagerContact[],
+  opts: {
+    eventType: SendOptions["eventType"];
+    message: string;
+    relatedId?: string | null;
+    dedupeBase: string;
+    waKeyFor: (admin: ManagerContact) => string;
+    url?: string | null;
+  },
+): Promise<boolean> {
+  if (!staffAlertWhatsAppEnabled()) {
+    return enqueueStaffPushOnce(db, {
+      eventType: opts.eventType,
+      dedupeKey: opts.dedupeBase,
+      message: opts.message,
+      url: opts.url ?? null,
+      relatedId: opts.relatedId ?? null,
+    });
+  }
+  const results = await Promise.all(
+    superAdmins
+      .filter((admin) => !!admin.phone)
+      .map((admin) =>
+        sendWithRetry(db, waToken, {
+          eventType: opts.eventType,
+          message: opts.message,
+          relatedId: opts.relatedId ?? null,
+          recipient: admin,
+          channel: "wa",
+          dedupeKey: opts.waKeyFor(admin),
+        }),
+      ),
+  );
+  return results.some(Boolean);
+}
+
+/**
+ * Fan-out WhatsApp ke setiap manager yang punya nomor.
+ * `dedupeKey` unik per (event, manager).
  */
 async function fanOut(
   db: Db,
@@ -409,41 +364,120 @@ async function fanOut(
   managers: ManagerContact[],
   base: Omit<SendOptions, "channel" | "recipient" | "dedupeKey"> & {
     dedupeKeyFor: (m: ManagerContact) => string;
-    telegramOnly?: Partial<Pick<SendOptions, "replyMarkup" | "fileUrl" | "message">>;
+    /**
+     * Push aplikasi staf, sekali per event (bukan per manager). Push tidak
+     * terikat jendela 24 jam Meta — saluran yang tetap sampai saat WA gagal.
+     * Kosongkan untuk event yang sudah mengirim push sendiri.
+     */
+    push?: { dedupeKey: string; url?: string | null };
   },
 ): Promise<void> {
-  const tasks: Promise<void>[] = [];
+  if (base.push) {
+    await enqueueStaffPushOnce(db, {
+      eventType: base.eventType,
+      dedupeKey: base.push.dedupeKey,
+      message: base.message,
+      url: base.push.url ?? null,
+      relatedId: base.relatedId ?? null,
+    });
+  }
+  // Alert WA staf mati: push di atas (atau push milik pemanggil) satu-satunya saluran.
+  if (!staffAlertWhatsAppEnabled()) return;
+
+  const tasks: Promise<boolean>[] = [];
   for (const m of managers) {
-    const baseDedup = base.dedupeKeyFor(m);
-    if (m.phone) {
-      tasks.push(
-        sendWithRetry(db, waToken, {
-          eventType: base.eventType,
-          message: base.message,
-          fileUrl: base.fileUrl,
-          relatedId: base.relatedId,
-          recipient: m,
-          channel: "wa",
-          dedupeKey: baseDedup,
-        }),
-      );
-    }
-    if (m.telegram_chat_id) {
-      tasks.push(
-        sendWithRetry(db, waToken, {
-          eventType: base.eventType,
-          message: base.telegramOnly?.message ?? base.message,
-          fileUrl: base.telegramOnly?.fileUrl ?? base.fileUrl,
-          relatedId: base.relatedId,
-          recipient: m,
-          channel: "telegram",
-          dedupeKey: baseDedup,
-          replyMarkup: base.telegramOnly?.replyMarkup,
-        }),
-      );
-    }
+    if (!m.phone) continue;
+    tasks.push(
+      sendWithRetry(db, waToken, {
+        eventType: base.eventType,
+        message: base.message,
+        fileUrl: base.fileUrl,
+        relatedId: base.relatedId,
+        staffTemplate: base.staffTemplate,
+        recipient: m,
+        channel: "wa",
+        dedupeKey: base.dedupeKeyFor(m),
+      }),
+    );
   }
   await Promise.all(tasks);
+}
+
+/**
+ * Push staf "perlu tindakan" dari fitur lain (daftar tunggu, permintaan tinggi).
+ * Sekali per `dedupeKey`. Memakai event `admin_handoff` karena kolom
+ * `notification_logs.event_type` dibatasi CHECK constraint.
+ */
+export async function notifyStaffAction(
+  db: Db,
+  input: { dedupeKey: string; message: string; url?: string | null; relatedId?: string | null },
+): Promise<boolean> {
+  return enqueueStaffPushOnce(db, {
+    eventType: "admin_handoff",
+    dedupeKey: input.dedupeKey,
+    message: input.message,
+    url: input.url ?? "/admin/notifications",
+    relatedId: input.relatedId ?? null,
+  });
+}
+
+const RELATED_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Push staf sekali per `dedupeKey` (klaim lewat indeks unik
+ * notification_logs(channel, dedupe_key)). Tidak pernah throw.
+ */
+async function enqueueStaffPushOnce(
+  db: Db,
+  input: {
+    eventType: SendOptions["eventType"];
+    dedupeKey: string;
+    message: string;
+    url: string | null;
+    relatedId: string | null;
+  },
+): Promise<boolean> {
+  try {
+    const dedupeKey = `push:${input.dedupeKey}`;
+    const claim = await db
+      .from("notification_logs")
+      .insert({
+        event_type: input.eventType,
+        recipient_phone: "staff-push",
+        recipient_role: "staff",
+        message: input.message,
+        status: "sent",
+        attempts: 1,
+        dedupe_key: dedupeKey,
+        related_id: input.relatedId && RELATED_UUID_RE.test(input.relatedId) ? input.relatedId : null,
+        channel: "push",
+        sent_at: new Date().toISOString(),
+      })
+      .select("id")
+      .single();
+    if (claim.error) {
+      const msg = String((claim.error as { message?: string }).message ?? claim.error);
+      if (/duplicate|unique|23505/i.test(msg)) return false; // sudah dipush
+      console.warn("[ManagerNotifier] log push staf gagal (push tetap dicoba):", msg);
+    }
+    const push = buildStaffPushFromMessage(input.message);
+    const { error } = await db.rpc("enqueue_staff_push", {
+      p_payload: {
+        kind: input.eventType,
+        title: push.title,
+        body: push.body,
+        url: input.url ?? "/admin/notifications",
+      },
+    });
+    if (error) {
+      console.warn(`[ManagerNotifier] enqueue_staff_push ${input.eventType}:`, error.message ?? error);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.warn("[ManagerNotifier] push staf error (non-fatal):", e);
+    return false;
+  }
 }
 
 function formatRupiah(value: number | string | null | undefined): string {
@@ -496,7 +530,7 @@ export async function notifyNewBooking(db: Db, bookingId: string): Promise<void>
     const { data: booking, error } = await db
       .from("bookings")
       .select(
-        "id, reference_code, check_in, check_out, nights, total_amount, source, guest_id, guests(full_name), booking_rooms(room_type_id, room_types(name))",
+        "id, reference_code, check_in, check_out, nights, total_amount, paid_amount, payment_status, payment_method, guest_id, guests(full_name), booking_rooms(room_type_id, room_types(name))",
       )
       .eq("id", bookingId)
       .maybeSingle();
@@ -507,45 +541,77 @@ export async function notifyNewBooking(db: Db, bookingId: string): Promise<void>
     }
 
     const b = booking as any;
-    const guestName = b.guests?.full_name ?? "Tamu";
-    const roomName = summarizeBookingRooms(b.booking_rooms);
-    const message =
-      "🏨 NEW BOOKING ALERT\n\n" +
-      `Guest: ${guestName}\n` +
-      `Room: ${roomName}\n` +
-      `Check-in: ${fmtDateID(b.check_in)}\n` +
-      `Check-out: ${fmtDateID(b.check_out)}\n` +
-      `Nights: ${b.nights ?? "-"}\n` +
-      `Total: ${formatRupiah(b.total_amount)}\n` +
-      `Source: ${sourceLabel(b.source)}\n\n` +
-      `Booking Code:\n${b.reference_code ?? b.id}\n\n` +
-      "Please review in Manager Dashboard.";
+    const guest = Array.isArray(b.guests) ? b.guests[0] : b.guests;
+    const alert = buildStaffBookingAlert({
+      referenceCode: b.reference_code,
+      bookingId: b.id,
+      guestName: guest?.full_name,
+      rooms: b.booking_rooms,
+      checkIn: b.check_in,
+      checkOut: b.check_out,
+      nights: b.nights,
+      totalAmount: b.total_amount,
+      paidAmount: b.paid_amount,
+      paymentStatus: b.payment_status,
+      paymentMethod: b.payment_method,
+    });
+    const template = resolveStaffBookingTemplate();
 
-    const { waToken } = await getPropertyTokens(db);
-    const allManagers = await getActiveManagers(db);
-    const managers = allManagers.filter((m) => !!m.phone || !!m.telegram_chat_id);
-    if (managers.length === 0) {
-      console.info("[ManagerNotifier] Belum ada nomor WA / Telegram pengelola aktif untuk notifikasi booking baru");
+    const waToken = await getWaToken(db);
+    const managers = (await getActiveManagers(db)).filter((m) => !!m.phone);
+    if (managers.length === 0 && staffAlertWhatsAppEnabled()) {
+      console.info("[ManagerNotifier] Belum ada nomor WA pengelola aktif untuk notifikasi booking baru");
       return;
     }
 
-    await Promise.all([
-      fanOut(db, waToken, managers, {
-        eventType: "new_booking",
-        message,
-        relatedId: b.id,
-        dedupeKeyFor: (m) => `new_booking:${b.id}:${m.id}`,
-      }),
-      // Bookings concern Front Office (intake) and Manager (oversight) channels.
-      fanOutToAgentChannels(db, ["front-office", "manager"], {
-        eventType: "new_booking",
-        message,
-        relatedId: b.id,
-        dedupeKeyFor: (agent, chat) => `new_booking:${b.id}:agent:${agent}:${chat}`,
-      }),
-    ]);
+    await fanOut(db, waToken, managers, {
+      eventType: "new_booking",
+      message: alert.message,
+      relatedId: b.id,
+      staffTemplate: template
+        ? { name: template.name, languageCode: template.lang, bodyParams: alert.params }
+        : undefined,
+      dedupeKeyFor: (m) => staffAlertDedupeKey(b.id, m.id),
+      push: { dedupeKey: `new_booking:${b.id}`, url: "/admin/bookings" },
+    });
   } catch (e) {
     console.error("[ManagerNotifier] notifyNewBooking error:", e);
+  }
+}
+
+/**
+ * Tunggu alert booking baru. Timeout dan error tidak melempar, supaya
+ * simpan booking tetap berhasil. Dedupe tetap di `notifyNewBooking`.
+ */
+export async function awaitNotifyNewBooking(
+  db: Db,
+  bookingId: string,
+  opts?: { timeoutMs?: number; notify?: (db: Db, bookingId: string) => Promise<void> },
+): Promise<void> {
+  const timeoutMs = opts?.timeoutMs ?? STAFF_BOOKING_ALERT_TIMEOUT_MS;
+  const notify = opts?.notify ?? notifyNewBooking;
+  const work = Promise.resolve()
+    .then(() => notify(db, bookingId))
+    .catch((err) => {
+      console.error(
+        `[ManagerNotifier] notifyNewBooking gagal booking=${bookingId.slice(0, 8)}:`,
+        err instanceof Error ? err.message : err,
+      );
+    });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      work.then(() => "done" as const),
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs);
+      }),
+    ]);
+    if (result === "timeout") {
+      console.warn(`[ManagerNotifier] notifyNewBooking timeout ${timeoutMs}ms booking=${bookingId.slice(0, 8)}`);
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -589,27 +655,17 @@ export async function notifyBookingExpired(db: Db, bookingId: string): Promise<v
       "Batas waktu pembayaran (1 jam) terlewat tanpa pembayaran. Kamar otomatis kembali tersedia. " +
       "Follow up tamu bila masih berminat.";
 
-    const { waToken } = await getPropertyTokens(db);
-    const allManagers = await getActiveManagers(db);
-    const managers = allManagers.filter((m) => !!m.phone || !!m.telegram_chat_id);
-
-    await Promise.all([
-      managers.length > 0
-        ? fanOut(db, waToken, managers, {
-            eventType: "booking_expired",
-            message,
-            relatedId: b.id,
-            dedupeKeyFor: (m) => `booking_expired:${b.id}:${m.id}`,
-          })
-        : Promise.resolve(),
-      // Expired booking relevan untuk Front Office (follow up) & Manager.
-      fanOutToAgentChannels(db, ["front-office", "manager"], {
+    const waToken = await getWaToken(db);
+    const managers = (await getActiveManagers(db)).filter((m) => !!m.phone);
+    if (managers.length > 0 || !staffAlertWhatsAppEnabled()) {
+      await fanOut(db, waToken, managers, {
         eventType: "booking_expired",
         message,
         relatedId: b.id,
-        dedupeKeyFor: (agent, chat) => `booking_expired:${b.id}:agent:${agent}:${chat}`,
-      }),
-    ]);
+        dedupeKeyFor: (m) => `booking_expired:${b.id}:${m.id}`,
+        push: { dedupeKey: `booking_expired:${b.id}`, url: "/admin/bookings" },
+      });
+    }
   } catch (e) {
     console.warn("[ManagerNotifier] notifyBookingExpired error (non-fatal):", e);
   }
@@ -724,56 +780,58 @@ export async function notifyBookingUpdated(
       lines.join("\n") +
       `\n\nDiubah oleh: ${actor}`;
 
-    const { waToken } = await getPropertyTokens(db);
+    const waToken = await getWaToken(db);
     const managers = await getActiveManagers(db);
-    if (managers.length === 0) return;
+    if (managers.length === 0 && staffAlertWhatsAppEnabled()) return;
 
     const changeHash = shortHash(lines.join("|"));
 
-    await Promise.all([
-      fanOut(db, waToken, managers, {
-        eventType: "booking_updated",
-        message,
-        relatedId: b.id,
-        dedupeKeyFor: (m) => `booking_updated:${b.id}:${changeHash}:${m.id}`,
-      }),
-      fanOutToAgentChannels(db, ["front-office", "manager"], {
-        eventType: "booking_updated",
-        message,
-        relatedId: b.id,
-        dedupeKeyFor: (agent, chat) => `booking_updated:${b.id}:${changeHash}:agent:${agent}:${chat}`,
-      }),
-    ]);
+    await fanOut(db, waToken, managers, {
+      eventType: "booking_updated",
+      message,
+      relatedId: b.id,
+      dedupeKeyFor: (m) => `booking_updated:${b.id}:${changeHash}:${m.id}`,
+      push: { dedupeKey: `booking_updated:${b.id}:${changeHash}`, url: "/admin/bookings" },
+    });
   } catch (e) {
     console.error("[ManagerNotifier] notifyBookingUpdated error:", e);
   }
 }
 
-import type { PaymentProofResult } from "./payment-proof.service";
-
 export interface PaymentProofInput {
   threadId: string | null;
   phone: string;
   guestName: string | null;
-  /** URL publik gambar bukti transfer. Opsional: Evolution API tidak memberi URL
-   *  publik, jadi bisa undefined — dalam kasus itu notif dikirim teks saja
-   *  (tanpa forward gambar), dan hasil OCR tetap disertakan. */
+  /** URL publik gambar bukti transfer. Opsional: bila tidak ada URL http(s),
+   *  notif dikirim teks saja (tanpa forward gambar), dan hasil OCR tetap disertakan. */
   imageUrl?: string;
   messageId: string;
   /** Hasil analisis Vision OCR (opsional — jika undefined, kirim notif sederhana) */
   ocrResult?: PaymentProofResult;
+  /** Tautan inbox admin, mis. /admin/whatsapp?thread=… */
+  chatUrl?: string | null;
 }
 
 function matchStatusEmoji(status: string): string {
   switch (status) {
     case "matched":
       return "✅ COCOK";
+    case "matched_dp":
+      return "✅ COCOK DP 50%";
+    case "matched_full":
+      return "✅ COCOK LUNAS";
+    case "matched_remaining":
+      return "✅ COCOK SISA";
+    case "partial":
+      return "⚠️ KURANG DARI TAGIHAN";
+    case "overpaid":
+      return "⚠️ LEBIH BAYAR";
     case "unmatched":
-      return "❌ TIDAK COCOK";
+      return "❌ BELUM COCOK";
     case "ambiguous":
       return "⚠️ PERLU DICEK";
     case "no_pending_booking":
-      return "ℹ️ TIDAK ADA BOOKING PENDING";
+      return "ℹ️ TIDAK ADA BOOKING TERBUKA";
     default:
       return "❓ " + status;
   }
@@ -816,8 +874,8 @@ export async function notifyPaymentProof(db: Db, input: PaymentProofInput): Prom
     const ocr = input.ocrResult?.ocr;
     const match = input.ocrResult?.match;
 
-    // Hanya URL http(s) yang bisa diteruskan sebagai lampiran WA/Telegram.
-    // Data URI (Evolution API base64) atau undefined → notif teks saja.
+    // Hanya URL http(s) yang bisa diteruskan sebagai lampiran WhatsApp.
+    // Data URI atau undefined → notif teks saja.
     const publicImageUrl =
       input.imageUrl && /^https?:\/\//i.test(input.imageUrl) ? input.imageUrl : undefined;
 
@@ -836,12 +894,19 @@ export async function notifyPaymentProof(db: Db, input: PaymentProofInput): Prom
         .filter(Boolean)
         .join("\n");
 
+      const summary = match ? (match.summary || formatPaymentProofSummary(match)) : null;
       const matchLines = match
         ? [
+            summary ? `  ${summary}` : null,
             `  Status: ${matchStatusEmoji(match.status)}`,
             match.booking_code ? `  Kode Booking: ${match.booking_code}` : null,
+            match.expected_amount != null ? `  Patokan: ${fmtRp(match.expected_amount)}` : null,
             match.booking_amount != null ? `  Total Tagihan: ${fmtRp(match.booking_amount)}` : null,
             match.amount_diff != null ? `  Selisih: ${fmtRp(match.amount_diff)}` : null,
+            match.destination_ok === false
+              ? "  ⚠️ Rekening tujuan perlu dicek staf (bukan BCA 0095584379 a.n. Faizal Abdurachman)."
+              : null,
+            "  Pembayaran tidak diubah otomatis — staf yang mengonfirmasi.",
           ]
             .filter(Boolean)
             .join("\n")
@@ -853,7 +918,8 @@ export async function notifyPaymentProof(db: Db, input: PaymentProofInput): Prom
         `Telepon: ${input.phone}\n\n` +
         `📋 Hasil OCR:\n${ocrLines || "  (tidak ada data terekstrak)"}\n\n` +
         `🔍 Pencocokan Booking:\n${matchLines}\n\n` +
-        "Silakan verifikasi dan konfirmasi di Dashboard.";
+        "Silakan verifikasi dan konfirmasi di Dashboard." +
+        (input.chatUrl ? `\n\nChat: ${input.chatUrl}` : "");
     } else {
       // Fallback: simple notification (OCR gagal atau tidak tersedia)
       message =
@@ -862,48 +928,57 @@ export async function notifyPaymentProof(db: Db, input: PaymentProofInput): Prom
         `Kode Booking: ${bookingCode ?? "-"}\n\n` +
         "Bukti transfer telah dikirim dan memerlukan verifikasi manual.\n" +
         (input.ocrResult?.error ? `\n⚠️ OCR gagal: ${input.ocrResult.error}\n` : "") +
-        (publicImageUrl ? `\nLampiran:\n${publicImageUrl}` : "");
+        (publicImageUrl ? `\nLampiran:\n${publicImageUrl}` : "") +
+        (input.chatUrl ? `\n\nChat: ${input.chatUrl}` : "");
     }
 
-    const { waToken } = await getPropertyTokens(db);
+    // Jalur inbound sudah push sendiri (`payment_proof:<id>:inbound`). Jalur
+    // lain (tool CC bukti transfer) belum — push di sini, sekali per pesan.
+    const { data: inboundPush } = await db
+      .from("notification_logs")
+      .select("id")
+      .eq("dedupe_key", `payment_proof:${input.messageId}:inbound`)
+      .eq("channel", "push")
+      .maybeSingle();
+    if (!(inboundPush as { id?: string } | null)?.id) {
+      await enqueueStaffPushOnce(db, {
+        eventType: "payment_proof",
+        dedupeKey: `payment_proof:${input.messageId}`,
+        message,
+        url: input.chatUrl ?? "/admin/notifications",
+        relatedId: bookingId,
+      });
+    }
+
+    const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
     if (superAdmins.length === 0) {
       console.info("[ManagerNotifier] Tidak ada super admin aktif untuk payment proof");
       return;
     }
 
-    // Telegram gets inline approve/reject buttons when we know the booking
-    // code. WA can't render inline buttons, so it gets text + image only.
-    const tgMarkup = bookingCode
-      ? {
-          inline_keyboard: [
-            [
-              { text: "✅ Mark Paid", callback_data: `mark_paid:${bookingCode}` },
-              { text: "❌ Reject", callback_data: `reject_proof:${bookingCode}` },
+    // Teks bebas gagal di luar jendela 24 jam (Meta 131047) → pakai template
+    // Utility handoff bila sudah diset.
+    const handoffTemplate = resolveStaffHandoffTemplate();
+    await fanOut(db, waToken, superAdmins, {
+      eventType: "payment_proof",
+      message,
+      fileUrl: handoffTemplate ? undefined : publicImageUrl,
+      staffTemplate: handoffTemplate
+        ? {
+            name: handoffTemplate.name,
+            languageCode: handoffTemplate.lang,
+            bodyParams: [
+              "Bukti transfer diterima — perlu verifikasi staf",
+              input.guestName ?? "Tamu",
+              String(input.phone ?? "-"),
+              (input.ocrResult?.match?.summary || `Kode booking ${bookingCode ?? "-"}`).slice(0, 200),
             ],
-          ],
-        }
-      : undefined;
-
-    await Promise.all([
-      fanOut(db, waToken, superAdmins, {
-        eventType: "payment_proof",
-        message,
-        fileUrl: publicImageUrl,
-        relatedId: bookingId,
-        dedupeKeyFor: (m) => `payment_proof:${input.messageId}:${m.id}`,
-        telegramOnly: tgMarkup ? { replyMarkup: tgMarkup } : undefined,
-      }),
-      // Payment proofs belong to Finance (verification) and Manager (oversight).
-      fanOutToAgentChannels(db, ["finance", "manager"], {
-        eventType: "payment_proof",
-        message,
-        fileUrl: publicImageUrl,
-        relatedId: bookingId,
-        replyMarkup: tgMarkup,
-        dedupeKeyFor: (agent, chat) => `payment_proof:${input.messageId}:agent:${agent}:${chat}`,
-      }),
-    ]);
+          }
+        : undefined,
+      relatedId: bookingId,
+      dedupeKeyFor: (m) => `payment_proof:${input.messageId}:${m.id}`,
+    });
   } catch (e) {
     console.error("[ManagerNotifier] notifyPaymentProof error:", e);
   }
@@ -936,122 +1011,19 @@ export async function notifyComplaint(db: Db, complaintId: string): Promise<void
       `Time:\n${new Date(c.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}\n\n` +
       "Please follow up immediately.";
 
-    const { waToken } = await getPropertyTokens(db);
+    const waToken = await getWaToken(db);
     const managers = await getActiveManagers(db);
-    if (managers.length === 0) return;
+    if (managers.length === 0 && staffAlertWhatsAppEnabled()) return;
 
-    await Promise.all([
-      fanOut(db, waToken, managers, {
-        eventType: "complaint",
-        message,
-        relatedId: c.id,
-        dedupeKeyFor: (m) => `complaint:${c.id}:${m.id}`,
-      }),
-      // Complaints go to Customer Care (resolution) and Manager (escalation).
-      fanOutToAgentChannels(db, ["customer-care", "manager"], {
-        eventType: "complaint",
-        message,
-        relatedId: c.id,
-        dedupeKeyFor: (agent, chat) => `complaint:${c.id}:agent:${agent}:${chat}`,
-      }),
-    ]);
+    await fanOut(db, waToken, managers, {
+      eventType: "complaint",
+      message,
+      relatedId: c.id,
+      dedupeKeyFor: (m) => `complaint:${c.id}:${m.id}`,
+      push: { dedupeKey: `complaint:${c.id}`, url: "/admin/complaints" },
+    });
   } catch (e) {
     console.error("[ManagerNotifier] notifyComplaint error:", e);
-  }
-}
-
-/* ------------------------------------------------------------------ */
-/* 4. New Conversation Session                                         */
-/* ------------------------------------------------------------------ */
-
-/**
- * Kirim notifikasi ke super admin via Telegram ketika tamu memulai
- * sesi percakapan WhatsApp baru (gap > 15 menit atau tamu baru sama sekali).
- *
- * Hanya menyasar super_admin dengan telegram_chat_id — tidak ke WA
- * agar tidak flooding manajer dengan notif rutin.
- *
- * Fire-and-forget-safe: tidak pernah throw.
- */
-export async function notifyNewConversationSession(
-  db: Db,
-  opts: {
-    phone: string;
-    guestName: string | null;
-    firstMessage: string;
-    isNewThread: boolean; // true = tamu baru sama sekali, false = sesi baru dari tamu lama
-    threadId: string | null;
-  },
-): Promise<void> {
-  try {
-    const { waToken, telegramToken } = await getPropertyTokens(db);
-
-    // Super admin via property_managers (yang punya nomor HP / chat id)
-    const superAdmins = await getActiveManagers(db, "super_admin");
-    if (superAdmins.length === 0) {
-      console.info("[ManagerNotifier] notifyNewSession: no super_admin manager configured");
-      return;
-    }
-
-    const sessionLabel = opts.isNewThread ? "🆕 TAMU BARU" : "🔄 SESI BARU";
-    const preview = opts.firstMessage.length > 200 ? opts.firstMessage.slice(0, 197) + "…" : opts.firstMessage;
-    const wibTime = new Date().toLocaleString("id-ID", {
-      timeZone: "Asia/Jakarta",
-      dateStyle: "short",
-      timeStyle: "short",
-    });
-
-    const message =
-      `💬 ${sessionLabel} — Percakapan WhatsApp\n\n` +
-      `👤 Tamu: ${opts.guestName ?? "Tidak dikenal"}\n` +
-      `📱 No HP: ${opts.phone}\n` +
-      `⏱️ Waktu: ${wibTime}\n\n` +
-      `💬 Pesan Pertama:\n"${preview}"\n\n` +
-      (opts.isNewThread
-        ? "Ini adalah tamu baru yang belum pernah menghubungi sebelumnya."
-        : "Tamu sudah dikenal, memulai sesi percakapan baru.") +
-      "\n\nℹ️ AI Customer Care sedang menangani percakapan ini.";
-
-    const dedupeKeySuffix = opts.threadId ?? opts.phone;
-    const dedupeWindow = Math.floor(Date.now() / (15 * 60 * 1000));
-    const dedupeKey = `new_session:${dedupeKeySuffix}:${dedupeWindow}`;
-
-    const jobs: Promise<unknown>[] = [];
-    for (const admin of superAdmins) {
-      // Kirim ke WA jika ada nomor
-      if (admin.phone) {
-        jobs.push(
-          sendWithRetry(db, waToken, {
-            eventType: "new_session",
-            message,
-            relatedId: opts.threadId,
-            recipient: admin,
-            channel: "wa",
-            dedupeKey: `${dedupeKey}:wa:${admin.id}`,
-          }),
-        );
-      }
-      // Mirror ke Telegram bila terdaftar (opsional, tidak fatal)
-      if (telegramToken && admin.telegram_chat_id) {
-        jobs.push(
-          sendWithRetry(db, null, {
-            eventType: "new_session",
-            message,
-            relatedId: opts.threadId,
-            recipient: admin,
-            channel: "telegram",
-            dedupeKey: `${dedupeKey}:tg:${admin.id}`,
-          }),
-        );
-      }
-    }
-    await Promise.all(jobs);
-
-    console.info(
-      `[ManagerNotifier] New session notif → ${superAdmins.length} super admin(s) | ${opts.phone.slice(-6)}`,
-    );
-  } catch (e) {
-    console.warn("[ManagerNotifier] notifyNewConversationSession error (non-fatal):", e);
   }
 }
 
@@ -1076,10 +1048,8 @@ export async function notifyBotLoop(
   },
 ): Promise<void> {
   try {
-    const { waToken } = await getPropertyTokens(db);
+    const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    const targets = superAdmins.filter((m) => !!m.phone);
-    if (targets.length === 0) return;
 
     const wibTime = new Date().toLocaleString("id-ID", {
       timeZone: "Asia/Jakarta",
@@ -1101,18 +1071,14 @@ export async function notifyBotLoop(
     const window = Math.floor(Date.now() / (10 * 60 * 1000));
     const dedupeKey = `bot_loop:${opts.threadId ?? opts.phone}:${opts.toolName}:${window}`;
 
-    await Promise.all(
-      targets.map((admin) =>
-        sendWithRetry(db, waToken, {
-          eventType: "bot_loop",
-          message,
-          relatedId: opts.threadId,
-          recipient: admin,
-          channel: "wa",
-          dedupeKey: `${dedupeKey}:${admin.id}`,
-        }),
-      ),
-    );
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "bot_loop",
+      message,
+      relatedId: opts.threadId,
+      dedupeBase: dedupeKey,
+      waKeyFor: (admin) => `${dedupeKey}:${admin.id}`,
+      url: opts.threadId ? `/admin/whatsapp?thread=${opts.threadId}` : "/admin/whatsapp",
+    });
   } catch (e) {
     console.warn("[ManagerNotifier] notifyBotLoop error (non-fatal):", e);
   }
@@ -1132,10 +1098,8 @@ export async function notifyZombieTimeout(
 ): Promise<void> {
   try {
     if (opts.count <= 0) return;
-    const { waToken } = await getPropertyTokens(db);
+    const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    const targets = superAdmins.filter((m) => !!m.phone);
-    if (targets.length === 0) return;
 
     const wibTime = new Date().toLocaleString("id-ID", {
       timeZone: "Asia/Jakarta",
@@ -1173,18 +1137,14 @@ export async function notifyZombieTimeout(
       ? `zombie_timeout:entries:${shortHash(sampleKey)}`
       : `zombie_timeout:aggregate:${fallbackWindow}`;
 
-    await Promise.all(
-      targets.map((admin) =>
-        sendWithRetry(db, waToken, {
-          eventType: "zombie_timeout",
-          message,
-          relatedId: null,
-          recipient: admin,
-          channel: "wa",
-          dedupeKey: `${dedupeKey}:${admin.id}`,
-        }),
-      ),
-    );
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "zombie_timeout",
+      message,
+      relatedId: null,
+      dedupeBase: dedupeKey,
+      waKeyFor: (admin) => `${dedupeKey}:${admin.id}`,
+      url: "/admin/whatsapp",
+    });
   } catch (e) {
     console.warn("[ManagerNotifier] notifyZombieTimeout error (non-fatal):", e);
   }
@@ -1219,12 +1179,11 @@ export async function notifyBookingStuck(
     threadId: string | null;
     guestName?: string | null;
   },
-): Promise<void> {
+): Promise<boolean> {
   try {
-    const { waToken } = await getPropertyTokens(db);
+    const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    const targets = superAdmins.filter((m) => !!m.phone || !!m.telegram_chat_id);
-    if (targets.length === 0) return;
+    const targets = superAdmins.filter((m) => !!m.phone);
 
     const wibTime = new Date().toLocaleString("id-ID", {
       timeZone: "Asia/Jakarta",
@@ -1253,71 +1212,32 @@ export async function notifyBookingStuck(
     const episodeKey = Date.parse(opts.episodeStartAt) || 0;
     const dedupeBase = `booking_stuck:${opts.phone}:${opts.state}:${episodeKey}`;
 
-    await Promise.all(
-      targets.flatMap((admin) => {
-        const tasks: Promise<void>[] = [];
-        if (admin.phone) {
-          tasks.push(
-            sendWithRetry(db, waToken, {
-              eventType: "booking_stuck",
-              message,
-              relatedId: opts.threadId,
-              recipient: admin,
-              channel: "wa",
-              dedupeKey: `${dedupeBase}:wa:${admin.id}`,
-            }),
-          );
-        }
-        if (admin.telegram_chat_id) {
-          tasks.push(
-            sendWithRetry(db, waToken, {
-              eventType: "booking_stuck",
-              message,
-              relatedId: opts.threadId,
-              recipient: admin,
-              channel: "telegram",
-              dedupeKey: `${dedupeBase}:tg:${admin.id}`,
-            }),
-          );
-        }
-        return tasks;
-      }),
+    const pushed = await enqueueStaffPushOnce(db, {
+      eventType: "booking_stuck",
+      dedupeKey: dedupeBase,
+      message,
+      url: opts.threadId ? `/admin/whatsapp?thread=${opts.threadId}` : "/admin/whatsapp",
+      relatedId: opts.threadId,
+    });
+    if (!staffAlertWhatsAppEnabled()) return pushed;
+
+    const results = await Promise.all(
+      targets.map((admin) =>
+        sendWithRetry(db, waToken, {
+          eventType: "booking_stuck",
+          message,
+          relatedId: opts.threadId,
+          recipient: admin,
+          channel: "wa",
+          dedupeKey: `${dedupeBase}:wa:${admin.id}`,
+        }),
+      ),
     );
+    return results.some(Boolean);
   } catch (e) {
     console.warn("[ManagerNotifier] notifyBookingStuck error (non-fatal):", e);
+    return false;
   }
-}
-
-/* ------------------------------------------------------------------ */
-/* 5. Conversation Monitor → Managerial Channels                      */
-/* ------------------------------------------------------------------ */
-
-/**
- * Publik wrapper untuk `fanOutToAgentChannels` yang dipakai oleh
- * conversation-monitor.service (dynamic import) agar tidak ada
- * circular dependency di bundler.
- *
- * Setiap alert percakapan dikirim ke kanal agent yang relevan dengan
- * tanda tangan agent (persona) sehingga grup Telegram tahu siapa yang
- * "berbicara".
- *
- * eventType "complaint" dipakai supaya sistem dedupe yang sudah ada
- * bekerja (kolom event_type di notification_logs), meski konteksnya
- * monitoring bukan complaint murni.
- */
-export async function fanOutAgentChannelsForMonitor(
-  db: Db,
-  agentKeys: string[],
-  message: string,
-  alertId: string,
-): Promise<void> {
-  if (agentKeys.length === 0) return;
-  await fanOutToAgentChannels(db, agentKeys, {
-    eventType: "complaint", // tipe terdekat yang sudah ada di enum
-    message,
-    relatedId: alertId,
-    dedupeKeyFor: (agentKey, chatId) => `conv_monitor:${alertId}:${agentKey}:${chatId}`,
-  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1326,9 +1246,7 @@ export async function fanOutAgentChannelsForMonitor(
 
 /**
  * Kirim notifikasi WhatsApp ke super admin SETIAP kali ada pesan baru
- * masuk dari tamu. Berbeda dengan `notifyNewConversationSession` yang
- * hanya memicu saat awal sesi (gap >15 menit), fungsi ini akan memicu
- * untuk setiap pesan inbound.
+ * masuk dari tamu.
  *
  * Dedupe per `messageId` sehingga walau dipanggil berulang untuk pesan
  * yang sama (mis. retry webhook) tetap hanya 1 notif terkirim.
@@ -1347,10 +1265,8 @@ export async function notifyIncomingMessage(
   },
 ): Promise<void> {
   try {
-    const { waToken } = await getPropertyTokens(db);
+    const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    const targets = superAdmins.filter((m) => !!m.phone);
-    if (targets.length === 0) return;
 
     const wibTime = new Date().toLocaleString("id-ID", {
       timeZone: "Asia/Jakarta",
@@ -1370,18 +1286,14 @@ export async function notifyIncomingMessage(
 
     const dedupeKey = `new_message:${opts.messageId}`;
 
-    await Promise.all(
-      targets.map((admin) =>
-        sendWithRetry(db, waToken, {
-          eventType: "new_message",
-          message,
-          relatedId: opts.threadId,
-          recipient: admin,
-          channel: "wa",
-          dedupeKey: `${dedupeKey}:${admin.id}`,
-        }),
-      ),
-    );
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "new_message",
+      message,
+      relatedId: opts.threadId,
+      dedupeBase: dedupeKey,
+      waKeyFor: (admin) => `${dedupeKey}:${admin.id}`,
+      url: opts.threadId ? `/admin/whatsapp?thread=${opts.threadId}` : "/admin/whatsapp",
+    });
   } catch (e) {
     console.warn("[ManagerNotifier] notifyIncomingMessage error (non-fatal):", e);
   }
@@ -1392,7 +1304,7 @@ export async function notifyIncomingMessage(
 /* ------------------------------------------------------------------ */
 
 /**
- * Catat kegagalan RPC dan kirim notifikasi ke super_admin (WA + Telegram)
+ * Catat kegagalan RPC dan kirim notifikasi ke super_admin (WhatsApp)
  * dengan jumlah kejadian per jam terakhir.
  *
  * - Setiap kegagalan dicatat ke tabel `rpc_failure_events` (untuk audit).
@@ -1429,9 +1341,9 @@ export async function notifyRpcFailure(
     const total = hourlyCount ?? 1;
 
     // 3. Resolve target super_admin.
-    const { waToken, telegramToken } = await getPropertyTokens(db);
+    const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    if (superAdmins.length === 0) {
+    if (superAdmins.length === 0 && staffAlertWhatsAppEnabled()) {
       console.info("[ManagerNotifier] notifyRpcFailure: no super_admin configured");
       return;
     }
@@ -1458,32 +1370,13 @@ export async function notifyRpcFailure(
     const hourWindow = Math.floor(Date.now() / (60 * 60 * 1000));
     const dedupeBase = `rpc_failure:${opts.rpcName}:${hourWindow}`;
 
-    const jobs: Promise<unknown>[] = [];
-    for (const admin of superAdmins) {
-      if (admin.phone) {
-        jobs.push(
-          sendWithRetry(db, waToken, {
-            eventType: "rpc_failure",
-            message,
-            recipient: admin,
-            channel: "wa",
-            dedupeKey: `${dedupeBase}:wa:${admin.id}`,
-          }),
-        );
-      }
-      if (telegramToken && admin.telegram_chat_id) {
-        jobs.push(
-          sendWithRetry(db, null, {
-            eventType: "rpc_failure",
-            message,
-            recipient: admin,
-            channel: "telegram",
-            dedupeKey: `${dedupeBase}:tg:${admin.id}`,
-          }),
-        );
-      }
-    }
-    await Promise.all(jobs);
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "rpc_failure",
+      message,
+      dedupeBase,
+      waKeyFor: (admin) => `${dedupeBase}:wa:${admin.id}`,
+      url: "/admin/notifications",
+    });
 
     console.warn(`[ManagerNotifier] RPC failure logged: ${opts.rpcName} (${total}× / 1h)`);
   } catch (e) {
@@ -1503,7 +1396,7 @@ const AI_ALERT_TITLE: Record<string, string> = {
 
 const AI_ALERT_ACTION: Record<string, string> = {
   credit_exhausted:
-    "Segera top up kredit AI di Lovable. Jika kredit habis, chatbot WhatsApp/Telegram berhenti membalas tamu.",
+    "Segera top up kredit AI di Lovable. Jika kredit habis, chatbot WhatsApp berhenti membalas tamu.",
   policy_blocked:
     "Cek pengaturan Lovable AI workspace (fitur AI dimatikan atau limit kredit admin tercapai).",
   rate_limited:
@@ -1520,9 +1413,9 @@ export async function notifyAiCreditLow(
   opts: { kind: string; status: number; errorMessage: string | null; source: string },
 ): Promise<void> {
   try {
-    const { waToken, telegramToken } = await getPropertyTokens(db);
+    const waToken = await getWaToken(db);
     const superAdmins = await getActiveManagers(db, "super_admin");
-    if (superAdmins.length === 0) {
+    if (superAdmins.length === 0 && staffAlertWhatsAppEnabled()) {
       console.info("[ManagerNotifier] notifyAiCreditLow: no super_admin configured");
       return;
     }
@@ -1548,34 +1441,313 @@ export async function notifyAiCreditLow(
     const window6h = Math.floor(Date.now() / (6 * 60 * 60 * 1000));
     const dedupeBase = `ai_credit:${opts.kind}:${window6h}`;
 
-    const jobs: Promise<unknown>[] = [];
-    for (const admin of superAdmins) {
-      if (admin.phone) {
-        jobs.push(
-          sendWithRetry(db, waToken, {
-            eventType: "ai_credit_low",
-            message,
-            recipient: admin,
-            channel: "wa",
-            dedupeKey: `${dedupeBase}:wa:${admin.id}`,
-          }),
-        );
-      }
-      if (telegramToken && admin.telegram_chat_id) {
-        jobs.push(
-          sendWithRetry(db, null, {
-            eventType: "ai_credit_low",
-            message,
-            recipient: admin,
-            channel: "telegram",
-            dedupeKey: `${dedupeBase}:tg:${admin.id}`,
-          }),
-        );
-      }
-    }
-    await Promise.all(jobs);
+    await alertSuperAdmins(db, waToken, superAdmins, {
+      eventType: "ai_credit_low",
+      message,
+      dedupeBase,
+      waKeyFor: (admin) => `${dedupeBase}:wa:${admin.id}`,
+      url: "/admin/notifications",
+    });
     console.warn(`[ManagerNotifier] AI credit alert terkirim: ${opts.kind} (status ${opts.status})`);
   } catch (e) {
     console.warn("[ManagerNotifier] notifyAiCreditLow error (non-fatal):", e);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Booking bot gagal tercatat                                         */
+/* ------------------------------------------------------------------ */
+
+const THREAD_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface BookingWriteFailedNotice {
+  phone: string;
+  guestName?: string | null;
+  roomType?: string | null;
+  checkIn?: string | null;
+  checkOut?: string | null;
+  /** Integer rupiah yang ditampilkan ke staf. */
+  total?: number | null;
+  threadId?: string | null;
+  /** Satu kegagalan = satu kunci (draft atau konfirmasi). */
+  dedupeKey: string;
+  /** Catatan singkat untuk log internal, bukan pesan ke tamu. */
+  reason?: string | null;
+}
+
+function phoneDigits(phone: string): string {
+  return String(phone ?? "").replace(/\D/g, "");
+}
+
+/** Empat digit akhir untuk push. Nomor lengkap hanya di log internal. */
+export function maskPhoneTail(phone: string): string {
+  const digits = phoneDigits(phone);
+  if (digits.length <= 4) return digits || "----";
+  return `···${digits.slice(-4)}`;
+}
+
+export function buildBookingWriteFailedNotice(
+  input: BookingWriteFailedNotice & { threadId: string | null },
+): { logMessage: string; pushTitle: string; pushBody: string; url: string } {
+  const name = (input.guestName || "").trim() || "Tamu";
+  const room = (input.roomType || "").trim() || "Kamar";
+  const dates =
+    input.checkIn && input.checkOut ? `${fmtDateID(input.checkIn)} – ${fmtDateID(input.checkOut)}` : "-";
+  const total = formatRupiah(input.total);
+  const fullPhone = phoneDigits(input.phone) || String(input.phone ?? "").trim() || "-";
+  const url = input.threadId ? `/admin/whatsapp?thread=${input.threadId}` : "/admin/whatsapp";
+  const pushTitle = "Booking via bot GAGAL tercatat";
+  const reason = (input.reason || "").trim();
+  const logMessage =
+    `${pushTitle}\n\n` +
+    `Tamu: ${name}\n` +
+    `Nomor: ${fullPhone}\n` +
+    `Kamar: ${room}\n` +
+    `Tanggal: ${dates}\n` +
+    `Total: ${total}\n` +
+    (reason ? `Penyebab: ${reason}\n` : "") +
+    `Thread: ${url}`;
+  // Push sengaja tanpa nomor lengkap — hanya 4 digit akhir.
+  const pushBody = `${name} · ${maskPhoneTail(input.phone)}\n${room} · ${dates}\nTotal ${total}`;
+  return { logMessage, pushTitle, pushBody, url };
+}
+
+/**
+ * Beri tahu staf bahwa booking WhatsApp bot tidak tercatat.
+ * Mengikuti pola NEW BOOKING / BOOKING EXPIRED (notification_logs + fan-out
+ * ke pengelola) dan push aplikasi lewat `enqueue_staff_push`.
+ * Tidak pernah mengirim ke nomor tamu. Tidak pernah throw.
+ * Dedupe satu baris per `dedupeKey` (draft/konfirmasi).
+ */
+export async function notifyBookingWriteFailed(db: Db, input: BookingWriteFailedNotice): Promise<void> {
+  try {
+    const dedupeKey = `booking_write_failed:${input.dedupeKey}`;
+    const { data: existing } = await db
+      .from("notification_logs")
+      .select("id")
+      .eq("dedupe_key", dedupeKey)
+      .eq("channel", "push")
+      .maybeSingle();
+    if ((existing as { id?: string } | null)?.id) {
+      console.info(`[ManagerNotifier] Skip booking gagal — sudah dinotifikasi: ${dedupeKey}`);
+      return;
+    }
+
+    let threadId = input.threadId?.trim() || null;
+    if (!threadId) {
+      threadId = await findNotificationThreadId(db as any, input.phone);
+    }
+    const notice = buildBookingWriteFailedNotice({ ...input, threadId });
+
+    const claim = await db
+      .from("notification_logs")
+      .insert({
+        event_type: "booking_write_failed",
+        // Penerima baris ini adalah saluran push staf, bukan nomor tamu.
+        // Nomor lengkap tamu ada di `message` (log internal).
+        recipient_phone: "staff-push",
+        recipient_role: "staff",
+        message: notice.logMessage,
+        status: "sent",
+        attempts: 1,
+        dedupe_key: dedupeKey,
+        related_id: threadId && THREAD_UUID_RE.test(threadId) ? threadId : null,
+        channel: "push",
+        sent_at: new Date().toISOString(),
+      })
+      .select("id")
+      .single();
+
+    if (claim.error) {
+      const message = String((claim.error as { message?: string }).message ?? claim.error);
+      if (/duplicate|unique|23505/i.test(message)) {
+        console.info(`[ManagerNotifier] Skip booking gagal — dedupe: ${dedupeKey}`);
+        return;
+      }
+      console.warn("[ManagerNotifier] log booking gagal tidak tersimpan (push tetap dicoba):", message);
+    }
+
+    const { error: pushError } = await db.rpc("enqueue_staff_push", {
+      p_payload: {
+        kind: "booking_write_failed",
+        title: notice.pushTitle,
+        body: notice.pushBody,
+        url: notice.url,
+        thread_id: threadId,
+      },
+    });
+    if (pushError) {
+      console.warn("[ManagerNotifier] enqueue_staff_push booking gagal:", pushError.message ?? pushError);
+    }
+
+    // Saluran staf yang sama dengan booking baru / kedaluwarsa. Bukan ke tamu.
+    const waToken = await getWaToken(db);
+    const managers = (await getActiveManagers(db)).filter((m) => !!m.phone);
+    if (managers.length > 0) {
+      await fanOut(db, waToken, managers, {
+        eventType: "booking_write_failed",
+        message: notice.logMessage,
+        relatedId: threadId && THREAD_UUID_RE.test(threadId) ? threadId : null,
+        dedupeKeyFor: (m) => `${dedupeKey}:mgr:${m.id}`,
+      });
+    }
+  } catch (e) {
+    console.warn("[ManagerNotifier] notifyBookingWriteFailed error (non-fatal):", e);
+  }
+}
+
+export interface BookingChangeRequestNotice {
+  phone: string;
+  bookingCode: string;
+  guestName?: string | null;
+  recordedCheckIn?: string | null;
+  recordedCheckOut?: string | null;
+  /** Permintaan tamu, apa adanya. Bukan klaim bahwa sistem sudah mengubah booking. */
+  requestedChange: string;
+  threadId?: string | null;
+  dedupeKey: string;
+}
+
+/**
+ * Tamu minta ubah booking yang SUDAH tercatat, dan bot tidak punya tool ubah
+ * tanggal yang aman. Beri tahu staf. Tidak menulis booking. Tidak melempar.
+ */
+export async function notifyBookingChangeRequest(db: Db, input: BookingChangeRequestNotice): Promise<void> {
+  try {
+    const dedupeKey = `booking_change_request:${input.dedupeKey}`;
+    const { data: existing } = await db
+      .from("notification_logs")
+      .select("id")
+      .eq("dedupe_key", dedupeKey)
+      .eq("channel", "push")
+      .maybeSingle();
+    if ((existing as { id?: string } | null)?.id) return;
+
+    let threadId = input.threadId?.trim() || null;
+    if (!threadId) threadId = await findNotificationThreadId(db as any, input.phone);
+    const dates =
+      input.recordedCheckIn && input.recordedCheckOut
+        ? `${fmtDateID(input.recordedCheckIn)} – ${fmtDateID(input.recordedCheckOut)}`
+        : "-";
+    const logMessage =
+      `Tamu minta ubah booking ${input.bookingCode} — BELUM diubah bot\n\n` +
+      `Tamu: ${(input.guestName || "").trim() || "Tamu"}\n` +
+      `Nomor: ${phoneDigits(input.phone) || "-"}\n` +
+      `Tanggal tercatat: ${dates}\n` +
+      `Permintaan: ${input.requestedChange.trim()}\n` +
+      `Thread: ${threadId ? `/admin/whatsapp?thread=${threadId}` : "/admin/whatsapp"}`;
+
+    const claim = await db
+      .from("notification_logs")
+      .insert({
+        event_type: "booking_change_request",
+        recipient_phone: "staff-push",
+        recipient_role: "staff",
+        message: logMessage,
+        status: "sent",
+        attempts: 1,
+        dedupe_key: dedupeKey,
+        related_id: threadId && THREAD_UUID_RE.test(threadId) ? threadId : null,
+        channel: "push",
+        sent_at: new Date().toISOString(),
+      })
+      .select("id")
+      .single();
+    if (claim.error) {
+      const message = String((claim.error as { message?: string }).message ?? claim.error);
+      if (!/duplicate|unique|23505/i.test(message)) {
+        console.warn("[ManagerNotifier] log ubah booking tidak tersimpan:", message);
+      }
+    }
+
+    const { error: pushError } = await db.rpc("enqueue_staff_push", {
+      p_payload: {
+        kind: "booking_change_request",
+        title: `Ubah booking ${input.bookingCode}`,
+        body: `${input.bookingCode} belum diubah\n${input.requestedChange.trim().slice(0, 140)}`,
+        url: threadId ? `/admin/whatsapp?thread=${threadId}` : "/admin/whatsapp",
+        thread_id: threadId,
+      },
+    });
+    if (pushError) {
+      console.warn("[ManagerNotifier] enqueue_staff_push ubah booking:", pushError.message ?? pushError);
+    }
+
+    const waToken = await getWaToken(db);
+    const managers = (await getActiveManagers(db)).filter((m) => !!m.phone);
+    if (managers.length > 0) {
+      await fanOut(db, waToken, managers, {
+        eventType: "booking_change_request",
+        message: logMessage,
+        relatedId: threadId && THREAD_UUID_RE.test(threadId) ? threadId : null,
+        dedupeKeyFor: (m) => `${dedupeKey}:mgr:${m.id}`,
+      });
+    }
+  } catch (e) {
+    console.warn("[ManagerNotifier] notifyBookingChangeRequest error (non-fatal):", e);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Handoff ke admin (tamu minta admin, bukti TF, cancel, komplain)     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Template Utility opsional untuk alert handoff. Teks bebas ke admin gagal
+ * di luar jendela 24 jam (Meta 131047), jadi set
+ * `WHATSAPP_STAFF_HANDOFF_TEMPLATE_NAME` setelah template disetujui Meta.
+ * Body template: {{1}} alasan, {{2}} nama tamu, {{3}} nomor, {{4}} pesan.
+ */
+export function resolveStaffHandoffTemplate(
+  env: Record<string, string | undefined> = process.env,
+): { name: string; lang: string } | null {
+  const name = (env.WHATSAPP_STAFF_HANDOFF_TEMPLATE_NAME ?? "").trim();
+  if (!name) return null;
+  const lang = (env.WHATSAPP_STAFF_HANDOFF_TEMPLATE_LANG ?? "").trim() || "id";
+  return { name, lang };
+}
+
+export async function notifyAdminHandoff(
+  db: Db,
+  input: import("./wa-autoreply/admin-handoff").AdminHandoffNoticeInput & { ticketId: string | null },
+): Promise<void> {
+  try {
+    const { buildAdminHandoffNotice } = await import("./wa-autoreply/admin-handoff");
+    let threadId = input.threadId?.trim() || null;
+    if (!threadId) threadId = await findNotificationThreadId(db as any, input.phone);
+    const notice = buildAdminHandoffNotice({ ...input, threadId });
+    // Satu alert per tiket per 30 menit supaya tidak banjir.
+    const window = Math.floor(Date.now() / (30 * 60 * 1000));
+    const dedupeKey = `admin_handoff:${input.ticketId ?? threadId ?? input.phone}:${input.kind}:${window}`;
+
+    const { error: pushError } = await db.rpc("enqueue_staff_push", {
+      p_payload: {
+        kind: "admin_handoff",
+        title: notice.pushTitle,
+        body: notice.pushBody,
+        url: notice.url,
+        thread_id: threadId,
+      },
+    });
+    if (pushError) {
+      console.warn("[ManagerNotifier] enqueue_staff_push handoff:", pushError.message ?? pushError);
+    }
+
+    const template = resolveStaffHandoffTemplate();
+    const waToken = await getWaToken(db);
+    const managers = (await getActiveManagers(db)).filter((m) => !!m.phone);
+    if (managers.length === 0) return;
+    await fanOut(db, waToken, managers, {
+      eventType: "admin_handoff",
+      message: notice.message,
+      relatedId: threadId && THREAD_UUID_RE.test(threadId) ? threadId : null,
+      staffTemplate: template
+        ? { name: template.name, languageCode: template.lang, bodyParams: notice.templateParams }
+        : undefined,
+      dedupeKeyFor: (m) => `${dedupeKey}:mgr:${m.id}`,
+    });
+  } catch (e) {
+    console.warn("[ManagerNotifier] notifyAdminHandoff error (non-fatal):", e);
   }
 }

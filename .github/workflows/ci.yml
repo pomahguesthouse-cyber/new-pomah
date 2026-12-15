@@ -28,6 +28,9 @@ jobs:
       - name: Regression tests
         run: bun run test:wa-refactor
 
+      - name: Public SEO redirects and canonicals
+        run: bun run test:public-seo && bun run test:seo-redirects && bun run test:city-guide
+
       - name: Public room availability regression tests
         run: bun scripts/test-public-room-availability.ts
 

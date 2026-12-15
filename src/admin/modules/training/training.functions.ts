@@ -1,50 +1,27 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { embedTrainingExample } from "@/ai/training-rag.service";
-
-/** Untyped client view — `source` column isn't in the generated types. */
-function db(client: unknown): SupabaseClient {
-  return client as SupabaseClient;
-}
+import { loadTrainingAiConfig } from "@/services/training-ai-config";
+import { clearEmbedding, embedInline } from "@/services/training-embedding";
+import { runTrainingEmbeddingBackfill } from "@/services/training-embedding-backfill.service";
 
 /**
- * Best-effort re-embedding setelah admin mengubah rating/correction sebuah
- * contoh. Mengambil konfigurasi LLM dari tabel `properties` agar konsisten
- * dengan pipeline lain. Tidak menggagalkan request bila gagal.
+ * Embedding inline setelah rating/correction berubah. Timeout dan kegagalan
+ * gateway tidak menggagalkan simpan — baris dibiarkan embedding NULL.
  */
 async function reembedTrainingExampleAsync(logId: string): Promise<void> {
-  try {
-    const { data: prop } = await supabaseAdmin
-      .from("properties")
-      .select("ai_api_key, ai_base_url, ai_model")
-      .limit(1)
-      .maybeSingle();
-    const p = (prop ?? {}) as { ai_api_key?: string; ai_base_url?: string; ai_model?: string };
-    const explicitKey = p.ai_api_key?.trim();
-    const lovableKey = process.env.LOVABLE_API_KEY?.trim();
-    const useLovable = !explicitKey && !!lovableKey;
-    const apiKey = explicitKey || lovableKey || null;
-    if (!apiKey) return;
-    const baseUrl = useLovable
-      ? "https://ai.gateway.lovable.dev/v1"
-      : (p.ai_base_url || "https://api.openai.com/v1").trim().replace(/\/+$/, "");
-    const cfgModel = p.ai_model?.trim();
-    const model = useLovable
-      ? cfgModel?.includes("/")
-        ? cfgModel
-        : "google/gemini-2.5-flash"
-      : cfgModel || "gpt-4o-mini";
-    await embedTrainingExample(supabaseAdmin, logId, { apiKey, baseUrl, model });
-  } catch (e) {
-    console.warn("[training.reembed] failed:", e);
-  }
+  await embedInline(`log:${logId}`, async (signal) => {
+    const config = await loadTrainingAiConfig();
+    if (!config) return false;
+    const result = await embedTrainingExample(supabaseAdmin, logId, config, { signal });
+    return result.ok;
+  });
 }
 
 export const listConversationLogs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({ rating: z.enum(["all", "good", "bad", "unrated"]).default("all") })
@@ -64,7 +41,7 @@ export const listConversationLogs = createServerFn({ method: "GET" })
   });
 
 export const rateConversationLog = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -85,7 +62,7 @@ export const rateConversationLog = createServerFn({ method: "POST" })
       })
       .eq("id", data.id);
     if (error) throw error;
-    // Re-embed best-effort agar perubahan rating/correction langsung berdampak
+    await clearEmbedding(supabaseAdmin, "ai_conversation_logs", data.id);
     if (data.rating === "good") {
       await reembedTrainingExampleAsync(data.id);
     }
@@ -98,7 +75,7 @@ export const rateConversationLog = createServerFn({ method: "POST" })
  * future answers; rejected ones are kept as negative examples.
  */
 export const saveTrainingExample = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -126,51 +103,8 @@ export const saveTrainingExample = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-export type WebchatLogMeta = {
-  intent?: string;
-  confidence?: number;
-  tools?: string[];
-};
-
-export type WebchatLogRow = {
-  id: string;
-  thread_id: string | null;
-  user_message: string | null;
-  ai_response: string | null;
-  used: boolean | null;
-  metadata: WebchatLogMeta | null;
-  created_at: string;
-};
-
-/** List logged public webchat exchanges, oldest first (grouped by thread). */
-export const listWebchatLogs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
-    const { data } = await db(context.supabase)
-      .from("ai_conversation_logs")
-      .select("id, thread_id, user_message, ai_response, used, metadata, created_at")
-      .eq("source", "webchat")
-      .order("created_at", { ascending: true })
-      .limit(500);
-    return { logs: (data ?? []) as unknown as WebchatLogRow[] };
-  });
-
-/** Mark (or unmark) a whole webchat thread as training material. */
-export const setWebchatTraining = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((d) => z.object({ threadId: z.string(), used: z.boolean() }).parse(d))
-  .handler(async ({ data, context }) => {
-    const { error } = await db(context.supabase)
-      .from("ai_conversation_logs")
-      .update({ used: data.used })
-      .eq("thread_id", data.threadId)
-      .eq("source", "webchat");
-    if (error) throw error;
-    return { ok: true };
-  });
-
 export const deleteConversationLog = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase
@@ -182,7 +116,7 @@ export const deleteConversationLog = createServerFn({ method: "POST" })
   });
 
 export const updateConversationLog = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -204,6 +138,7 @@ export const updateConversationLog = createServerFn({ method: "POST" })
       })
       .eq("id", data.id);
     if (error) throw error;
+    await clearEmbedding(supabaseAdmin, "ai_conversation_logs", data.id);
     if (data.rating === "good") {
       await reembedTrainingExampleAsync(data.id);
     }
@@ -211,7 +146,7 @@ export const updateConversationLog = createServerFn({ method: "POST" })
   });
 
 export const exportTrainingData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await context.supabase
       .from("ai_conversation_logs")
@@ -227,28 +162,11 @@ export const exportTrainingData = createServerFn({ method: "GET" })
  * `embedding IS NULL`. Berhenti setelah `maxRows` agar request tidak timeout.
  */
 export const backfillTrainingEmbeddings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ maxRows: z.number().int().min(1).max(200).default(50) }).parse(d ?? {}),
   )
   .handler(async ({ data }) => {
-    const { data: rows, error } = await supabaseAdmin
-      .from("ai_conversation_logs")
-      .select("id")
-      .eq("rating", "good")
-      .eq("used", true)
-      .is("embedding", null)
-      .limit(data.maxRows);
-    if (error) throw error;
-    let ok = 0;
-    let failed = 0;
-    for (const row of rows ?? []) {
-      try {
-        await reembedTrainingExampleAsync(row.id);
-        ok++;
-      } catch {
-        failed++;
-      }
-    }
-    return { processed: rows?.length ?? 0, ok, failed };
+    const result = await runTrainingEmbeddingBackfill(supabaseAdmin, { rowLimit: data.maxRows });
+    return { processed: result.checked, ok: result.embedded, failed: result.failed };
   });

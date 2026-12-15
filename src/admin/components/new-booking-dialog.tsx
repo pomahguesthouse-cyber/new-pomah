@@ -16,11 +16,15 @@ import {
   Sparkles,
 } from "lucide-react";
 
-import { createMultiRoomBooking, listRooms } from "@/admin/functions/bookings.functions";
+import { createMultiRoomBooking, listRooms, resendInvoice } from "@/admin/functions/bookings.functions";
+import { calendarFixtureRooms, isCalendarFixtureRequest } from "@/admin/lib/calendar-fixture";
+import { toastBookingInvoice } from "@/admin/lib/invoice-toast";
+import type { BookingInvoiceOutcome } from "@/services/invoice-dispatch";
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { DatePickerID } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -40,8 +44,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { ScrollArea } from "@/components/ui/scroll-area";
-
 const STATUSES = [
   { value: "pending", label: "Pending" },
   { value: "confirmed", label: "Confirmed" },
@@ -131,15 +133,17 @@ type Props = {
 
 export function NewBookingDialog({ open, onClose, onCreated }: Props) {
   const fnCreate = useServerFn(createMultiRoomBooking);
+  const resendFn = useServerFn(resendInvoice);
   const fnRooms = useServerFn(listRooms);
   const qc = useQueryClient();
 
+  const fixture = isCalendarFixtureRequest();
   const { data: roomsData } = useQuery({
     queryKey: ["rooms"],
     queryFn: () => fnRooms(),
-    enabled: open,
+    enabled: open && !fixture,
   });
-  const allRooms = (roomsData?.rooms ?? []) as RoomRow[];
+  const allRooms = (fixture ? calendarFixtureRooms() : (roomsData?.rooms ?? [])) as RoomRow[];
 
   // Form state
   const [guest, setGuest] = React.useState({
@@ -343,15 +347,21 @@ export function NewBookingDialog({ open, onClose, onCreated }: Props) {
         },
       }),
     onSuccess: (res) => {
-      const ref = (res as { booking?: { reference_code?: string | null } })?.booking
-        ?.reference_code;
+      const created = res as {
+        booking?: { id?: string; reference_code?: string | null };
+        invoice?: BookingInvoiceOutcome;
+      };
+      const ref = created.booking?.reference_code;
       const count = effectiveRooms.length;
       toast.success(
         ref ? `Booking dibuat: ${ref} (${count} kamar)` : `Booking dibuat (${count} kamar)`,
       );
-      if (guest.phone.trim()) {
-        toast.info("Link invoice & konfirmasi sedang dikirim ke WhatsApp tamu…", { duration: 4000 });
-      }
+      const bookingId = created.booking?.id;
+      toastBookingInvoice(created.invoice, {
+        onResend: bookingId
+          ? async () => resendFn({ data: { bookingId } })
+          : undefined,
+      });
       qc.invalidateQueries({ queryKey: ["bookings"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["admin-calendar"] });
@@ -371,11 +381,11 @@ export function NewBookingDialog({ open, onClose, onCreated }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-[920px] p-0 gap-0 overflow-hidden max-h-[90vh] flex flex-col">
+      <DialogContent className="safe-bottom-sheet flex max-h-[90dvh] w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] flex-col gap-0 overflow-hidden p-0 sm:w-full sm:max-w-[920px] max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:top-auto max-sm:w-full max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none max-sm:rounded-t-2xl">
         {/* Hero header */}
-        <div className="relative shrink-0 border-b border-border bg-gradient-to-br from-primary/15 via-accent/5 to-transparent px-6 py-5">
+        <div className="relative shrink-0 border-b border-border bg-gradient-to-br from-primary/15 via-accent/5 to-transparent px-4 py-4 pr-12 sm:px-6 sm:py-5">
           <DialogHeader>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/20">
                 <Sparkles className="h-5 w-5" />
               </div>
@@ -402,9 +412,9 @@ export function NewBookingDialog({ open, onClose, onCreated }: Props) {
         </div>
 
         {/* Body — 2-col on lg+, stacked on mobile */}
-        <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-[1fr_320px]">
-          <ScrollArea className="border-r border-border">
-            <div className="space-y-5 p-6">
+        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto overscroll-contain lg:grid-cols-[1fr_320px] lg:overflow-hidden">
+          <div className="min-h-0 border-b border-border lg:overflow-y-auto lg:overscroll-contain lg:border-b-0 lg:border-r">
+            <div className="space-y-4 p-3 sm:space-y-5 sm:p-6">
               {/* Tamu */}
               <Section icon={<User className="h-4 w-4" />} title="Informasi Tamu">
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -467,21 +477,20 @@ export function NewBookingDialog({ open, onClose, onCreated }: Props) {
                     />
                   </Field>
                   <Field label="Dewasa" icon={<Users className="h-3 w-3" />}>
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={1}
                       max={20}
+                      emptyValue={1}
                       value={adults}
-                      onChange={(e) => setAdults(Number(e.target.value) || 1)}
+                      onValueChange={setAdults}
                     />
                   </Field>
                   <Field label="Anak">
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={0}
                       max={20}
                       value={children}
-                      onChange={(e) => setChildren(Number(e.target.value) || 0)}
+                      onValueChange={setChildren}
                     />
                   </Field>
                 </div>
@@ -730,13 +739,7 @@ export function NewBookingDialog({ open, onClose, onCreated }: Props) {
                     </Select>
                   </Field>
                   <Field label="Jumlah Dibayar (Rp)">
-                    <Input
-                      type="number"
-                      min={0}
-                      step={10000}
-                      value={paidAmount}
-                      onChange={(e) => setPaidAmount(Number(e.target.value) || 0)}
-                    />
+                    <NumericInput min={0} value={paidAmount} onValueChange={setPaidAmount} />
                   </Field>
                 </div>
                 {paymentStatus === "partial" && (
@@ -771,10 +774,10 @@ export function NewBookingDialog({ open, onClose, onCreated }: Props) {
                 </div>
               </Section>
             </div>
-          </ScrollArea>
+          </div>
 
           {/* Summary side panel */}
-          <aside className="bg-muted/20">
+          <aside className="min-h-0 bg-muted/20 lg:overflow-y-auto lg:overscroll-contain">
             <div className="sticky top-0 p-5 space-y-4">
               <div>
                 <p className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
@@ -870,11 +873,11 @@ export function NewBookingDialog({ open, onClose, onCreated }: Props) {
           </aside>
         </div>
 
-        <DialogFooter className="shrink-0 border-t border-border bg-muted/30 px-6 py-3">
-          <Button variant="outline" onClick={onClose} disabled={createMut.isPending}>
+        <DialogFooter className="sticky bottom-0 z-10 shrink-0 flex-col gap-2 border-t border-border bg-background px-4 py-3 pb-[max(0.75rem,var(--safe-bottom))] sm:flex-row sm:px-6">
+          <Button variant="outline" onClick={onClose} disabled={createMut.isPending} className="h-11 sm:h-10">
             Batal
           </Button>
-          <Button onClick={() => createMut.mutate()} disabled={!canSubmit} className="gap-1.5">
+          <Button onClick={() => createMut.mutate()} disabled={!canSubmit} className="h-11 gap-1.5 sm:h-10">
             {createMut.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
             {createMut.isPending ? "Menyimpan…" : "Buat Booking"}
           </Button>
@@ -896,7 +899,7 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-lg border border-border bg-card p-4">
+    <section className="rounded-lg border border-border bg-card p-3 sm:p-4">
       <header className="mb-3 flex items-center gap-2">
         <span className="flex h-6 w-6 items-center justify-center rounded-md bg-primary/10 text-primary">
           {icon}

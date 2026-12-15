@@ -3,6 +3,8 @@
  * Manages an ordered list of typed section blocks.
  */
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import {
   ChevronUp,
   ChevronDown,
@@ -22,10 +24,17 @@ import {
   Film,
   BedDouble,
   CalendarCheck,
+  MapPin,
+  Banknote,
+  Newspaper,
 } from "lucide-react";
 import { MediaPicker, type MediaKind } from "@/admin/components/media-picker";
+import { listSeoLandmarks, type LandmarkRow } from "./landing-briefs.functions";
+import { CITY_GUIDE_ARTICLES } from "@/public/content/approved-seo";
+import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import {
@@ -35,6 +44,14 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { builderDialogClass, useBuilderLayout } from "@/admin/modules/seo/builder-layout";
 import {
   Select,
   SelectContent,
@@ -59,6 +76,11 @@ import {
   type LPButtonSection,
   type LPRoomSliderSection,
   type LPDatePickerSection,
+  type LPLocationSection,
+  type LPFilteredRoomsSection,
+  type LPStartingPriceSection,
+  type LPRelatedExploreSection,
+  type LPFilteredReviewsSection,
   type LPSectionsData,
 } from "./landing-page.functions";
 
@@ -83,7 +105,7 @@ function makeDefault(type: LPSection["type"]): LPSection {
     case "testimonials":
       return { id, type: "testimonials", title: "Kata Tamu Kami", items: [{ name: "Tamu", text: "Penginapan yang nyaman dan bersih, pelayanan ramah." }] };
     case "header":
-      return { id, type: "header", logo_url: "", brand: "Pomah Guesthouse", sticky: true, cta_text: "Pesan Sekarang", cta_url: "/book", links: [{ label: "Beranda", url: "/" }, { label: "Kamar", url: "/rooms" }] };
+      return { id, type: "header", logo_url: "", brand: "Pomah Guesthouse", sticky: true, cta_text: "Pesan Sekarang", cta_url: "/book", links: [{ label: "Beranda", url: "/" }, { label: "Kamar", url: "/#rooms" }] };
     case "room_slider":
       return { id, type: "room_slider", title: "Our Room", subheading: "Pilih tanggal check-in dan check-out untuk melihat ketersediaan kamar", cardsPerView: 3, autoplay: true, slideMs: 4000 };
     case "datepicker":
@@ -92,6 +114,16 @@ function makeDefault(type: LPSection["type"]): LPSection {
       return { id, type: "slider", autoplayMs: 5000, height: 480, transition: "fade", fontFamily: "serif", fontSize: 48, fontStyle: "bold", slides: [{ imageUrl: "", videoUrl: "", heading: "Selamat Datang Di Pomah Guesthouse", subheading: "Penginapan Murah di Kota Semarang" }] };
     case "button":
       return { id, type: "button", text: "Pesan Sekarang", url: "/book", align: "center", variant: "solid", color: "teal" };
+    case "location":
+      return { id, type: "location", title: "Jarak dari Pomah", landmark_ids: [] };
+    case "filtered_rooms":
+      return { id, type: "filtered_rooms", title: "Kamar yang cocok", min_capacity: null, room_type_ids: [] };
+    case "starting_price":
+      return { id, type: "starting_price", title: "Mulai dari" };
+    case "related_explore":
+      return { id, type: "related_explore", title: "Baca juga", slugs: [] };
+    case "filtered_reviews":
+      return { id, type: "filtered_reviews", title: "Ulasan tamu", keywords: ["wisuda", "keluarga"], limit: 3 };
   }
 }
 
@@ -109,6 +141,11 @@ const SECTION_META: { type: LPSection["type"]; label: string; desc: string; Icon
   { type: "cta_banner",   label: "CTA Banner",         desc: "Strip ajakan bertindak di halaman",    Icon: Megaphone,        color: "bg-emerald-50 text-emerald-700 border-emerald-200" },
   { type: "button",       label: "Tombol",             desc: "Tombol tautan tunggal",                Icon: MousePointerClick,color: "bg-pink-50 text-pink-700 border-pink-200" },
   { type: "testimonials", label: "Testimoni",          desc: "Kutipan ulasan dari tamu",             Icon: Quote,            color: "bg-rose-50 text-rose-700 border-rose-200" },
+  { type: "location",     label: "Jarak landmark",     desc: "Jarak terverifikasi + peta",           Icon: MapPin,           color: "bg-sky-50 text-sky-700 border-sky-200" },
+  { type: "filtered_rooms", label: "Kamar terfilter",  desc: "Kamar menurut kapasitas atau tipe",    Icon: BedDouble,        color: "bg-lime-50 text-lime-800 border-lime-200" },
+  { type: "starting_price", label: "Harga mulai dari", desc: "Harga terendah langsung dari kamar",   Icon: Banknote,         color: "bg-emerald-50 text-emerald-800 border-emerald-200" },
+  { type: "related_explore", label: "Artikel Jelajahi", desc: "Tautan ke /explore",                 Icon: Newspaper,        color: "bg-amber-50 text-amber-800 border-amber-200" },
+  { type: "filtered_reviews", label: "Ulasan terfilter", desc: "Ulasan Google yang memuat kata kunci", Icon: Quote,         color: "bg-rose-50 text-rose-800 border-rose-200" },
 ];
 
 function typeMeta(type: LPSection["type"]) {
@@ -136,6 +173,7 @@ export function LpPageBuilder({
   const [activeId,   setActiveId]   = useState<string | null>(null);
   const [addDialog,  setAddDialog]  = useState(false);
   const [editorTab,  setEditorTab]  = useState<"content" | "style">("content");
+  const compact = useBuilderLayout() !== "triple";
 
   const activeTab = activeMode;
   const setActiveTab = setActiveMode || (() => {});
@@ -207,10 +245,70 @@ export function LpPageBuilder({
     updateCurrentList(currentList.map((s) => (s.id === id ? ({ ...s, ...patch } as LPSection) : s)));
   };
 
+  const editorBody = active ? (
+    <div className="mt-2 rounded-xl border border-teal-200 bg-teal-50/40 p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-teal-150 pb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="text-xs font-bold uppercase tracking-wide text-teal-600">
+            Edit: {typeMeta(active.type).label}
+          </p>
+          <span className="rounded-full border border-teal-200 bg-teal-100 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-teal-700">
+            Page-specific
+          </span>
+        </div>
+        <div className="flex rounded bg-stone-200/60 p-0.5">
+          <button
+            type="button"
+            className={`min-h-10 rounded px-3 text-xs font-semibold transition ${
+              editorTab === "content" ? "bg-white text-stone-900 shadow-sm" : "text-stone-500 hover:text-stone-700"
+            }`}
+            onClick={() => setEditorTab("content")}
+          >
+            Konten
+          </button>
+          <button
+            type="button"
+            className={`min-h-10 rounded px-3 text-xs font-semibold transition ${
+              editorTab === "style" ? "bg-white text-stone-900 shadow-sm" : "text-stone-500 hover:text-stone-700"
+            }`}
+            onClick={() => setEditorTab("style")}
+          >
+            Style
+          </button>
+        </div>
+      </div>
+      {editorTab === "content" ? (
+        <SectionEditor section={active} onUpdate={(patch) => update(active.id, patch)} />
+      ) : (
+        <ResponsiveStyleEditor
+          section={active}
+          activeMode={activeTab}
+          onUpdate={(patch) => update(active.id, patch)}
+        />
+      )}
+    </div>
+  ) : null;
+
+  const palette = (
+    <div className="grid grid-cols-1 gap-2 py-2 min-[480px]:grid-cols-2">
+      {SECTION_META.map((m) => (
+        <button key={m.type} type="button"
+          className="flex min-h-11 flex-col items-start gap-1 rounded-xl border border-stone-200 bg-white p-3 text-left transition hover:border-teal-300 hover:shadow-sm"
+          onClick={() => add(m.type)}>
+          <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${m.color}`}>
+            <m.Icon className="mr-1 inline h-3 w-3" />
+            {m.label}
+          </span>
+          <span className="text-[11px] leading-snug text-stone-400">{m.desc}</span>
+        </button>
+      ))}
+    </div>
+  );
+
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4 [&_input]:max-w-full [&_textarea]:max-w-full">
       {/* Toggle Split */}
-      <div className="flex items-center justify-between rounded-xl border border-stone-200 bg-white p-3.5 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white p-3.5 shadow-sm">
         <div>
           <h3 className="text-xs font-bold text-stone-900">Pemisahan Desain Desktop & Mobile</h3>
           <p className="text-[11px] text-stone-400 mt-0.5">Diferensiasikan elemen atau konten khusus perangkat mobile.</p>
@@ -223,7 +321,7 @@ export function LpPageBuilder({
         <div className="flex rounded-lg border border-stone-200 bg-stone-100 p-1">
           <button
             type="button"
-            className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition ${
+            className={`min-h-10 flex-1 rounded-md px-2 text-xs font-semibold transition ${
               activeTab === "desktop"
                 ? "bg-white text-stone-900 shadow-sm"
                 : "text-stone-500 hover:text-stone-850"
@@ -234,7 +332,7 @@ export function LpPageBuilder({
           </button>
           <button
             type="button"
-            className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition ${
+            className={`min-h-10 flex-1 rounded-md px-2 text-xs font-semibold transition ${
               activeTab === "mobile"
                 ? "bg-white text-stone-900 shadow-sm"
                 : "text-stone-500 hover:text-stone-850"
@@ -261,7 +359,7 @@ export function LpPageBuilder({
             const isActive = s.id === activeId;
             return (
               <div key={s.id}
-                className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 transition cursor-pointer ${
+                className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 transition cursor-pointer ${
                   isActive
                     ? "border-teal-300 bg-teal-50"
                     : "border-stone-200 bg-white hover:border-stone-300"
@@ -279,21 +377,21 @@ export function LpPageBuilder({
                     : meta.label}
                 </span>
                 <span className="shrink-0 font-mono text-[10px] text-stone-300">{idx + 1}</span>
-                <div className="flex shrink-0 items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
-                  <button type="button" title="Naik" disabled={idx === 0}
-                    className="rounded p-1 hover:bg-stone-100 disabled:opacity-30"
+                <div className="ml-auto flex shrink-0 items-center" onClick={(e) => e.stopPropagation()}>
+                  <button type="button" title="Naik" aria-label="Naik" disabled={idx === 0}
+                    className="inline-flex size-10 items-center justify-center rounded-md hover:bg-stone-100 disabled:opacity-30"
                     onClick={() => move(s.id, -1)}>
-                    <ChevronUp className="h-3.5 w-3.5 text-stone-500" />
+                    <ChevronUp className="h-4 w-4 text-stone-500" />
                   </button>
-                  <button type="button" title="Turun" disabled={idx === currentList.length - 1}
-                    className="rounded p-1 hover:bg-stone-100 disabled:opacity-30"
+                  <button type="button" title="Turun" aria-label="Turun" disabled={idx === currentList.length - 1}
+                    className="inline-flex size-10 items-center justify-center rounded-md hover:bg-stone-100 disabled:opacity-30"
                     onClick={() => move(s.id, 1)}>
-                    <ChevronDown className="h-3.5 w-3.5 text-stone-500" />
+                    <ChevronDown className="h-4 w-4 text-stone-500" />
                   </button>
-                  <button type="button" title="Hapus section"
-                    className="rounded p-1 text-stone-300 hover:bg-red-50 hover:text-red-500"
+                  <button type="button" title="Hapus section" aria-label="Hapus section"
+                    className="inline-flex size-10 items-center justify-center rounded-md text-stone-400 hover:bg-red-50 hover:text-red-500"
                     onClick={() => remove(s.id)}>
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
               </div>
@@ -302,78 +400,56 @@ export function LpPageBuilder({
         </div>
       )}
 
-      <Button type="button" variant="outline" size="sm" className="w-full gap-1.5 border-dashed"
+      <Button type="button" variant="outline" size="sm" className="h-10 w-full gap-1.5 border-dashed"
         onClick={() => setAddDialog(true)}>
         <Plus className="h-4 w-4" /> Tambah Section
       </Button>
 
-      {/* Section editor */}
-      {active && (
-        <div className="mt-2 rounded-xl border border-teal-200 bg-teal-50/40 p-4">
-          <div className="mb-3 flex items-center justify-between border-b border-teal-150 pb-2">
-            <div className="flex items-center gap-2">
-              <p className="text-xs font-bold uppercase tracking-wide text-teal-600">
-                Edit: {typeMeta(active.type).label}
-              </p>
-              <span className="rounded-full border border-teal-200 bg-teal-100 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-teal-700">
-                Page-specific
-              </span>
-            </div>
-            <div className="flex rounded bg-stone-200/60 p-0.5">
-              <button
-                type="button"
-                className={`rounded px-2.5 py-0.5 text-[10px] font-semibold transition ${
-                  editorTab === "content" ? "bg-white text-stone-900 shadow-sm" : "text-stone-500 hover:text-stone-700"
-                }`}
-                onClick={() => setEditorTab("content")}
-              >
-                Konten
-              </button>
-              <button
-                type="button"
-                className={`rounded px-2.5 py-0.5 text-[10px] font-semibold transition ${
-                  editorTab === "style" ? "bg-white text-stone-900 shadow-sm" : "text-stone-500 hover:text-stone-700"
-                }`}
-                onClick={() => setEditorTab("style")}
-              >
-                Style
-              </button>
-            </div>
-          </div>
-          {editorTab === "content" ? (
-            <SectionEditor section={active} onUpdate={(patch) => update(active.id, patch)} />
-          ) : (
-            <ResponsiveStyleEditor
-              section={active}
-              activeMode={activeTab}
-              onUpdate={(patch) => update(active.id, patch)}
-            />
-          )}
-        </div>
-      )}
+      {compact ? null : editorBody}
 
-      {/* Add section dialog */}
-      <Dialog open={addDialog} onOpenChange={setAddDialog}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Pilih Tipe Section</DialogTitle>
-            <DialogDescription>Pilih jenis section yang ingin ditambahkan ke halaman.</DialogDescription>
-          </DialogHeader>
-          <div className="grid grid-cols-2 gap-2 py-2">
-            {SECTION_META.map((m) => (
-              <button key={m.type} type="button"
-                className="flex flex-col items-start gap-1 rounded-xl border border-stone-200 bg-white p-3 text-left transition hover:border-teal-300 hover:shadow-sm"
-                onClick={() => add(m.type)}>
-                <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${m.color}`}>
-                  <m.Icon className="mr-1 inline h-3 w-3" />
-                  {m.label}
-                </span>
-                <span className="text-[11px] text-stone-400 leading-snug">{m.desc}</span>
-              </button>
-            ))}
+      <Sheet open={compact && !!active} onOpenChange={(open) => { if (!open) setActiveId(null); }}>
+        <SheetContent
+          side="bottom"
+          className="pb-tap flex max-h-[90dvh] w-full flex-col gap-0 overflow-hidden rounded-t-xl p-0 sm:max-w-full"
+        >
+          <SheetHeader className="shrink-0 px-4 pb-2 pt-4 pr-12 text-left">
+            <SheetTitle>Properti section</SheetTitle>
+            <SheetDescription>Ubah konten atau style blok yang dipilih.</SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(1rem,var(--safe-bottom))]">
+            {editorBody}
           </div>
-        </DialogContent>
-      </Dialog>
+        </SheetContent>
+      </Sheet>
+
+      {compact ? (
+        <Sheet open={addDialog} onOpenChange={setAddDialog}>
+          <SheetContent
+            side="bottom"
+            className="pb-tap flex max-h-[90dvh] w-full flex-col gap-0 overflow-hidden rounded-t-xl p-0 sm:max-w-full"
+          >
+            <SheetHeader className="shrink-0 px-4 pb-2 pt-4 pr-12 text-left">
+              <SheetTitle>Pilih Tipe Section</SheetTitle>
+              <SheetDescription>Pilih jenis section yang ingin ditambahkan ke halaman.</SheetDescription>
+            </SheetHeader>
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(1rem,var(--safe-bottom))]">
+              {palette}
+            </div>
+          </SheetContent>
+        </Sheet>
+      ) : (
+        <Dialog open={addDialog} onOpenChange={setAddDialog}>
+          <DialogContent className={builderDialogClass + " max-w-lg"}>
+            <DialogHeader className="shrink-0 px-4 pb-2 pt-4 pr-12 text-left">
+              <DialogTitle>Pilih Tipe Section</DialogTitle>
+              <DialogDescription>Pilih jenis section yang ingin ditambahkan ke halaman.</DialogDescription>
+            </DialogHeader>
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(1rem,var(--safe-bottom))]">
+              {palette}
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
@@ -395,6 +471,11 @@ function SectionEditor({ section, onUpdate }: { section: LPSection; onUpdate: (p
     case "cta_banner":   return <CtaBannerEditor     s={section} onUpdate={onUpdate} />;
     case "button":       return <ButtonEditor        s={section} onUpdate={onUpdate} />;
     case "testimonials": return <TestimonialsEditor  s={section} onUpdate={onUpdate} />;
+    case "location":     return <LocationEditor      s={section} onUpdate={onUpdate} />;
+    case "filtered_rooms": return <FilteredRoomsEditor s={section} onUpdate={onUpdate} />;
+    case "starting_price": return <StartingPriceEditor s={section} onUpdate={onUpdate} />;
+    case "related_explore": return <RelatedExploreEditor s={section} onUpdate={onUpdate} />;
+    case "filtered_reviews": return <FilteredReviewsEditor s={section} onUpdate={onUpdate} />;
     default:             return null;
   }
 }
@@ -529,8 +610,8 @@ function RoomSliderEditor({ s, onUpdate }: { s: LPRoomSliderSection; onUpdate: U
           </Select>
         </Fld>
         <Fld label="Kecepatan (ms)">
-          <Input type="number" value={s.slideMs ?? 4000} className="mt-1 text-xs"
-            onChange={(e) => onUpdate({ slideMs: +e.target.value } as any)} />
+          <NumericInput value={s.slideMs ?? 4000} className="mt-1 text-xs"
+            onValueChange={(slideMs) => onUpdate({ slideMs } as any)} />
         </Fld>
       </div>
       <label className="flex items-center gap-2 text-xs font-medium text-stone-600">
@@ -570,12 +651,12 @@ function SliderEditor({ s, onUpdate }: { s: LPSliderSection; onUpdate: UpFn }) {
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
         <Fld label="Kecepatan slide (ms)">
-          <Input type="number" value={s.autoplayMs} className="mt-1 text-xs"
-            onChange={(e) => onUpdate({ autoplayMs: +e.target.value } as any)} />
+          <NumericInput value={s.autoplayMs} className="mt-1 text-xs"
+            onValueChange={(autoplayMs) => onUpdate({ autoplayMs } as any)} />
         </Fld>
         <Fld label="Tinggi banner (px)">
-          <Input type="number" value={s.height} className="mt-1 text-xs"
-            onChange={(e) => onUpdate({ height: +e.target.value } as any)} />
+          <NumericInput value={s.height} className="mt-1 text-xs"
+            onValueChange={(height) => onUpdate({ height } as any)} />
         </Fld>
       </div>
 
@@ -950,6 +1031,173 @@ function TestimonialsEditor({ s, onUpdate }: { s: LPTestimonialsSection; onUpdat
   );
 }
 
+function useLandmarkOptions() {
+  const listFn = useServerFn(listSeoLandmarks);
+  return useQuery({
+    queryKey: ["seo-landmarks-picker"],
+    queryFn: () => listFn(),
+    refetchOnWindowFocus: false,
+  });
+}
+
+function useRoomOptions() {
+  return useQuery({
+    queryKey: ["lp-room-type-picker"],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("room_types")
+        .select("id, name, slug, capacity")
+        .order("name", { ascending: true });
+      if (error) return [] as Array<{ id: string; name: string | null; slug: string | null; capacity: number | null }>;
+      return data ?? [];
+    },
+    refetchOnWindowFocus: false,
+  });
+}
+
+function LocationEditor({ s, onUpdate }: { s: LPLocationSection; onUpdate: UpFn }) {
+  const query = useLandmarkOptions();
+  const landmarks = (query.data?.landmarks ?? []) as LandmarkRow[];
+  const selected = new Set(s.landmark_ids ?? []);
+  const toggle = (id: string) => {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    onUpdate({ landmark_ids: [...next] } as Partial<LPSection>);
+  };
+  return (
+    <div className="space-y-3">
+      <Fld label="Judul" hint="Jarak dan waktu hanya tampil untuk landmark yang sudah diverifikasi.">
+        <Input value={s.title ?? ""} onChange={(e) => onUpdate({ title: e.target.value } as Partial<LPSection>)} className="mt-1" />
+      </Fld>
+      {query.data?.missing ? (
+        <p className="text-[11px] text-amber-800">Tabel landmark belum ada. Jalankan migrasi SQL setelah deploy.</p>
+      ) : null}
+      <div className="max-h-56 space-y-1 overflow-y-auto">
+        {landmarks.map((row) => (
+          <label key={row.id} className="flex items-start gap-2 rounded-md border border-stone-200 px-2 py-1.5 text-xs">
+            <input type="checkbox" className="mt-0.5 accent-teal-700" checked={selected.has(row.id)} onChange={() => toggle(row.id)} />
+            <span className="min-w-0">
+              <span className="break-words font-medium">{row.name}</span>
+              <span className={row.verified ? "ml-1 text-emerald-700" : "ml-1 text-amber-700"}>
+                {row.verified ? "terverifikasi" : "belum diverifikasi"}
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function FilteredRoomsEditor({ s, onUpdate }: { s: LPFilteredRoomsSection; onUpdate: UpFn }) {
+  const query = useRoomOptions();
+  const rooms = query.data ?? [];
+  const selected = new Set(s.room_type_ids ?? []);
+  const toggle = (id: string) => {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    onUpdate({ room_type_ids: [...next] } as Partial<LPSection>);
+  };
+  return (
+    <div className="space-y-3">
+      <Fld label="Judul">
+        <Input value={s.title ?? ""} onChange={(e) => onUpdate({ title: e.target.value } as Partial<LPSection>)} className="mt-1" />
+      </Fld>
+      <Fld label="Kapasitas minimum" hint="0 berarti semua kapasitas.">
+        <NumericInput
+          value={s.min_capacity ?? 0}
+          emptyValue={0}
+          min={0}
+          max={20}
+          onValueChange={(value) => onUpdate({ min_capacity: value > 0 ? value : null } as Partial<LPSection>)}
+          className="mt-1"
+        />
+      </Fld>
+      <div className="max-h-56 space-y-1 overflow-y-auto">
+        {rooms.map((room) => (
+          <label key={room.id} className="flex items-center gap-2 text-xs">
+            <input type="checkbox" className="accent-teal-700" checked={selected.has(room.id)} onChange={() => toggle(room.id)} />
+            <span className="break-words">{room.name || room.slug}</span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function StartingPriceEditor({ s, onUpdate }: { s: LPStartingPriceSection; onUpdate: UpFn }) {
+  return (
+    <Fld label="Judul" hint="Angka diambil dari harga terendah room_types. Tidak diketik manual.">
+      <Input value={s.title ?? ""} onChange={(e) => onUpdate({ title: e.target.value } as Partial<LPSection>)} className="mt-1" />
+    </Fld>
+  );
+}
+
+function RelatedExploreEditor({ s, onUpdate }: { s: LPRelatedExploreSection; onUpdate: UpFn }) {
+  const selected = new Set(s.slugs ?? []);
+  const toggle = (slug: string) => {
+    const next = new Set(selected);
+    if (next.has(slug)) next.delete(slug);
+    else next.add(slug);
+    onUpdate({ slugs: [...next] } as Partial<LPSection>);
+  };
+  return (
+    <div className="space-y-3">
+      <Fld label="Judul">
+        <Input value={s.title ?? ""} onChange={(e) => onUpdate({ title: e.target.value } as Partial<LPSection>)} className="mt-1" />
+      </Fld>
+      <Fld label="Tag cadangan" hint="Dipakai bila tidak ada slug yang dipilih.">
+        <Input value={s.tag ?? ""} onChange={(e) => onUpdate({ tag: e.target.value } as Partial<LPSection>)} className="mt-1" placeholder="wisata" />
+      </Fld>
+      <div className="max-h-56 space-y-1 overflow-y-auto">
+        {CITY_GUIDE_ARTICLES.map((article) => (
+          <label key={article.canonicalSlug} className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              className="mt-0.5 accent-teal-700"
+              checked={selected.has(article.canonicalSlug)}
+              onChange={() => toggle(article.canonicalSlug)}
+            />
+            <span className="break-words">{article.title}</span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function FilteredReviewsEditor({ s, onUpdate }: { s: LPFilteredReviewsSection; onUpdate: UpFn }) {
+  return (
+    <div className="space-y-3">
+      <Fld label="Judul">
+        <Input value={s.title ?? ""} onChange={(e) => onUpdate({ title: e.target.value } as Partial<LPSection>)} className="mt-1" />
+      </Fld>
+      <Fld label="Kata kunci" hint="Pisahkan dengan koma. Contoh: wisuda, keluarga. Kosong memakai ulasan teratas.">
+        <Input
+          value={(s.keywords ?? []).join(", ")}
+          onChange={(e) =>
+            onUpdate({
+              keywords: e.target.value.split(",").map((word) => word.trim()).filter(Boolean),
+            } as Partial<LPSection>)
+          }
+          className="mt-1"
+        />
+      </Fld>
+      <Fld label="Jumlah ulasan">
+        <NumericInput
+          value={s.limit ?? 3}
+          min={1}
+          max={8}
+          onValueChange={(limit) => onUpdate({ limit } as Partial<LPSection>)}
+          className="mt-1"
+        />
+      </Fld>
+    </div>
+  );
+}
+
 /* ═══════════════════════════════════════════════════════════════════
    Responsive Style Editor Components
    ═══════════════════════════════════════════════════════════════════ */
@@ -1181,10 +1429,9 @@ function ResponsiveStyleEditor({
             />
           </div>
           <Fld label="Urutan / Posisi (Flex Order)" hint="Mengatur susunan vertikal di Mobile">
-            <Input
-              type="number"
+            <NumericInput
               value={currentStyles.order ?? 0}
-              onChange={(e) => updateStyle("order", parseInt(e.target.value, 10) || 0)}
+              onValueChange={(order) => updateStyle("order", order)}
               className="h-8 text-xs"
             />
           </Fld>

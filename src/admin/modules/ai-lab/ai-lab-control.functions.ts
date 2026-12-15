@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { AGENT_KEYS, mergeAiLabConfig } from "./ai-lab.functions";
 
 function db(client: unknown): SupabaseClient {
@@ -49,7 +49,7 @@ export interface AiLabControlSnapshot {
 }
 
 export const getAiLabControlSnapshot = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = db(context.supabase);
     const { data: prop } = await (client as any)
@@ -125,7 +125,7 @@ function lexicalScore(query: string, candidate: string): number {
 }
 
 export const previewTrainingRagMatches = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ query: z.string().min(2).max(500), limit: z.number().int().min(1).max(10).default(5) }).parse(d),
   )
@@ -171,7 +171,7 @@ export interface AgentQualityScore {
 }
 
 export const getAgentQualityScores = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = db(context.supabase);
     const retryRows = await safeRows<any>(client, "ai_retry_stats", (q) =>
@@ -201,7 +201,7 @@ export const getAgentQualityScores = createServerFn({ method: "GET" })
   });
 
 export const getAiLabAuditTrail = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = db(context.supabase);
     const rows = await safeRows<any>(client, "ai_lab_config_audit", (q) =>

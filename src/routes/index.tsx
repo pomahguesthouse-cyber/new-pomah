@@ -1,15 +1,21 @@
 import { canReserveRooms, getAvailableRoomCount, roomAvailabilityLabel } from "@/lib/public-room-availability";
+import { PromoSection } from "@/public/components/promo-section";
+import { roomSpecLabel } from "@/public/lib/room-spec-label";
+import { compactPlaceLocation } from "@/public/lib/city-guide";
 // LOCKED: Halaman utama "/" WAJIB merender landing Pomah Guesthouse.
 // JANGAN mengganti file ini dengan landing lain (mis. Baboo / template generik)
 // kecuali diminta eksplisit oleh pemilik. Lihat mem://constraints/homepage-pomah-lock.
+import { effectivePublicRate, struckStandardRate } from "@/public/lib/today-rate";
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { buildStorageImageUrl, buildStorageImageSrcSet } from "@/lib/storage-image";
+import { mountCustomHead } from "@/public/lib/defer-analytics";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import {
@@ -48,28 +54,49 @@ import {
   submitCartBooking,
   getMediaAssetByName,
 } from "@/public/functions/public.functions";
-import { getGoogleReviews, type GoogleReview } from "@/public/functions/google-reviews.functions";
+import {
+  formatReviewDate,
+  googleAggregate,
+  reviewSourceLabel,
+  type ReviewSource,
+  type SourceBadge,
+} from "@/public/lib/review-display";
+import { liveReviewCountDesc } from "@/public/lib/review-display";
+import { getGoogleReviews, type GoogleReview, type GoogleReviewsResult } from "@/public/functions/google-reviews.functions";
 import {
   mergeHomepageConfig,
   type HomepageConfig,
   type HomeSectionKey,
 } from "@/admin/modules/homepage/homepage.config";
 import { mergeExploreConfig } from "@/admin/modules/explore/explore.config";
-import { listActivePublicEvents } from "@/admin/modules/seo/schedules.functions";
-import { getPublicExploreItems } from "@/public/functions/public.functions";
 import type { RoomRow } from "@/routes/rooms.$slug";
 import { DEFAULT_HOTEL_POLICY } from "@/public/lib/hotel-policy";
-import { HOME_SEO, publicSeoMeta } from "@/public/lib/public-seo";
+import { canonicalHeadTags, HOME_SEO, isUnoptimizedSharePng, preferredOgImage, publicSeoMeta, resolveHomepageH1, minRoomBaseRate, resolveHomepageMeta, resolveHomepageTitle, shareOgImageTags } from "@/public/lib/public-seo";
+import { pomahMapEmbedUrl } from "@/public/lib/site-identity";
+import { publicCopy } from "@/public/lib/public-copy";
+import { HOMEPAGE_FAQS, homepageLodgingGraph } from "@/public/lib/structured-data";
 // Lazy-load BookingDialog — komponen ini hanya dibutuhkan saat user
 // membuka dialog booking, sehingga tidak perlu masuk initial bundle.
 const BookingDialog = lazy(() =>
   import("@/routes/rooms.$slug").then((m) => ({ default: m.BookingDialog })),
 );
-import { PomahNav, PomahFooter, HeroSlider, PbZone } from "@/public/components/public-shell";
-import { DateRangePickerID } from "@/components/ui/date-range-picker";
+import { BrandLogo, PomahNav, PomahFooter, HeroSlider, PbZone } from "@/public/components/public-shell";
+import { GuideTextLinks, exploreHrefForName } from "@/public/components/guide-links";
+import { APPROVED_HOME, UNNES_HOME_ANCHOR, UNNES_LP_PATH, cardIntroForName, omitPublicHotWaterAmenities, publicRoomBlurb } from "@/public/content/approved-seo";
+import { filterPublicExploreEvents } from "@/lib/explore-event-date";
+import { DateRangePickerID } from "@/public/components/lazy-public-widgets";
 
 export const Route = createFileRoute("/")({
-  loader: async () => getPublicSiteData(),
+  loader: async () => {
+    const [site, guidePlaces, reviews] = await Promise.all([
+      getPublicSiteData(),
+      import("@/public/lib/city-guide.server").then((m) => m.loadCityGuidePlaces()),
+      getGoogleReviews().catch(
+        (): GoogleReviewsResult => ({ rating: null, total: null, reviews: [], status: "ERROR" }),
+      ),
+    ]);
+    return { ...site, guidePlaces, reviews };
+  },
   // Data property + room types jarang berubah; cache 1 jam mengurangi
   // beban server dan mempercepat navigasi balik ke home.
   staleTime: 60 * 60 * 1000,
@@ -80,45 +107,43 @@ export const Route = createFileRoute("/")({
       (loaderData?.property as { homepage_config?: unknown } | undefined)?.homepage_config,
     );
     const seo = cfg.seo;
-    const title = seo.metaTitle || HOME_SEO.title;
-    const desc = seo.metaDescription || HOME_SEO.description;
-    const twitterTitle = seo.twitterTitle || title;
-    const twitterDescription = seo.twitterDescription || desc;
+    const title = resolveHomepageTitle(seo.metaTitle);
+    const minRate = minRoomBaseRate(loaderData?.roomTypes as Array<{ base_rate?: number | string | null }> | undefined);
+    const desc = resolveHomepageMeta(seo.metaDescription, minRate);
+    const twitterTitle = resolveHomepageTitle(seo.twitterTitle || seo.metaTitle);
+    const twitterDescription = resolveHomepageMeta(seo.twitterDescription || seo.metaDescription, minRate);
     const heroImageRaw = cfg.hero.slides?.[0]?.imageUrl;
-    const heroImage = heroImageRaw
-      ? buildStorageImageUrl(heroImageRaw, { width: 1600, quality: 75 })
-      : "";
-    const heroImageSrcSet = heroImageRaw
-      ? buildStorageImageSrcSet(heroImageRaw, [640, 960, 1280, 1600, 1920], { quality: 75 })
-      : undefined;
-    const domain = loaderData?.property?.public_domain || "pomahguesthouse.com";
-    const canonicalUrl = `https://${domain.replace(/^https?:\/\//, "")}/`;
+    const roomCover = (loaderData?.roomTypes as Array<{ hero_image_url?: string | null }> | undefined)?.find(
+      (room) => preferredOgImage(room.hero_image_url),
+    )?.hero_image_url;
+    const ogRaw = preferredOgImage(seo.ogImageUrl, heroImageRaw, roomCover);
+    const useShareImage = isUnoptimizedSharePng(ogRaw);
+    const ogImage = useShareImage
+      ? ""
+      : ogRaw
+        ? buildStorageImageUrl(ogRaw, { width: 1200, quality: 60 })
+        : "";
+    const canonical = canonicalHeadTags("/");
+    // One preload per breakpoint for the first slide only. The <picture>
+    // sources use the same URLs, so the browser fetches a single WebP.
     return {
-      meta: publicSeoMeta(
-        {
-          title,
-          description: desc,
-          twitterTitle,
-          twitterDescription,
-          ogImageUrl: seo.ogImageUrl,
-        },
-        HOME_SEO,
-      ),
-      links: [
-        { rel: "canonical", href: canonicalUrl },
-        ...(heroImage
-          ? [
-              {
-                rel: "preload",
-                as: "image",
-                href: heroImage,
-                imagesrcset: heroImageSrcSet,
-                imagesizes: "100vw",
-                fetchpriority: "high" as const,
-              },
-            ]
-          : []),
+      meta: [
+        ...publicSeoMeta(
+          {
+            title,
+            description: desc,
+            twitterTitle,
+            twitterDescription,
+            ogImageUrl: ogImage,
+          },
+          HOME_SEO,
+        ),
+        ...(useShareImage ? shareOgImageTags() : []),
+        ...canonical.meta,
       ],
+      // Hero preload is registered once in PublicShell (preloadHeroLcp);
+      // a second head copy only duplicated the <link rel=preload> tags.
+      links: [...canonical.links],
     };
   },
   component: PomahHome,
@@ -130,26 +155,12 @@ export const Route = createFileRoute("/")({
 /* ------------------------------------------------------------------ */
 
 const FACILITIES = [
-  { icon: Wifi, title: "Free Wifi", desc: "Wifi di Ruang Publik" },
+  { icon: Wifi, title: "Wifi Gratis", desc: "Wifi di Ruang Publik" },
   { icon: Building2, title: "Balkon", desc: "Balkon" },
-  { icon: Car, title: "Free Parking", desc: "Parkir Gratis" },
+  { icon: Car, title: "Parkir Gratis", desc: "Parkir Gratis" },
   { icon: Coffee, title: "Mini Cafe", desc: "Mini Cafe" },
 ];
 
-/** Trust badges shown as an icon row just under the hero / date picker. */
-const FEATURE_BADGES = [
-  { icon: Star, title: "Rating Google", desc: "76 ulasan" },
-  { icon: BedDouble, title: "Kamar Bersih", desc: "Nyaman & terawat" },
-  { icon: Users, title: "Cocok untuk", desc: "Keluarga" },
-  { icon: MapPin, title: "Lokasi Strategis", desc: "Dekat kampus & kota" },
-  { icon: Headphones, title: "Pelayanan Ramah", desc: "Siap membantu" },
-];
-
-const REVIEWS = [
-  "Kmr nya bersih, rapih dekat dgn Unnes.... pelayanan ramah sekali",
-  "Tempatnya nyaman, cocok untuk keluarga. Parkir luas dan aman.",
-  "Penginapan murah tapi kualitas oke, staff sangat membantu.",
-];
 
 const ID_DAYS = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
 const ID_MONTHS = [
@@ -281,15 +292,21 @@ export function PomahHomeView({
   }, 0);
 
   const reviewsFn = useServerFn(getGoogleReviews);
+  const loaderReviews = (
+    initialData as { reviews?: GoogleReviewsResult } | undefined
+  )?.reviews;
   const { data: gr } = useQuery({
     queryKey: ["google-reviews"],
     queryFn: () => reviewsFn(),
+    initialData: loaderReviews,
     staleTime: 10 * 60 * 1000,
   });
 
-  const gRating = gr?.rating ?? 4.8;
-  const gTotal = gr?.total ?? 76;
+  // Hanya angka Google asli; tanpa data → badge & JSON-LD rating tidak tampil.
+  const gAgg = googleAggregate(gr?.rating, gr?.total);
   const gReviews = gr?.reviews ?? [];
+  const gCheckedAt = formatReviewDate(gr?.checkedAt ?? null);
+  const gSourceBadges = gr?.sourceBadges ?? [];
 
   // Diagnostic: log why the Google reviews widget falls back to static.
   useEffect(() => {
@@ -300,7 +317,6 @@ export function PomahHomeView({
 
   const propertyName = property?.name ?? "Pomah Guesthouse";
   const wa = property?.whatsapp_number?.replace(/\D/g, "") ?? "";
-  const address = property?.address ?? "Pomah Guesthouse Semarang";
   const logoUrl = (property as { logo_url?: string | null } | null | undefined)?.logo_url ?? null;
   const cfg = configOverride ?? mergeHomepageConfig(
     (property as { homepage_config?: unknown } | null | undefined)?.homepage_config,
@@ -309,65 +325,82 @@ export function PomahHomeView({
   // Slider "Jelajah Kutho Semarang" — hanya menampilkan destinasi wisata & kuliner
   // dari sumber yang sama dengan halaman /explore (`property.explore_config`).
   // Events & news sengaja tidak ditampilkan di homepage sesuai permintaan.
-  void getPublicExploreItems;
-  void listActivePublicEvents;
-
   const exploreCfg = mergeExploreConfig(
     (property as { explore_config?: unknown } | null | undefined)?.explore_config,
   );
 
+  const guidePlaces =
+    (
+      initialData as
+        | { guidePlaces?: Array<{ slug: string; name: string; category?: string }> }
+        | undefined
+    )?.guidePlaces ??
+    (
+      data as { guidePlaces?: Array<{ slug: string; name: string; category?: string }> } | undefined
+    )?.guidePlaces ??
+    [];
+
   const destinationItems = (exploreCfg.destinations ?? []).map((d: any) => ({
-    date: d.nearby_distance || d.address || "",
+    date: compactPlaceLocation({ address: d.address, distanceFromPomah: d.nearby_distance }),
     category: "Wisata",
     title: d.name,
-    excerpt: d.desc ?? "",
+    excerpt: cardIntroForName(d.name, d.desc ?? ""),
     image: d.image || "",
+    href: exploreHrefForName(d.name),
     ts: 0,
   }));
 
   const culinaryItems = (exploreCfg.culinary ?? []).map((c: any) => ({
-    date: c.address || "",
+    date: compactPlaceLocation({ address: c.address, distanceFromPomah: c.nearby_distance }),
     category: c.category ? `Kuliner • ${c.category}` : "Kuliner",
     title: c.name,
-    excerpt: c.desc ?? "",
+    excerpt: cardIntroForName(c.name, c.desc ?? ""),
     image: c.image || "",
+    href: exploreHrefForName(c.name),
     ts: 0,
   }));
 
-  const newsEvents = [...destinationItems, ...culinaryItems]
-    .filter((n) => n.title)
+  const eventItems = filterPublicExploreEvents(exploreCfg.events ?? []).map((ev) => ({
+    date: ev.date || "",
+    category: "Event",
+    title: ev.title,
+    excerpt: cardIntroForName(ev.title, ev.desc ?? ""),
+    image: ev.image || "",
+    href: exploreHrefForName(ev.title),
+    ts: 0,
+  }));
+
+  const newsItems = (exploreCfg.news ?? []).map((nw) => ({
+    date: nw.date || "",
+    category: "Berita",
+    title: nw.title,
+    excerpt: cardIntroForName(nw.title, nw.desc ?? ""),
+    image: nw.image || "",
+    href: exploreHrefForName(nw.title),
+    ts: 0,
+  }));
+
+  const newsEvents = [...destinationItems, ...culinaryItems, ...eventItems, ...newsItems]
+    .filter((n) => n.title && n.href && !n.href.endsWith("/eksplorasi-sejarah-kota-lama-semarang"))
     .slice(0, 12);
 
 
 
 
   // Advanced SEO — inject custom head markup + JSON-LD for the home page.
+  // Google tag scripts wait until load or the first tap.
   useEffect(() => {
     const seo = cfg.seo;
-    const added: Node[] = [];
-    if (seo.customHead) {
-      const tpl = document.createElement("template");
-      tpl.innerHTML = seo.customHead;
-      tpl.content.childNodes.forEach((node) => {
-        if (node.nodeName === "SCRIPT") {
-          const orig = node as HTMLScriptElement;
-          const sc = document.createElement("script");
-          Array.from(orig.attributes).forEach((a) => sc.setAttribute(a.name, a.value));
-          sc.textContent = orig.textContent;
-          document.head.appendChild(sc); added.push(sc);
-        } else {
-          const clone = node.cloneNode(true);
-          document.head.appendChild(clone); added.push(clone);
-        }
-      });
-    }
+    const cleanups: Array<() => void> = [];
+    if (seo.customHead) cleanups.push(mountCustomHead(seo.customHead));
     if (seo.jsonLdEnabled && seo.customJsonLd?.trim()) {
       const sc = document.createElement("script");
       sc.type = "application/ld+json";
       sc.textContent = seo.customJsonLd;
-      document.head.appendChild(sc); added.push(sc);
+      document.head.appendChild(sc);
+      cleanups.push(() => sc.parentNode?.removeChild(sc));
     }
-    return () => added.forEach((n) => n.parentNode && n.parentNode.removeChild(n));
+    return () => cleanups.forEach((cleanup) => cleanup());
   }, [cfg.seo.customHead, cfg.seo.customJsonLd, cfg.seo.jsonLdEnabled]);
 
   // Page Builder integration: when loaded inside the builder iframe
@@ -412,7 +445,7 @@ export function PomahHomeView({
           id: rt.id,
           name: rt.name,
           slug: rt.slug,
-          description: rt.description ?? null,
+          description: publicRoomBlurb(rt.slug, rt.description) || null,
           base_rate: rt.base_rate,
           capacity: rt.capacity ?? null,
           bed_type: null,
@@ -495,6 +528,7 @@ export function PomahHomeView({
     enabled: !!effCheckIn && !!effCheckOut && effCheckIn < effCheckOut,
     staleTime: 60 * 1000,
   });
+  const stopSellDates = availData?.stopSellDates ?? null;
   const availableRooms = availData && !availData.debug?.error
     ? Object.fromEntries(rooms.map((room) => [room.id, getAvailableRoomCount(availData, room.id) ?? 0]))
     : null;
@@ -505,10 +539,13 @@ export function PomahHomeView({
     return rooms.map((rt: any) => {
       const rateInfo = resolvedRates[rt.id];
       if (rateInfo) {
+        // Tanggal dipilih: harga tanggal itu menggantikan harga hari ini.
         return {
           ...rt,
           base_rate: rateInfo.base_rate,
           extrabed_rate: rateInfo.extrabed_rate,
+          today_rate: null,
+          standard_rate: null,
         };
       }
       return rt;
@@ -549,9 +586,9 @@ export function PomahHomeView({
         <HeroSlider
           hero={cfg.hero}
           fallbackTitle={`Selamat Datang Di ${propertyName}`}
-          h1Text={cfg.seo.h1 || undefined}
+          h1Text={resolveHomepageH1(cfg.seo.h1)}
           accent={cfg.hero.accent}
-          rating={{ score: gRating, total: gTotal }}
+          rating={gAgg ? { score: gAgg.rating, total: gAgg.total } : undefined}
           actions={
             <>
               <Link
@@ -585,13 +622,13 @@ export function PomahHomeView({
               below has pinned. Observed by the stuck IntersectionObserver. */}
           <div ref={stuckSentinelRef} aria-hidden className="hidden h-px md:-mt-12 md:block" />
           <div
-            className={`fixed inset-x-0 bottom-0 px-0 pb-0 transition-all duration-500 ease-out md:sticky md:bottom-auto md:left-auto md:right-auto md:top-0 md:mx-auto md:-mt-12 md:pb-0 ${
+            className={`safe-bottom-bar fixed inset-x-0 bottom-0 px-0 pb-0 transition-all duration-500 ease-out md:sticky md:bottom-auto md:left-auto md:right-auto md:top-0 md:mx-auto md:-mt-12 md:pb-0 ${
               stuck ? "md:max-w-full md:px-10" : "md:max-w-4xl md:px-6"
             }`}
             style={{ zIndex: 60 }}
           >
             <div
-              className={`border border-stone-200 bg-white px-3 py-2 shadow-xl md:px-8 md:py-4 ${
+              className={`safe-bottom-bar-card border border-stone-200 bg-white px-3 py-2 shadow-xl md:px-8 md:py-4 ${
                 stuck
                   ? "md:rounded-b-2xl md:flex md:items-center md:gap-4"
                   : "rounded-t-2xl md:rounded-2xl md:rounded-b-2xl"
@@ -604,9 +641,10 @@ export function PomahHomeView({
                   className="hidden shrink-0 items-center gap-2 border-r border-stone-200 pr-4 transition-opacity duration-500 md:flex"
                 >
                   {cfg.datePicker.logoUrl || logoUrl ? (
-                    <img
-                      src={cfg.datePicker.logoUrl || logoUrl || undefined}
+                    <BrandLogo
+                      src={(cfg.datePicker.logoUrl || logoUrl) as string}
                       alt={propertyName}
+                      height={64}
                       className="h-16 w-auto object-contain"
                     />
                   ) : (
@@ -624,43 +662,30 @@ export function PomahHomeView({
 
               <div className="flex flex-row items-end gap-1.5 md:gap-3">
                 <Field label="Tanggal Menginap" className="flex-1 min-w-0">
-                  <DateRangePickerID
-                    className="bg-[#5f6d61] text-white hover:bg-[#5f6d61]/90 border-none"
-                    checkIn={checkIn || null}
-                    checkOut={checkOut || null}
-                    min={today}
-                    onChange={({ checkIn: ci, checkOut: co }) => {
-                      setCheckIn(ci);
-                      setCheckOut(co);
-                    }}
-                  />
+                  <Suspense fallback={<div className="h-12 w-full rounded-md bg-[#5f6d61]" />}>
+                    <DateRangePickerID
+                      className="bg-[#5f6d61] text-white hover:bg-[#5f6d61]/90 border-none"
+                      checkIn={checkIn || null}
+                      checkOut={checkOut || null}
+                      min={today}
+                      onChange={({ checkIn: ci, checkOut: co }) => {
+                        setCheckIn(ci);
+                        setCheckOut(co);
+                      }}
+                    />
+                  </Suspense>
                 </Field>
                 <Field label="Tamu" className="flex-none w-[72px] md:flex-1 md:w-auto">
                   <div className="relative">
                     <Users className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400 md:left-3" />
-                    <input
-                      type="number"
-                      inputMode="numeric"
+                    <NumericInput
                       min={1}
                       max={30}
-                      value={guests === 0 ? "" : guests}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val === "") {
-                          setGuests(0);
-                        } else {
-                          const parsed = parseInt(val, 10);
-                          if (!isNaN(parsed)) {
-                            setGuests(Math.min(30, parsed));
-                          }
-                        }
-                      }}
-                      onBlur={() => {
-                        if (guests < 1) {
-                          setGuests(1);
-                        }
-                      }}
-                      className="h-11 w-full rounded-md border border-stone-200 bg-background pl-8 pr-3 text-xs outline-none focus:ring-1 focus:ring-amber-500 md:h-10 md:pl-9 md:pr-4 md:text-sm [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      emptyValue={1}
+                      value={guests}
+                      onValueChange={setGuests}
+                      aria-label="Jumlah tamu"
+                      className="h-11 w-full rounded-md border border-stone-200 bg-background py-0 pl-8 pr-3 text-xs shadow-none outline-none focus-visible:ring-amber-500 md:h-10 md:pl-9 md:pr-4 md:text-sm"
                     />
                   </div>
                 </Field>
@@ -668,7 +693,7 @@ export function PomahHomeView({
                   type="button"
                   onClick={() =>
                     document
-                      .getElementById("our-room")
+                      .getElementById("rooms")
                       ?.scrollIntoView({ behavior: "smooth", block: "start" })
                   }
                   aria-label={cfg.datePicker.buttonLabel}
@@ -684,11 +709,49 @@ export function PomahHomeView({
         </PbZone>
       )}
 
+      <section className="mx-auto max-w-3xl px-6 pb-4 pt-10 md:pt-14" aria-label="Tentang Pomah Guesthouse">
+        <p className="text-base leading-relaxed text-stone-700 md:text-lg">{APPROVED_HOME.intro}</p>
+        <p className="mt-4 text-base leading-relaxed text-stone-700 md:text-lg">
+          Datang untuk wisuda UNNES? Lihat{" "}
+          <a href={UNNES_LP_PATH} className="font-semibold text-amber-800 hover:underline">
+            {UNNES_HOME_ANCHOR}
+          </a>
+          .
+        </p>
+      </section>
+
       {cfg.sectionOrder.map((key) => (
         <Fragment key={key}>{renderHomeSection(key)}</Fragment>
       ))}
 
-      <PomahFooter name={propertyName} property={property} />
+      <section className="mx-auto max-w-3xl px-6 py-12" aria-label="Pertanyaan umum">
+        <h2 className="font-serif text-2xl font-semibold text-stone-900">Pertanyaan umum</h2>
+        <dl className="mt-6 space-y-4">
+          {HOMEPAGE_FAQS.map((faq) => (
+            <div key={faq.question}>
+              <dt className="font-semibold text-stone-800">{faq.question}</dt>
+              <dd className="mt-1 text-sm leading-relaxed text-stone-600">{faq.answer}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(
+            homepageLodgingGraph({
+              rooms,
+              reviews: gAgg ? { rating: gAgg.rating, total: gAgg.total } : null,
+              property,
+              faqs: HOMEPAGE_FAQS,
+            }),
+          ),
+        }}
+      />
+
+      <GuideTextLinks places={guidePlaces} />
+
+      <PomahFooter name={propertyName} property={property} rooms={rooms} />
 
       {wa && (
         <a
@@ -700,7 +763,7 @@ export function PomahHomeView({
           // On mobile the picker hugs bottom-0 — lift the button above it
           // with bottom-24, then restore bottom-5 on md+ where the picker
           // sits at the top.
-          className="fixed bottom-24 right-4 z-[70] flex h-14 w-14 items-center justify-center rounded-full bg-green-500 text-white shadow-lg transition hover:bg-green-600 md:bottom-5 md:right-5"
+          className="fixed bottom-[calc(6rem+var(--safe-bottom))] right-[max(1rem,var(--safe-right))] z-[70] flex h-14 w-14 items-center justify-center rounded-full bg-green-500 text-white shadow-lg transition hover:bg-green-600 md:bottom-[max(1.25rem,var(--safe-bottom))] md:right-[max(1.25rem,var(--safe-right))]"
         >
           <MessageCircle className="h-7 w-7" />
         </a>
@@ -785,13 +848,15 @@ export function PomahHomeView({
                     <div key={idx} className="flex flex-col items-center text-center">
                       <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-700 text-white shadow-sm md:h-12 md:w-12 overflow-hidden">
                         {isCustom && item.iconUrl ? (
-                          <img src={item.iconUrl} className="h-full w-full object-cover" alt="" />
+                          <img src={item.iconUrl} className="h-full w-full object-cover" alt={item.title ? `Ikon ${item.title}` : "Ikon Pomah Guesthouse"} />
                         ) : (
                           <IconComp className="h-4 w-4 md:h-5 md:w-5" />
                         )}
                       </span>
                       <p className="mt-2 text-xs font-semibold text-stone-800 md:text-sm">{item.title}</p>
-                      <p className="text-[10px] text-stone-400 md:text-xs">{item.desc}</p>
+                      <p className="text-[10px] text-stone-400 md:text-xs">
+                        {liveReviewCountDesc(item.desc, gAgg?.total ?? null)}
+                      </p>
                     </div>
                   );
                 })}
@@ -811,7 +876,7 @@ export function PomahHomeView({
                 color={cfg.story.color}
                 uppercase={cfg.sectionLayouts?.story?.uppercase}
               >
-                {cfg.story.heading}
+                {publicCopy(cfg.story.heading)}
               </SectionHeading>
               <div className="mt-8 space-y-5 text-base leading-relaxed text-stone-500">
                 {cfg.story.paragraphs.map((p, i) => (
@@ -838,42 +903,49 @@ export function PomahHomeView({
                   </SectionHeading>
                 </div>
               )}
-              <div className="flex flex-col items-center">
-                <p className="flex items-center gap-2 text-sm font-medium text-stone-600">
-                  <span className="text-base font-bold">G</span> Google Rating
-                </p>
-                <div className="mt-2 flex items-center gap-2">
-                  <div className="flex gap-0.5">
-                    {[0, 1, 2, 3, 4].map((i) => (
-                      <Star
-                        key={i}
-                        className={`h-5 w-5 ${
-                          i < Math.round(gRating)
-                            ? "fill-amber-400 text-amber-400"
-                            : "fill-stone-200 text-stone-200"
-                        }`}
-                      />
-                    ))}
+              {gAgg && (
+                <div className="flex flex-col items-center">
+                  <p className="flex items-center gap-2 text-sm font-medium text-stone-600">
+                    <span className="text-base font-bold">G</span> Google Rating
+                  </p>
+                  <div className="mt-2 flex items-center gap-2">
+                    <div className="flex gap-0.5">
+                      {[0, 1, 2, 3, 4].map((i) => (
+                        <Star
+                          key={i}
+                          className={`h-5 w-5 ${
+                            i < Math.round(gAgg.rating)
+                              ? "fill-amber-400 text-amber-400"
+                              : "fill-stone-200 text-stone-200"
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <span className="text-2xl font-bold text-stone-800">{gAgg.rating.toFixed(1)}</span>
                   </div>
-                  <span className="text-2xl font-bold text-stone-800">{gRating.toFixed(1)}</span>
+                  <p className="mt-1 text-xs text-stone-400">
+                    Berdasarkan {gAgg.total} ulasan Google{gCheckedAt ? ` · per ${gCheckedAt}` : ""}
+                  </p>
                 </div>
-                <p className="mt-1 text-xs text-stone-400">Berdasarkan {gTotal} ulasan Google</p>
-              </div>
+              )}
+              <SourceBadges badges={gSourceBadges} />
               <ReviewSlider
-                items={
-                  gReviews.length > 0
-                    ? gReviews.map((rv: GoogleReview) => ({ text: rv.text, author: rv.author, isGoogle: true }))
-                    : REVIEWS.map((r) => ({ text: r, author: null, isGoogle: false }))
-                }
+                items={gReviews.map((rv: GoogleReview) => ({
+                  text: rv.text,
+                  author: rv.author,
+                  source: rv.source ?? "google",
+                  date: rv.date ?? null,
+                }))}
               />
             </section>
           </PbZone>
         );
       case "rooms":
         return (
+          <>
           <PbZone id="carousel" label="Our Room" pb={pb} layout={cfg.sectionLayouts?.carousel}>
             <section
-              id="our-room"
+              id="rooms"
               className="relative scroll-mt-20 py-20 bg-cover bg-center bg-no-repeat"
               style={{
                 zIndex: cfg.roomCarousel.layer,
@@ -894,7 +966,7 @@ export function PomahHomeView({
                     // Adapt the configurable heading when the user has picked
                     // a date range — swap "Hari Ini" → "Tanggal Pilihan Tamu"
                     // so the heading stays consistent with the date below.
-                    const baseHeading = cfg.roomCarousel.heading || "Ketersediaan Kamar";
+                    const baseHeading = publicCopy(cfg.roomCarousel.heading) || "Ketersediaan Kamar";
                     const headingText = usingDateFilter
                       ? baseHeading.replace(/hari ini/i, "Tanggal Pilihan Tamu")
                       : baseHeading;
@@ -964,6 +1036,7 @@ export function PomahHomeView({
                       rooms={displayRooms}
                       rc={cfg.roomCarousel}
                       availableRooms={availableRooms}
+                      stopSellDates={stopSellDates}
                       checkIn={checkIn}
                       checkOut={checkOut}
                       guests={guests}
@@ -995,6 +1068,8 @@ export function PomahHomeView({
               </div>
             </section>
           </PbZone>
+          <PromoSection compact whatsappNumber={property?.whatsapp_number} />
+          </>
         );
       case "facilities": {
         const fac = cfg.facilities;
@@ -1009,7 +1084,7 @@ export function PomahHomeView({
                   color={fac.color}
                   uppercase={cfg.sectionLayouts?.facilities?.uppercase}
                 >
-                  {fac.heading}
+                  {publicCopy(fac.heading)}
                 </SectionHeading>
                 {fac.subheading && (
                   <p className="mx-auto mt-4 max-w-lg text-sm text-stone-500">
@@ -1060,7 +1135,7 @@ export function PomahHomeView({
               <div className="overflow-hidden rounded-2xl border border-stone-200 shadow-sm">
                 <iframe
                   title="Lokasi Pomah Guesthouse"
-                  src={`https://maps.google.com/maps?q=${encodeURIComponent(address)}&output=embed`}
+                  src={pomahMapEmbedUrl()}
                   className="h-80 w-full"
                   loading="lazy"
                 />
@@ -1116,7 +1191,7 @@ export function PomahHomeView({
                   color={n.color}
                   uppercase={cfg.sectionLayouts?.news?.uppercase}
                 >
-                  {n.heading}
+                  {publicCopy(n.heading)}
                 </SectionHeading>
                 {n.subheading && (
                   <p className="mx-auto mt-4 max-w-lg text-sm text-stone-500">
@@ -1209,7 +1284,43 @@ export function PomahHomeView({
 /* Review slider                                                        */
 /* ------------------------------------------------------------------ */
 
-type ReviewSliderItem = { text: string; author: string | null; isGoogle?: boolean };
+type ReviewSliderItem = {
+  text: string;
+  author: string | null;
+  source: ReviewSource;
+  date: string | null;
+};
+
+/** Badge rating situs lain (data dari DB), mis. Booking.com 10/10 (2 ulasan). */
+function SourceBadges({ badges }: { badges: SourceBadge[] }) {
+  if (!badges.length) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-center gap-2 px-2">
+      {badges.map((b) => {
+        const body = (
+          <>
+            <span className="font-semibold text-stone-700">{b.label}</span>
+            <span className="font-bold text-stone-800">
+              {Number.isInteger(b.score) ? b.score : b.score.toFixed(1)}/{b.scale}
+            </span>
+            <span className="text-stone-500">({b.count} ulasan)</span>
+          </>
+        );
+        const cls =
+          "inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white px-3 py-1 text-xs shadow-sm";
+        return b.url ? (
+          <a key={b.source} href={b.url} target="_blank" rel="noopener noreferrer nofollow" className={`${cls} hover:bg-amber-50`}>
+            {body}
+          </a>
+        ) : (
+          <span key={b.source} className={cls}>
+            {body}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
 
 function ReviewSlider({ items }: { items: ReviewSliderItem[] }) {
   const [i, setI] = useState(0);
@@ -1233,10 +1344,11 @@ function ReviewSlider({ items }: { items: ReviewSliderItem[] }) {
         <p className="mt-3 text-sm leading-relaxed text-stone-600">&ldquo;{cur.text}&rdquo;</p>
         {cur.author && <p className="mt-4 text-xs font-semibold text-stone-700">— {cur.author}</p>}
       </div>
-      {cur.isGoogle && (
+      {cur.source !== "other" && (
         <div className="mt-2 flex items-center justify-end gap-1.5 text-xs text-stone-500 pr-2">
-          <span className="font-bold text-stone-700">G</span>
-          <span>Google</span>
+          {cur.source === "google" && <span className="font-bold text-stone-700">G</span>}
+          <span>{reviewSourceLabel(cur.source)}</span>
+          {formatReviewDate(cur.date) && <span>· {formatReviewDate(cur.date)}</span>}
           <div className="flex gap-0.5">
             {[0, 1, 2, 3, 4].map((star) => (
               <Star key={star} className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
@@ -1288,6 +1400,7 @@ type NewsEventItem = {
   title: string;
   excerpt: string;
   image: string;
+  href?: string | null;
 };
 
 function getDisplayImageUrl(url: string | undefined | null) {
@@ -1426,14 +1539,25 @@ function NewsEventSlider({ items }: { items: NewsEventItem[] }) {
               key={`${n.title}-${n.date}-${idx}`}
               className="shrink-0 px-2"
               style={{ width: `${100 / cardsPerView}%` }}
+              // Edge clones exist only for the seamless loop: hide them from
+              // crawlers' outline and screen readers so headings aren't duplicated.
+              {...(isLoopable && (idx < cardsPerView || idx >= cardsPerView + items.length)
+                ? { "aria-hidden": true as const, inert: true }
+                : {})}
             >
-              <article className="flex h-full flex-col overflow-hidden rounded-xl border border-stone-200 bg-white shadow-sm transition hover:shadow-lg">
+              <a
+                href={n.href || "/explore"}
+                className="flex h-full flex-col overflow-hidden rounded-xl border border-stone-200 bg-white shadow-sm transition hover:shadow-lg"
+              >
                 {n.image && (
                   <div className="aspect-[4/3] w-full overflow-hidden bg-stone-100">
                     <img
                       src={getDisplayImageUrl(n.image)}
                       alt={n.title}
+                      width={640}
+                      height={480}
                       loading="lazy"
+                      decoding="async"
                       onError={(e) => handleImageError(e, n.category.toLowerCase().includes("event") ? "event" : "news")}
                       className="h-full w-full object-cover"
                     />
@@ -1452,7 +1576,7 @@ function NewsEventSlider({ items }: { items: NewsEventItem[] }) {
                   <h3 className="mt-2 font-serif text-sm font-semibold text-stone-900 line-clamp-2">{n.title}</h3>
                   <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-stone-500">{n.excerpt}</p>
                 </div>
-              </article>
+              </a>
             </div>
           ))}
         </div>
@@ -1501,8 +1625,13 @@ type RoomType = {
   slug: string;
   description?: string | null;
   base_rate: number | string;
+  today_rate?: number | null;
+  standard_rate?: number | null;
   capacity?: number | null;
   size_sqm?: number | null;
+  bed_type?: string | null;
+  bedrooms?: number | null;
+  bathrooms?: number | null;
   hero_image_url?: string | null;
   extrabed_rate?: number | string | null;
   extrabed_capacity?: number | null;
@@ -1647,7 +1776,8 @@ function CartBookingDialog({
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [payment, setPayment] = useState<"transfer" | "onsite">("transfer");
+  // Bayar di tempat tidak lagi ditawarkan (16 Okt 2026): selalu transfer.
+  const payment = "transfer" as const;
   const [pending, setPending] = useState(false);
 
   const nights = Math.max(
@@ -1763,22 +1893,8 @@ function CartBookingDialog({
           </div>
           <div>
             <Label className="mb-2 block text-xs font-medium">Metode Pembayaran</Label>
-            <div className="grid grid-cols-2 gap-2">
-              {(["transfer", "onsite"] as const).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setPayment(p)}
-                  className={cn(
-                    "rounded-md border px-3 py-2 text-xs font-medium transition",
-                    payment === p
-                      ? "border-amber-500 bg-amber-50 text-amber-800"
-                      : "border-input bg-background hover:bg-muted",
-                  )}
-                >
-                  {p === "transfer" ? "Transfer Bank" : "Bayar di Tempat"}
-                </button>
-              ))}
+            <div className="rounded-md border border-amber-500 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+              Transfer Bank — dibayar sebelum kedatangan
             </div>
           </div>
         </div>
@@ -2055,6 +2171,7 @@ function RoomCarousel({
   rooms,
   rc,
   availableRooms,
+  stopSellDates,
   checkIn,
   checkOut,
   guests = 1,
@@ -2067,6 +2184,7 @@ function RoomCarousel({
   rooms: RoomType[];
   rc: HomepageConfig["roomCarousel"];
   availableRooms?: Record<string, number> | null;
+  stopSellDates?: Record<string, string[]> | null;
   checkIn?: string;
   checkOut?: string;
   guests?: number;
@@ -2094,28 +2212,14 @@ function RoomCarousel({
   }, [rc.cardsPerView]);
 
   const maxIndex = Math.max(0, rooms.length - cardsPerView);
-  const isLoopable = rooms.length > cardsPerView;
-
-  // Clone slides for infinite loop
-  const extendedRooms = isLoopable
-    ? [
-        ...rooms.slice(-cardsPerView),
-        ...rooms,
-        ...rooms.slice(0, cardsPerView),
-      ]
-    : rooms;
-
-  const [i, setI] = useState(isLoopable ? cardsPerView : 0);
+  const [i, setI] = useState(0);
   const [isTransitioning, setIsTransitioning] = useState(true);
 
-  // Sync index when cardsPerView changes on window resize
+  // One card set in the DOM. Cloning the list for a seamless loop made
+  // every room (and its empty-photo label) appear three times to crawlers.
   useEffect(() => {
-    if (isLoopable) {
-      setI(cardsPerView);
-    } else {
-      setI(0);
-    }
-  }, [cardsPerView, isLoopable]);
+    setI(0);
+  }, [cardsPerView]);
 
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
   const [touchStartY, setTouchStartY] = useState<number | null>(null);
@@ -2137,21 +2241,13 @@ function RoomCarousel({
   };
 
   const handlePrev = () => {
-    if (isLoopable) {
-      setIsTransitioning(true);
-      setI((v) => v - 1);
-    } else {
-      setI((v) => Math.max(0, v - 1));
-    }
+    setIsTransitioning(true);
+    setI((v) => (v <= 0 ? maxIndex : v - 1));
   };
 
   const handleNext = () => {
-    if (isLoopable) {
-      setIsTransitioning(true);
-      setI((v) => v + 1);
-    } else {
-      setI((v) => Math.min(rooms.length - cardsPerView, v + 1));
-    }
+    setIsTransitioning(true);
+    setI((v) => (v >= maxIndex ? 0 : v + 1));
   };
 
   const onTouchEnd = () => {
@@ -2167,37 +2263,23 @@ function RoomCarousel({
     }
   };
 
-  const handleTransitionEnd = () => {
-    if (!isLoopable) return;
-    if (i <= 0) {
-      setIsTransitioning(false);
-      setI(rooms.length);
-    } else if (i >= rooms.length + cardsPerView) {
-      setIsTransitioning(false);
-      setI(cardsPerView);
-    }
-  };
-
   const [hovered, setHovered] = useState(false);
 
   useEffect(() => {
-    if (!rc.autoplay || !isLoopable || rc.slideMs <= 0 || hovered) return;
+    if (!rc.autoplay || maxIndex <= 0 || rc.slideMs <= 0 || hovered) return;
     const t = setInterval(() => {
       setIsTransitioning(true);
-      setI((v) => v + 1);
+      setI((v) => (v >= maxIndex ? 0 : v + 1));
     }, rc.slideMs);
     return () => clearInterval(t);
-  }, [rc.autoplay, rc.slideMs, isLoopable, hovered]);
+  }, [rc.autoplay, rc.slideMs, maxIndex, hovered]);
 
   if (rooms.length === 0) {
     return <p className="mt-12 text-center text-sm text-stone-400">Belum ada kamar tersedia.</p>;
   }
 
-  const activeDot = isLoopable
-    ? ((i - cardsPerView) % rooms.length + rooms.length) % rooms.length
-    : i;
-
-  const totalDots = isLoopable ? rooms.length : maxIndex + 1;
+  const activeDot = Math.min(i, maxIndex);
+  const totalDots = maxIndex + 1;
 
   return (
     <div
@@ -2236,19 +2318,25 @@ function RoomCarousel({
         <div
           className="flex"
           style={{
-            transform: `translateX(-${i * (100 / cardsPerView)}%)`,
+            transform: `translateX(-${activeDot * (100 / cardsPerView)}%)`,
             transition: isTransitioning ? 'transform 500ms ease-out' : 'none'
           }}
-          onTransitionEnd={handleTransitionEnd}
         >
-          {extendedRooms.map((rt, idx) => (
-            <div key={`${rt.id}-${idx}`} className="shrink-0 px-3" style={{ width: `${100 / cardsPerView}%` }}>
+          {rooms.map((rt) => (
+            <div key={rt.id} className="shrink-0 px-3" style={{ width: `${100 / cardsPerView}%` }}>
               <article className="h-full overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm transition hover:shadow-xl">
                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-amber-50">
                   {availableRooms !== undefined && availableRooms !== null && (
                     <div className="absolute left-3 top-3 z-10">
                       {(() => {
                         const count = availableRooms[rt.id] ?? 0;
+                        if (count === 0 && (stopSellDates?.[rt.id]?.length ?? 0) > 0) {
+                          return (
+                            <span className="rounded-full bg-stone-700/90 backdrop-blur px-2.5 py-1 text-[10px] font-bold text-white shadow-sm">
+                              Tidak Dijual di Tanggal Ini
+                            </span>
+                          );
+                        }
                         if (count === 0) {
                           return (
                             <span className="rounded-full bg-red-600/90 backdrop-blur px-2.5 py-1 text-[10px] font-bold text-white shadow-sm">
@@ -2272,41 +2360,37 @@ function RoomCarousel({
                     </div>
                   )}
                   {(() => {
-                    // Resolve best available cover: hero → first images[] → null.
                     const cover =
                       rt.hero_image_url ||
                       ((rt as any).images && Array.isArray((rt as any).images) && (rt as any).images[0]) ||
                       null;
-                    return cover ? (
-                      <img
-                        src={cover}
-                        alt={rt.name}
-                        className="absolute inset-0 h-full w-full object-cover"
-                        onError={(e) => {
-                          // Image URL broken / 404 / forbidden — hide and show fallback
-                          const img = e.currentTarget as HTMLImageElement;
-                          img.style.display = "none";
-                          img.parentElement?.querySelector(".room-img-fallback")?.classList.remove("hidden");
-                        }}
-                      />
-                    ) : null;
+                    if (cover) {
+                      return (
+                        <img
+                          src={buildStorageImageUrl(cover, { width: 640, quality: 60 })}
+                          srcSet={buildStorageImageSrcSet(cover, [320, 480, 640], { quality: 60 })}
+                          sizes="(max-width: 640px) 100vw, 33vw"
+                          width={640}
+                          height={480}
+                          alt={`Foto ${rt.name} di Pomah Guesthouse Semarang`}
+                          loading="lazy"
+                          decoding="async"
+                          className="absolute inset-0 h-full w-full object-cover"
+                        />
+                      );
+                    }
+                    return (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-amber-50 to-stone-100 text-amber-700/70">
+                        <BedDouble className="h-8 w-8 opacity-60" />
+                        <span className="px-3 text-center font-mono text-[10px] uppercase tracking-widest">
+                          {rt.name || "Foto Kamar"}
+                        </span>
+                        <span className="font-mono text-[9px] uppercase tracking-widest opacity-60">
+                          Belum ada foto
+                        </span>
+                      </div>
+                    );
                   })()}
-                  <div
-                    className={cn(
-                      "room-img-fallback absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-amber-50 to-stone-100 text-amber-700/70",
-                      (rt.hero_image_url ||
-                        ((rt as any).images && (rt as any).images[0])) &&
-                        "hidden",
-                    )}
-                  >
-                    <BedDouble className="h-8 w-8 opacity-60" />
-                    <span className="px-3 text-center font-mono text-[10px] uppercase tracking-widest">
-                      {rt.name || "Foto Kamar"}
-                    </span>
-                    <span className="font-mono text-[9px] uppercase tracking-widest opacity-60">
-                      Belum ada foto
-                    </span>
-                  </div>
                   {(rt as any).floor_info && (
                     <div className={`absolute left-2.5 ${cartOpen ? "bottom-2" : "bottom-3"} inline-flex items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-stone-800 shadow-sm backdrop-blur-sm`}>
                       <span className="text-[9px] font-bold uppercase tracking-wider text-amber-700">Lantai</span>
@@ -2319,32 +2403,29 @@ function RoomCarousel({
                     <div>
                       <h3 className={`font-serif font-semibold text-stone-900 ${cartOpen ? "text-base" : "text-xl"}`}>{rt.name}</h3>
                       <p className={`mt-1 font-mono uppercase tracking-wider text-stone-400 ${cartOpen ? "text-[9px]" : "text-[11px]"}`}>
-                        {[
-                          rt.capacity && `${rt.capacity} TAMU`,
-                          rt.size_sqm && `${rt.size_sqm} M²`,
-                          (rt as any).bed_type,
-                        ]
-                           .filter(Boolean)
-                           .join(" · ")}
+                        {roomSpecLabel(rt)}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
                       <p className={cartOpen ? "text-[9px] text-stone-400" : "text-[10px] text-stone-400"}>
                         {usingDateFilter ? "Harga" : "Harga Hari Ini"}
                       </p>
+                      {struckStandardRate(rt) != null && (
+                        <span className="block text-stone-400 line-through">{formatIDR(Number(struckStandardRate(rt)), "text-xs", "font-sans tabular-nums")}</span>
+                      )}
                       <p className="text-amber-700">
-                        {formatIDR(Number(rt.base_rate), cartOpen ? "text-sm" : "text-lg", "font-sans font-bold tabular-nums")}
+                        {formatIDR(Number(effectivePublicRate(rt) ?? 0), cartOpen ? "text-sm" : "text-lg", "font-sans font-bold tabular-nums")}
                       </p>
                     </div>
                   </div>
                   {rt.description && (
                     <p className={`line-clamp-2 leading-relaxed text-stone-500 ${cartOpen ? "mt-2 text-xs" : "mt-3 text-sm"}`}>
-                      {rt.description}
+                      {publicRoomBlurb(rt.slug, rt.description)}
                     </p>
                   )}
-                  {rt.amenities && rt.amenities.length > 0 && (
+                  {omitPublicHotWaterAmenities(rt.amenities).length > 0 && (
                     <div className={`flex flex-wrap gap-x-2.5 gap-y-1 border-t border-stone-100 pt-2.5 text-stone-600 ${cartOpen ? "mt-1.5" : "mt-3.5"}`}>
-                      {rt.amenities.map((amenity: string) => {
+                      {omitPublicHotWaterAmenities(rt.amenities).map((amenity: string) => {
                         const icon = getAmenityIcon(amenity);
                         return (
                           <div key={amenity} className={`flex items-center gap-1 text-stone-600 ${cartOpen ? "text-[10px]" : "text-[11px]"}`}>
@@ -2428,11 +2509,7 @@ function RoomCarousel({
                 key={d}
                 onClick={() => {
                   setIsTransitioning(true);
-                  if (isLoopable) {
-                    setI(d + cardsPerView);
-                  } else {
-                    setI(d);
-                  }
+                  setI(d);
                 }}
                 aria-label={`Halaman ${d + 1}`}
                 className={`h-2 rounded-full transition-all ${
@@ -2578,8 +2655,7 @@ function DateStack({
         <img
           // Hash suffix forces a fresh decode so SMIL replays per mount.
           src={`${svgUrl}#play-${playedRef.current ? 1 : 0}`}
-          alt=""
-          aria-hidden="true"
+          alt="Penanda tanggal menginap"
           // SVG has preserveAspectRatio="none", so it stretches to fill the
           // wrapper box exactly — guarantees the lasso encloses every label.
           className="pointer-events-none absolute inset-0 h-full w-full select-none"

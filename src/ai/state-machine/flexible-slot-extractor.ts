@@ -17,11 +17,14 @@
 
 import {
   findMentionedRoomType,
+  looksLikePersonName,
   normalizeRoomName,
 } from "./booking-machine";
 import { todayWIB, fmtDateID } from "@/lib/date";
-import { resolveIdDate } from "@/lib/id-date";
+import { nowForStayParsing, resolveIdDate, resolveRelativeDayRange } from "@/lib/id-date";
 import { extractRequestedExtraBeds } from "./extra-bed-parser";
+import { MAX_STATED_PARTY, readGuestCount, stripBotExampleText } from "@/lib/guest-party";
+import { formatGuestNameForSummary, guestNameSafeForThreadDisplay } from "./booking-summary-text";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -31,8 +34,12 @@ export interface ExtractedSlots {
   phone?: string;
   adults?: number;
   children?: number;
+  /** Usia anak yang disebut tamu. Bukan jumlah anak. */
+  childAges?: number[];
   check_in?: string;   // YYYY-MM-DD
   check_out?: string;  // YYYY-MM-DD
+  /** Check-out ditebak +1 hari dari satu tanggal. Jangan langsung jadi ringkasan. */
+  checkout_assumed?: boolean;
   room_type?: string;  // matched room type name
   room_type_id?: string;
   room_quantity?: number;
@@ -59,6 +66,25 @@ export interface ExtractedSlots {
  */
 const NAME_LABEL_PATTERN =
   /(?:(?:atas\s+nama|a\s*\/\s*n|nama\s+saya|namaku)\s*(?::\s*|\s+)|(?:nama|name)\s*:\s*)(.+)/i;
+
+/** Label nama di awal baris, termasuk bullet ringkasan `• Nama:` dan label template. */
+const LINE_NAME_LABEL_RE =
+  /^(?:(?:atas\s+nama|a\s*\/\s*n|nama\s+saya|namaku)\s*(?::\s*|\s+)|(?:nama\s+lengkap\s+tamu|nama\s+lengkap|nama\s+tamu|lengkap\s+tamu)\s*[:\-–—]?\s*|(?:nama|name)\s*:\s*)(.+)$/i;
+
+const NUMBERED_ANSWER_RE = /^(\d+)[\.\)]\s*(.+)$/;
+
+/**
+ * Baris/nilai yang merupakan template bot, bukan nama tamu.
+ * "Nama lengkap tamu" dan "Data booking sementara" tidak boleh lolos.
+ */
+const TEMPLATE_GUEST_NAME_RE =
+  /^(?:data\s+booking\s+sementara|mohon\s+lengkapi(?:\s+data)?(?:\s+berikut)?(?:\s+untuk\s+melanjutkan(?:\s+reservasi)?)?|berikut\s+ringkasan(?:nya)?|data\s+pemesanan(?:\s+sudah\s+lengkap)?|nama\s+lengkap(?:\s+tamu)?|lengkap\s+tamu|tipe\s+kamar|jumlah\s+tamu(?:\s*\([^)]*\))?|tanggal\s+check[\s-]*in(?:\s*(?:&|dan)\s*check[\s-]*out)?|nomor(?:\s+(?:telepon|hp|wa))?|no\.?\s*hp|check[\s-]*in|check[\s-]*out|kamar|dewasa|anak)$/i;
+
+const TEMPLATE_LINE_RE =
+  /^(?:data\s+booking\s+sementara|mohon\s+lengkapi\s+data|berikut\s+ringkasan|data\s+pemesanan|kalau\s+datanya\s+sudah\s+sesuai|kalau\s+ada\s+yang\s+ingin|kakak\s+bisa\s+mengetikkan)\b/i;
+
+const FIELD_LABEL_LINE_RE =
+  /^(?:kamar|check[\s-]*in|check[\s-]*out|no\.?\s*hp|no\.?\s*wa|dewasa|anak|usia\s+anak|email|durasi|harga|total|pembayaran|extra\s*bed|rincian|jumlah\s+tamu)\s*:/i;
 
 /** Honorifik yang harus dibuang dari nama */
 const HONORIFIC_RE = /\b(kak|kakak|mba|mbak|mas|pak|bu|bro|sis|bang|kk)\b/gi;
@@ -94,7 +120,7 @@ const PHONE_WITH_SEPARATORS_RE = /(?:\+62|62|0)[\s\-().]*[2-9](?:[\s\-().]*[0-9]
 // ─── Signal patterns ──────────────────────────────────────────────────────────
 
 const PAYMENT_QUESTION_RE =
-  /\b(bisa dp|dp dulu|bayar berapa dulu|uang muka|down ?payment|dp minimal|dp berapa|cara bayar|metode (?:pembayaran|bayar)|bayar(?:nya)? (?:gimana|bagaimana|berapa)|kebijakan (?:pembayaran|bayar))\b/i;
+  /\b(bisa dp|dp dulu|bayar berapa dulu|uang muka|down ?payment|dp minimal|dp berapa|cara bayar|metode (?:pembayaran|bayar)|bayar(?:nya)? (?:gimana|bagaimana|berapa)|kebijakan (?:pembayaran|bayar)|bayar di tempat|lunas di tempat|tidak bisa bayar di tempat)\b/i;
 
 const BANK_ACCOUNT_RE =
   /\b(norek|no\.?\s*rek|nomor rekening|nomer rekening|transfer (?:ke ?mana|kemana|ke bank apa)|rekening (?:apa|bank|mana)|minta.{0,10}(?:norek|rekening))\b/i;
@@ -113,18 +139,6 @@ const EARLY_ARRIVAL_RE =
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function cleanName(raw: string): string {
-  return raw
-    .split(/\r?\n/)[0]!
-    .replace(/^saya\s+/i, "")
-    .replace(HONORIFIC_RE, " ")
-    .replace(/[,\.\-–—!]+$/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(TRAILING_FILLER_RE, "")
-    .trim();
-}
-
 /**
  * Validasi nama yang lebih lenient:
  * - Minimal 2 karakter
@@ -141,6 +155,150 @@ function isValidName(candidate: string): boolean {
   if (tokens.length > 6) return false;
   // Minimal 1 kata alfabet ≥ 2 karakter
   return tokens.some((w) => /^[A-Za-zÀ-ÿ.'\-]{2,}$/.test(w));
+}
+
+function normalizeGuestNameKey(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[•*]+/g, " ")
+    .replace(/[:.]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** True bila teks ini label template bot, bukan nama orang. */
+export function isTemplateGuestName(value: string): boolean {
+  const key = normalizeGuestNameKey(value);
+  if (!key) return true;
+  if (TEMPLATE_GUEST_NAME_RE.test(key)) return true;
+  if (TEMPLATE_LINE_RE.test(key)) return true;
+  return false;
+}
+
+function isSkippableTemplateLine(line: string): boolean {
+  const key = normalizeGuestNameKey(line);
+  if (!key) return true;
+  if (isTemplateGuestName(key)) return true;
+  if (FIELD_LABEL_LINE_RE.test(line.trim())) return true;
+  if (TEMPLATE_LINE_RE.test(key)) return true;
+  return false;
+}
+
+/** Rapikan satu baris kandidat nama (bullet, nomor jawaban, label, honorifik, ekor). */
+export function sanitizeGuestNameLine(candidate: string): string {
+  const firstLine = candidate.split(/\r?\n/)[0] ?? candidate;
+  return firstLine
+    .replace(/^[•\-\*\u2022·]+\s*/, "")
+    .replace(/^\d+[\.\)]\s*/, "")
+    .replace(
+      /^(?:atas\s+nama|a\s*\/\s*n|nama\s+saya|namaku|nama\s+lengkap\s+tamu|nama\s+lengkap|nama\s+tamu|lengkap\s+tamu|nama|name)\s*[:\-–—]?\s*/i,
+      "",
+    )
+    .replace(/^saya\s+/i, "")
+    .replace(/(?:\+?62|0)[\s\-().]*8(?:[\s\-().]*\d){6,12}/g, " ")
+    .replace(/\b(?:nomor|no\.?|hp|wa|telp)\s*:?\s*/gi, " ")
+    .replace(/[,;]+/g, " ")
+    .replace(HONORIFIC_RE, " ")
+    .replace(/[,.\-–—!]+$/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(TRAILING_FILLER_RE, "")
+    .trim();
+}
+
+function isRoomTypeLabel(
+  candidate: string,
+  rooms: Array<{ id: string; name: string; base_rate?: number | null }>,
+): boolean {
+  const key = normalizeRoomName(candidate);
+  if (!key) return false;
+  return rooms.some((room) => normalizeRoomName(room.name) === key);
+}
+
+function acceptGuestName(
+  raw: string,
+  rooms?: Array<{ id: string; name: string; base_rate?: number | null }>,
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || isTemplateGuestName(trimmed)) return null;
+  const cleaned = sanitizeGuestNameLine(trimmed);
+  if (!cleaned || isTemplateGuestName(cleaned) || !guestNameSafeForThreadDisplay(cleaned)) return null;
+  if (!looksLikePersonName(cleaned) || !isValidName(cleaned)) return null;
+  if (rooms && isRoomTypeLabel(cleaned, rooms)) return null;
+  return cleaned;
+}
+
+function prepareGuestNameLine(line: string): string {
+  return line.trim().replace(/^[•\-\*\u2022·]+\s*/, "");
+}
+
+export interface GuestNameExtractOptions {
+  /** Bot baru meminta nama (COLLECTING_DATA / jawaban bernomor "1. Susilo Yuwono"). */
+  awaitingName?: boolean;
+  /** Baris tanpa label boleh jadi nama. Matikan bila pesan juga memuat tanggal/kamar. */
+  allowUnlabeled?: boolean;
+  rooms?: Array<{ id: string; name: string; base_rate?: number | null }>;
+}
+
+/**
+ * Nama tamu dari pesan bebas.
+ * - `Nama:` / `• Nama:` / `atas nama` di baris mana pun.
+ * - Jawaban bernomor `1. Susilo Yuwono` bila bot sedang meminta nama.
+ * - Baris template ("Data booking sementara", "Mohon lengkapi data") diabaikan.
+ */
+export function extractGuestNameFromMessage(message: string, opts?: GuestNameExtractOptions): string | null {
+  const source = stripBotExampleText(message);
+  const lines = source.split(/\r?\n/).map(prepareGuestNameLine).filter(Boolean);
+  for (const line of lines) {
+    const labeled = line.match(LINE_NAME_LABEL_RE);
+    if (!labeled) continue;
+    const name = acceptGuestName(labeled[1] ?? "", opts?.rooms);
+    if (name) return name;
+  }
+
+  const wantNumbered = opts?.awaitingName === true || /mohon\s+lengkapi\s+data/i.test(message);
+  if (wantNumbered) {
+    for (const line of lines) {
+      if (LINE_NAME_LABEL_RE.test(line)) continue;
+      const numbered = line.match(NUMBERED_ANSWER_RE);
+      if (!numbered) continue;
+      const name = acceptGuestName(numbered[2] ?? "", opts?.rooms);
+      if (name) return name;
+    }
+  }
+
+  if (opts?.allowUnlabeled) {
+    for (const line of lines) {
+      if (LINE_NAME_LABEL_RE.test(line) || NUMBERED_ANSWER_RE.test(line)) continue;
+      if (isSkippableTemplateLine(line)) continue;
+      if (line.includes(":")) continue;
+      const name = acceptGuestName(line, opts.rooms);
+      if (name) return name;
+    }
+  }
+
+  if (lines.length <= 1 && !source.includes("\n")) {
+    const loose = source.match(NAME_LABEL_PATTERN);
+    if (loose) {
+      const name = acceptGuestName(loose[1] ?? "", opts?.rooms);
+      if (name) return name;
+    }
+  }
+  return null;
+}
+
+/** Tamu menempel ulang template/ringkasan bot, bukan permintaan ubah kamar/tanggal. */
+export function isEchoedBookingTemplate(message: string): boolean {
+  const text = message.replace(/\r/g, "");
+  if (!text.trim()) return false;
+  if (/data\s+booking\s+sementara/i.test(text)) return true;
+  if (/mohon\s+lengkapi\s+data/i.test(text)) return true;
+  if (/berikut\s+ringkasan(?:nya)?/i.test(text)) return true;
+  if (/data\s+pemesanan\s+sudah\s+lengkap/i.test(text)) return true;
+  if (/kalau\s+datanya\s+sudah\s+sesuai/i.test(text)) return true;
+  const bulletStay =
+    /(?:^|\n)\s*•\s*check[\s-]*in\s*:/i.test(text) && /(?:^|\n)\s*•\s*check[\s-]*out\s*:/i.test(text);
+  return bulletStay;
 }
 
 /**
@@ -310,17 +468,17 @@ export function extractAllSlots(
   today?: string,
 ): ExtractedSlots {
   const result: ExtractedSlots = {};
-  const text = message.trim();
+  const text = stripBotExampleText(message).trim();
   const textLower = text.toLowerCase();
 
   // ── 1. Nama ───────────────────────────────────────────────────────────────
-  const nameMatch = text.match(NAME_LABEL_PATTERN);
-  if (nameMatch) {
-    const candidate = cleanName(nameMatch[1]!);
-    if (candidate.length >= 2 && isValidName(candidate)) {
-      result.guest_name = candidate;
-    }
-  }
+  // Label di baris mana pun (termasuk "• Nama:") dan jawaban bernomor
+  // setelah prompt "Mohon lengkapi data". Baris template tidak jadi nama.
+  const guestName = extractGuestNameFromMessage(text, {
+    rooms,
+    allowUnlabeled: false,
+  });
+  if (guestName) result.guest_name = guestName;
 
   // ── 2. Email ──────────────────────────────────────────────────────────────
   if (SKIP_EMAIL_RE.test(text)) {
@@ -344,38 +502,19 @@ export function extractAllSlots(
   }));
 
   // ── 4. Jumlah tamu ────────────────────────────────────────────────────────
-  // "dewasa 5", "5 orang dewasa", "5 dewasa", "orang dewasa 5"
-  const adultsPatterns = [
-    /(\d+)\s*(?:orang\s+)?(?:dewasa|adult|pax|tamu)/i,
-    /(?:dewasa|adult|pax|tamu)\s*(?::?\s*)(\d+)/i,
-  ];
-  for (const re of adultsPatterns) {
-    const m = text.match(re);
-    if (m) {
-      const n = Number(m[1]);
-      if (n >= 1 && n <= 20) { result.adults = n; break; }
-    }
-  }
-
-  // "anak 2", "2 anak", "children 3"
-  const childrenPatterns = [
-    /(\d+)\s*(?:anak|bocil|bocah|balita|child(?:ren)?|kids?)/i,
-    /(?:anak|bocil|bocah|balita|child(?:ren)?|kids?)\s*(?::?\s*)(\d+)/i,
-  ];
-  for (const re of childrenPatterns) {
-    const m = text.match(re);
-    if (m) {
-      const n = Number(m[1] ?? m[2]);
-      if (n >= 0 && n <= 10) { result.children = n; break; }
-    }
-  }
+  // "dewasa 5", "5 orang dewasa", "5 dewasa", "dewasa 5 anak 2".
+  // Angka usia ("Usia anak 14 dan 6 th") tidak masuk ke children.
+  const guestReading = readGuestCount(text);
+  if (guestReading?.adults !== undefined) result.adults = guestReading.adults;
+  if (guestReading?.children !== undefined) result.children = guestReading.children;
+  if (guestReading?.childAges?.length) result.childAges = guestReading.childAges;
 
   // Fallback: "5 orang" (tanpa dewasa/anak qualifier)
   if (result.adults === undefined) {
     const genericPeople = text.match(/(\d+)\s*orang\b/i);
     if (genericPeople) {
       const n = Number(genericPeople[1]);
-      if (n >= 1 && n <= 20) result.adults = n;
+      if (n >= 1 && n <= MAX_STATED_PARTY) result.adults = n;
     }
   }
 
@@ -396,12 +535,25 @@ export function extractAllSlots(
 
   // Jika tamu sudah menyebut jumlah orang/dewasa tetapi tidak menyebut anak,
   // jangan tanya jumlah anak lagi. Anggap anak = 0 secara eksplisit.
+  // Kecuali pesan ini menyebut usia: jumlah anak = banyaknya usia
+  // ("3 dewasa, usia anak 5 dan 7 tahun" → 2 anak), bukan 0 dan bukan usia itu.
   if (result.adults !== undefined && result.children === undefined) {
-    result.children = 0;
+    result.children = result.childAges?.length ? result.childAges.length : 0;
   }
 
   // ── 5. Tanggal ────────────────────────────────────────────────────────────
+  // Resolver bersama menangani nama hari, weekend, dan tanggal angka.
+  // Bila ia sudah memutuskan, jalur lama tidak boleh menimpa
+  // ("besok tgl 5 6" tetap 5–6). needsConfirm = jangan simpan slot.
+  const resolvedStay = resolveRelativeDayRange(text, nowForStayParsing(today));
+  if (resolvedStay && !resolvedStay.needsConfirm) {
+    result.check_in = resolvedStay.checkIn;
+    result.check_out = resolvedStay.checkOut;
+    if (resolvedStay.checkoutAssumed) result.checkout_assumed = true;
+  }
   const dates: string[] = [];
+
+  if (!resolvedStay) {
 
   // Pattern: "tgl 7-9", "tanggal 7 sampai 9", "7-9 kak 2 malam".
   // Ini umum muncul sebagai reply singkat ke pertanyaan tanggal. Tanpa guard,
@@ -492,6 +644,7 @@ export function extractAllSlots(
       }
     }
   }
+  }
 
   // Tolak tanggal lampau (kemungkinan tamu salah ketik tahun / merujuk tahun lalu).
   if (today) {
@@ -501,6 +654,14 @@ export function extractAllSlots(
     } else if (result.check_out && result.check_out < today) {
       delete result.check_out;
     }
+  }
+
+  // Tanggal survei/kunjungan BUKAN tanggal menginap (insiden Andika 2 Nov 2026:
+  // "soalnya pengen survey dulu besok kak" menimpa 9–10 Nov jadi 3–4 Nov).
+  if ((result.check_in || result.check_out) && isVisitOnlyDateMention(text)) {
+    delete result.check_in;
+    delete result.check_out;
+    delete result.checkout_assumed;
   }
 
   // ── 6. Tipe kamar ─────────────────────────────────────────────────────────
@@ -567,6 +728,7 @@ export function formatPartialBookingSummary(context: {
   guestPhone?: string;
   adults?: number;
   children?: number;
+  childAges?: number[];
 }): string {
   const lines: string[] = [];
   // Tanggal ditampilkan format Indonesia ("7 Juli 2026"), bukan ISO — ISO
@@ -581,9 +743,30 @@ export function formatPartialBookingSummary(context: {
   if (context.roomName) lines.push(`Kamar: ${context.roomName}`);
   if (context.checkIn) lines.push(`Check-in: ${fmt(context.checkIn)}`);
   if (context.checkOut) lines.push(`Check-out: ${fmt(context.checkOut)}`);
-  if (context.guestName) lines.push(`Nama: ${context.guestName}`);
+  if (context.guestName) {
+    const name = formatGuestNameForSummary(context.guestName);
+    if (name !== "—") lines.push(`Nama: ${name}`);
+  }
   if (context.guestPhone) lines.push(`No HP: ${context.guestPhone}`);
   if (context.adults) lines.push(`Dewasa: ${context.adults}`);
   if (context.children) lines.push(`Anak: ${context.children}`);
+  if (context.childAges?.length) lines.push(`Usia anak: ${context.childAges.join(" dan ")} th`);
   return lines.length > 0 ? lines.join(", ") : "(belum ada data)";
+}
+
+const VISIT_INTENT_RE =
+  /\b(survei|survey|survai|suvey|surve|lihat\s+lokasi|liat\s+lokasi|cek\s+lokasi|lihat\s+tempat(?:nya)?|liat\s+tempat(?:nya)?|lihat\s+kamar(?:nya)?\s+langsung|mampir|berkunjung|kunjungan|visit)\b|\b(?:besok|lusa|nanti)\s+(?:saya\s+|aku\s+|kami\s+)?(?:datang|ke\s+sana|kesana|ke\s+lokasi)\b/i;
+const STAY_INTENT_RE =
+  /\b(nginep|menginap|nginap|inap|check[\s-]?in|checkin|check[\s-]?out|checkout|ci|co|booking|book|booked|pesan\s+kamar|reservasi|keep|malam|tanggal\s+(?:menginap|nginep|inap))(?:nya)?\b/i;
+
+/**
+ * Pesan yang hanya menyebut tanggal kunjungan/survei lokasi, bukan tanggal
+ * menginap. Bila tamu menyebut keduanya ("survei besok, nginep 9-10"), pesan
+ * TIDAK dianggap visit-only sehingga tanggal menginap tetap diambil.
+ */
+export function isVisitOnlyDateMention(message: string): boolean {
+  const t = String(message ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  if (!t) return false;
+  if (!VISIT_INTENT_RE.test(t)) return false;
+  return !STAY_INTENT_RE.test(t);
 }

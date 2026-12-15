@@ -38,6 +38,8 @@ interface FindInput {
 
 interface FindOptions {
   limit?: number;
+  /** Skor minimum sesudah rerank. */
+  minFinalScore?: number;
   curatedBoost?: number;
   correctionBoost?: number;
   minSimilarity?: number;
@@ -57,6 +59,24 @@ const DEFAULT_LIMIT = 3;
 const DEFAULT_CURATED_BOOST = 0.1;
 const DEFAULT_CORRECTION_BOOST = 0.12;
 const DEFAULT_MIN_SIM = 0.72;
+/**
+ * Ambang contoh POSITIF (raw cosine). Nilai lama 0,72 sama dengan ambang
+ * contoh negatif, dan di produksi tidak pernah tercapai: 0 dari 2.903 balasan
+ * WhatsApp memakai contoh training (cek 7 Des 2026). Query retrieval adalah
+ * gabungan pesan + konteks + intent, sedangkan contoh di-embed sebagai
+ * "Tamu: … Asisten: …"; bahkan antar-contoh dengan intent sama rata-ratanya
+ * 0,78 dan beda intent 0,60. Kandidat diambil dari 0,5, lalu skor SESUDAH
+ * rerank (boost sumber/intent/stage) harus ≥ `DEFAULT_MIN_FINAL_SCORE`.
+ */
+const DEFAULT_POSITIVE_MIN_SIM = 0.5;
+const DEFAULT_MIN_FINAL_SCORE = 0.62;
+/** Kandidat di bawah ini hanya dipakai untuk log skor tertinggi. */
+const OBSERVE_FLOOR_SIM = 0.3;
+
+function envNumber(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0 && raw < 1 ? raw : fallback;
+}
 const INTENT_MATCH_BOOST = 0.12;
 const STAGE_MATCH_BOOST = 0.08;
 const INTENT_MISMATCH_PENALTY = 0.08;
@@ -240,7 +260,9 @@ export async function findTrainingContext(
   const limit = options.limit ?? DEFAULT_LIMIT;
   const curatedBoost = options.curatedBoost ?? DEFAULT_CURATED_BOOST;
   const correctionBoost = options.correctionBoost ?? DEFAULT_CORRECTION_BOOST;
-  const minSim = options.minSimilarity ?? DEFAULT_MIN_SIM;
+  const minSim = options.minSimilarity ?? envNumber("TRAINING_MIN_SIM", DEFAULT_POSITIVE_MIN_SIM);
+  const minFinal = options.minFinalScore ?? envNumber("TRAINING_MIN_FINAL_SCORE", DEFAULT_MIN_FINAL_SCORE);
+  const fetchFloor = Math.min(minSim, OBSERVE_FLOOR_SIM);
   const userMsg = (input.userMessage ?? "").trim();
   if (!userMsg || limit <= 0) return [];
 
@@ -270,22 +292,32 @@ export async function findTrainingContext(
   const [curatedRes, logRes, correctionRes] = await Promise.allSettled([
     supabase.rpc("match_chatbot_training_examples", {
       query_embedding: queryEmbedding as unknown as string,
-      match_threshold: minSim,
+      match_threshold: fetchFloor,
       match_count: candidateCount,
     }),
     supabase.rpc("match_training_examples", {
       query_embedding: queryEmbedding as unknown as string,
-      match_threshold: minSim,
+      match_threshold: fetchFloor,
       match_count: candidateCount,
     }),
     supabase.rpc("match_wa_correction_ideal_examples", {
       query_embedding: queryEmbedding as unknown as string,
-      match_threshold: minSim,
+      match_threshold: fetchFloor,
       match_count: candidateCount,
     }),
   ]);
+  logRetrievalSearch("match_chatbot_training_examples", curatedRes);
+  logRetrievalSearch("match_training_examples", logRes);
+  logRetrievalSearch("match_wa_correction_ideal_examples", correctionRes);
 
-  const merged: UnifiedTrainingExample[] = [];
+  let topRaw = 0;
+  const raw: UnifiedTrainingExample[] = [];
+  const rawSimilarityOf = new Map<UnifiedTrainingExample, number>();
+  const pushRanked = (ex: UnifiedTrainingExample, boost: number) => {
+    const ranked = rerankExample(ex, input, boost);
+    rawSimilarityOf.set(ranked, ex.similarity);
+    raw.push(ranked);
+  };
   if (curatedRes.status === "fulfilled" && Array.isArray(curatedRes.value.data)) {
     for (const r of curatedRes.value.data as Array<{
       id: string;
@@ -295,7 +327,7 @@ export async function findTrainingContext(
       stage: string | null;
       similarity: number;
     }>) {
-      merged.push(rerankExample({
+      pushRanked({
         id: r.id,
         source: "curated",
         user_message: r.user_message,
@@ -303,7 +335,7 @@ export async function findTrainingContext(
         intent: r.intent,
         stage: r.stage,
         similarity: r.similarity,
-      }, input, curatedBoost));
+      }, curatedBoost);
     }
   }
 
@@ -314,7 +346,7 @@ export async function findTrainingContext(
       effective_answer: string;
       similarity: number;
     }>) {
-      merged.push(rerankExample({
+      pushRanked({
         id: r.id,
         source: "log",
         user_message: r.user_message,
@@ -322,7 +354,7 @@ export async function findTrainingContext(
         intent: null,
         stage: null,
         similarity: r.similarity,
-      }, input, 0));
+      }, 0);
     }
   }
 
@@ -335,7 +367,7 @@ export async function findTrainingContext(
       stage: string | null;
       similarity: number;
     }>) {
-      merged.push(rerankExample({
+      pushRanked({
         id: r.id,
         source: "correction",
         user_message: r.user_message,
@@ -343,8 +375,22 @@ export async function findTrainingContext(
         intent: r.intent,
         stage: r.stage,
         similarity: r.similarity,
-      }, input, correctionBoost));
+      }, correctionBoost);
     }
+  }
+
+  // Ambang raw (sebelum boost) dan skor akhir (sesudah boost) dua-duanya wajib.
+  const merged: UnifiedTrainingExample[] = [];
+  for (const ex of raw) {
+    const rawSim = rawSimilarityOf.get(ex) ?? ex.similarity;
+    topRaw = Math.max(topRaw, rawSim);
+    if (rawSim >= minSim && ex.similarity >= minFinal) merged.push(ex);
+  }
+  if (merged.length === 0) {
+    console.info(
+      `[TrainingRAG] 0 contoh (kandidat ${raw.length}, raw tertinggi ${topRaw.toFixed(2)}, ` +
+        `ambang raw ${minSim} / skor ${minFinal})`,
+    );
   }
 
   const seen = new Map<string, UnifiedTrainingExample>();
@@ -354,6 +400,17 @@ export async function findTrainingContext(
     if (!prev || ex.similarity > prev.similarity) seen.set(key, ex);
   }
   return Array.from(seen.values()).sort((a, b) => b.similarity - a.similarity).slice(0, limit);
+}
+
+function logRetrievalSearch(label: string, result: PromiseSettledResult<unknown>): void {
+  if (result.status === "rejected") {
+    console.error(`[TrainingRAG] ${label} search failed:`, result.reason);
+    return;
+  }
+  const error = (result.value as { error?: { message?: string } | null } | null)?.error;
+  if (error) {
+    console.error(`[TrainingRAG] ${label} search error:`, error.message ?? error);
+  }
 }
 
 function keywordToUnified(ex: KeywordExample, fakeSim: number): UnifiedTrainingExample {
@@ -405,6 +462,8 @@ export async function findNegativeExamples(
       match_count: limit,
     }),
   ]);
+  logRetrievalSearch("match_bad_training_examples", badLogRes);
+  logRetrievalSearch("match_wa_correction_examples", waCorrectionRes);
 
   const merged: NegativeTrainingExample[] = [];
   if (badLogRes.status === "fulfilled" && Array.isArray(badLogRes.value.data)) {

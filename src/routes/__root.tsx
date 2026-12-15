@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import {
   Outlet,
@@ -19,232 +19,23 @@ import "@fontsource/jetbrains-mono/500.css";
 import { Toaster } from "@/components/ui/sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { HOME_SEO } from "@/public/lib/public-seo";
+import { clearAdminAssignFlag, clearAuthNext, clearStaffSessionHint } from "@/lib/auth-return";
+import { isChunkLoadError, reloadOnceOnChunkError } from "@/lib/chunk-reload";
+import { siteIdentityGraph } from "@/public/lib/structured-data";
+import { NativeAdminRuntime } from "@/lib/native-admin-runtime";
+import { StaffOAuthReturn } from "@/public/components/staff-oauth-return";
 import appCss from "../styles.css?url";
-
-const pomahStructuredData = {
-  "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "Organization",
-      "@id": "https://pomahguesthouse.com/#organization",
-      name: "Pomah Guesthouse",
-      url: "https://pomahguesthouse.com",
-      logo: "https://gofvxeiulaljwyfyhnww.supabase.co/storage/v1/object/public/room-images/branding/1779972746377-83dfkm.png",
-      image:
-        "https://gofvxeiulaljwyfyhnww.supabase.co/storage/v1/object/public/room-images/branding/1779972746377-83dfkm.png",
-      email: "info@pomahguesthouse.com",
-      telephone: "+6281227271799",
-      address: {
-        "@type": "PostalAddress",
-        streetAddress: "Jl. Dewi Sartika IV No. 71 Sampangan",
-        addressLocality: "Semarang",
-        addressRegion: "Jawa Tengah",
-        postalCode: "50232",
-        addressCountry: "ID",
-      },
-    },
-    {
-      "@type": "WebSite",
-      "@id": "https://pomahguesthouse.com/#website",
-      url: "https://pomahguesthouse.com",
-      name: "Pomah Guesthouse",
-      publisher: {
-        "@id": "https://pomahguesthouse.com/#organization",
-      },
-    },
-    {
-      "@type": "LodgingBusiness",
-      "@id": "https://pomahguesthouse.com/#lodging",
-      name: "Pomah Guesthouse",
-      description:
-        "Guesthouse nyaman di Semarang dekat Universitas Diponegoro (UNDIP), Universitas Negeri Semarang (UNNES), Simpang Lima, dan pusat kota. Cocok untuk keluarga, wisatawan, maupun perjalanan bisnis.",
-      url: "https://pomahguesthouse.com",
-      image:
-        "https://gofvxeiulaljwyfyhnww.supabase.co/storage/v1/object/public/room-images/branding/1779972746377-83dfkm.png",
-      telephone: "+6281227271799",
-      email: "info@pomahguesthouse.com",
-      priceRange: "IDR 200000 - 500000",
-      checkinTime: "14:00",
-      checkoutTime: "12:00",
-      address: {
-        "@type": "PostalAddress",
-        streetAddress: "Jl. Dewi Sartika IV No. 71 Sampangan",
-        addressLocality: "Semarang",
-        addressRegion: "Jawa Tengah",
-        postalCode: "50232",
-        addressCountry: "ID",
-      },
-      hasMap: "https://maps.google.com/maps?q=Pomah+Guesthouse+Semarang",
-      aggregateRating: {
-        "@type": "AggregateRating",
-        ratingValue: "4.8",
-        reviewCount: 76,
-        bestRating: "5",
-        worstRating: "1",
-      },
-      amenityFeature: [
-        { "@type": "LocationFeatureSpecification", name: "WiFi Gratis", value: true },
-        { "@type": "LocationFeatureSpecification", name: "AC", value: true },
-        { "@type": "LocationFeatureSpecification", name: "Smart TV", value: true },
-        { "@type": "LocationFeatureSpecification", name: "Mini Kitchen", value: true },
-        { "@type": "LocationFeatureSpecification", name: "Dapur Bersama", value: true },
-        { "@type": "LocationFeatureSpecification", name: "Parkir Gratis", value: true },
-      ],
-      containsPlace: [
-        { "@id": "https://pomahguesthouse.com/#single-room" },
-        { "@id": "https://pomahguesthouse.com/#deluxe-room" },
-        { "@id": "https://pomahguesthouse.com/#grand-deluxe-room" },
-        { "@id": "https://pomahguesthouse.com/#family-room" },
-      ],
-    },
-    {
-      "@type": "HotelRoom",
-      "@id": "https://pomahguesthouse.com/#single-room",
-      name: "Single Room",
-      description:
-        "Kamar praktis dan nyaman untuk satu orang, ideal untuk solo traveler di Semarang.",
-      occupancy: { "@type": "QuantitativeValue", value: 1 },
-      bed: { "@type": "BedDetails", typeOfBed: "Single Bed" },
-      amenityFeature: [
-        { "@type": "LocationFeatureSpecification", name: "AC", value: true },
-        { "@type": "LocationFeatureSpecification", name: "WiFi", value: true },
-        { "@type": "LocationFeatureSpecification", name: "Dapur Bersama", value: true },
-      ],
-      offers: {
-        "@type": "Offer",
-        price: 200000,
-        priceCurrency: "IDR",
-        availability: "https://schema.org/InStock",
-        url: "https://pomahguesthouse.com",
-      },
-    },
-    {
-      "@type": "HotelRoom",
-      "@id": "https://pomahguesthouse.com/#deluxe-room",
-      name: "Deluxe Room",
-      description:
-        "Kamar nyaman untuk dua orang dengan fasilitas modern dan suasana tenang di Semarang.",
-      occupancy: { "@type": "QuantitativeValue", value: 2 },
-      bed: { "@type": "BedDetails", typeOfBed: "Queen Bed" },
-      amenityFeature: [
-        { "@type": "LocationFeatureSpecification", name: "AC", value: true },
-        { "@type": "LocationFeatureSpecification", name: "WiFi", value: true },
-        { "@type": "LocationFeatureSpecification", name: "Shower", value: true },
-        { "@type": "LocationFeatureSpecification", name: "View Taman", value: true },
-      ],
-      offers: {
-        "@type": "Offer",
-        price: 300000,
-        priceCurrency: "IDR",
-        availability: "https://schema.org/InStock",
-        url: "https://pomahguesthouse.com",
-      },
-    },
-    {
-      "@type": "HotelRoom",
-      "@id": "https://pomahguesthouse.com/#grand-deluxe-room",
-      name: "Grand Deluxe Room",
-      description:
-        "Kamar premium untuk dua orang dengan kenyamanan ekstra untuk pengalaman menginap lebih maksimal.",
-      occupancy: { "@type": "QuantitativeValue", value: 2 },
-      bed: { "@type": "BedDetails", typeOfBed: "Double Bed" },
-      amenityFeature: [
-        { "@type": "LocationFeatureSpecification", name: "AC", value: true },
-        { "@type": "LocationFeatureSpecification", name: "WiFi", value: true },
-        { "@type": "LocationFeatureSpecification", name: "Air Panas", value: true },
-      ],
-      offers: {
-        "@type": "Offer",
-        price: 300000,
-        priceCurrency: "IDR",
-        availability: "https://schema.org/InStock",
-        url: "https://pomahguesthouse.com",
-      },
-    },
-    {
-      "@type": "HotelRoom",
-      "@id": "https://pomahguesthouse.com/#family-room",
-      name: "Family Room 222",
-      description:
-        "Suite luas untuk keluarga atau kelompok dengan dua kamar tidur, dua kamar mandi, dan ruang keluarga.",
-      occupancy: { "@type": "QuantitativeValue", value: 4 },
-      amenityFeature: [
-        { "@type": "LocationFeatureSpecification", name: "WiFi", value: true },
-        { "@type": "LocationFeatureSpecification", name: "2 Kamar Tidur", value: true },
-        { "@type": "LocationFeatureSpecification", name: "2 Kamar Mandi", value: true },
-        { "@type": "LocationFeatureSpecification", name: "Ruang Keluarga", value: true },
-      ],
-      offers: {
-        "@type": "Offer",
-        price: 500000,
-        priceCurrency: "IDR",
-        availability: "https://schema.org/InStock",
-        url: "https://pomahguesthouse.com",
-      },
-    },
-    {
-      "@type": "FAQPage",
-      "@id": "https://pomahguesthouse.com/#faq",
-      mainEntity: [
-        {
-          "@type": "Question",
-          name: "Di mana lokasi Pomah Guesthouse?",
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: "Pomah Guesthouse berlokasi di Jl. Dewi Sartika IV No. 71 Sampangan, Semarang, Jawa Tengah.",
-          },
-        },
-        {
-          "@type": "Question",
-          name: "Jam berapa check-in dan check-out?",
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: "Check-in mulai pukul 14.00 WIB dan check-out maksimal pukul 12.00 WIB.",
-          },
-        },
-        {
-          "@type": "Question",
-          name: "Apakah tersedia WiFi gratis?",
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: "Ya, Pomah Guesthouse menyediakan WiFi gratis untuk tamu.",
-          },
-        },
-        {
-          "@type": "Question",
-          name: "Apakah tersedia parkir?",
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: "Ya, tersedia area parkir untuk tamu Pomah Guesthouse.",
-          },
-        },
-        {
-          "@type": "Question",
-          name: "Tipe kamar apa saja yang tersedia?",
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: "Pomah Guesthouse menyediakan beberapa tipe kamar seperti Single Room, Deluxe Room, Grand Deluxe Room, dan Family Room.",
-          },
-        },
-        {
-          "@type": "Question",
-          name: "Bagaimana cara booking kamar?",
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: "Tamu dapat melakukan pemesanan melalui website resmi Pomah Guesthouse atau menghubungi WhatsApp resmi di +62 812-2727-1799.",
-          },
-        },
-      ],
-    },
-  ],
-};
+import { isNotFoundRender, NOT_FOUND_TITLE } from "@/public/lib/not-found-head";
+import {
+  PUBLIC_HTML_CACHE_CONTROL,
+  isPublicCachePath,
+  searchRecordIsSensitive,
+} from "@/public/lib/public-cache";
 
 function NotFoundComponent() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-stone-50 px-4 text-center">
-      {/* noindex — halaman ini tidak boleh terindeks mesin pencari */}
-      <meta name="robots" content="noindex, follow" />
-      <title>404 – Halaman Tidak Ditemukan | Pomah Guesthouse</title>
+      {/* Title + noindex come from the root head (one <title> only). */}
 
       {/* Angka 404 berlapis */}
       <div className="relative mb-4 select-none">
@@ -258,8 +49,8 @@ function NotFoundComponent() {
 
       <h1 className="text-2xl font-bold text-stone-800">Halaman Tidak Ditemukan</h1>
       <p className="mt-3 max-w-sm text-sm leading-relaxed text-stone-500">
-        Maaf, halaman yang kamu cari tidak ada atau telah dipindahkan.
-        Coba kembali ke beranda atau lihat pilihan kamar kami.
+        Maaf, halaman yang kamu cari tidak ada atau telah dipindahkan. Coba kembali ke beranda atau
+        lihat pilihan kamar kami.
       </p>
 
       {/* Tombol navigasi */}
@@ -271,7 +62,8 @@ function NotFoundComponent() {
           ← Kembali ke Beranda
         </Link>
         <Link
-          to="/" hash="rooms"
+          to="/"
+          hash="rooms"
           className="inline-flex items-center gap-2 rounded-lg bg-amber-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-amber-800"
         >
           Lihat Kamar
@@ -288,14 +80,30 @@ function NotFoundComponent() {
   );
 }
 
-function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
+function ErrorComponent({ error, reset }: { error: unknown; reset: () => void }) {
   console.error(error);
   const router = useRouter();
+  const [reloading, setReloading] = useState(false);
+  const message = error instanceof Error ? error.message : "Something went wrong";
+
+  useEffect(() => {
+    if (!isChunkLoadError(error)) return;
+    if (reloadOnceOnChunkError()) setReloading(true);
+  }, [error]);
+
+  if (reloading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <p className="text-sm text-muted-foreground">Memuat ulang…</p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-xl font-semibold">This page didn't load</h1>
-        <p className="mt-2 text-sm text-muted-foreground">{error.message}</p>
+        <p className="mt-2 text-sm text-muted-foreground">{message}</p>
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button
             onClick={() => {
@@ -327,29 +135,31 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       return { faviconUrl: null, logoUrl: null };
     }
   },
-  head: ({ loaderData }) => ({
+  // Route headers are merged into the SSR document (same path as Content-Type).
+  // Only Cache-Control is set here. CDN-Cache-Control is added later by
+  // request middleware, which can still see Set-Cookie and refuse the cache.
+  headers: ({ matches }) => {
+    const leaf = matches[matches.length - 1];
+    const pathname = leaf?.pathname ?? "/";
+    if (!isPublicCachePath(pathname) || searchRecordIsSensitive(leaf?.search)) return undefined;
+    return { "Cache-Control": PUBLIC_HTML_CACHE_CONTROL };
+  },
+  head: ({ loaderData, matches }) => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
       // Fallback title only. Page routes set title, description, and Twitter
       // cards from saved SEO fields so this root copy cannot leak onto them.
-      { title: HOME_SEO.title },
+      // A 404 gets exactly one <title> (the 404 one) plus noindex.
+      ...(isNotFoundRender(matches)
+        ? [{ title: NOT_FOUND_TITLE }, { name: "robots", content: "noindex, follow" }]
+        : [{ title: HOME_SEO.title }]),
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
-      {
-        property: "og:image",
-        content: "https://pomahguesthouse.com/og-home.jpg",
-      },
-      {
-        name: "twitter:image",
-        content: "https://pomahguesthouse.com/og-home.jpg",
-      },
     ],
     links: [
       { rel: "stylesheet", href: appCss },
-      ...(loaderData?.faviconUrl
-        ? [{ rel: "icon", href: loaderData.faviconUrl }]
-        : []),
+      ...(loaderData?.faviconUrl ? [{ rel: "icon", href: loaderData.faviconUrl }] : []),
     ],
   }),
   shellComponent: RootShell,
@@ -365,7 +175,7 @@ function RootShell({ children }: { children: React.ReactNode }) {
         <HeadContent />
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(pomahStructuredData) }}
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(siteIdentityGraph()) }}
         />
       </head>
       <body>
@@ -379,17 +189,38 @@ function RootShell({ children }: { children: React.ReactNode }) {
 function AuthSync() {
   const router = useRouter();
   const qc = useQueryClient();
+  const knownUserId = useRef<string | null>(null);
   useEffect(() => {
-    const { data } = supabase.auth.onAuthStateChange((event) => {
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
       // TOKEN_REFRESHED fires every jam pada auto-refresh — skip agar tidak reload.
-      if (event === "TOKEN_REFRESHED" || event === "INITIAL_SESSION") return;
+      if (event === "INITIAL_SESSION") {
+        knownUserId.current = session?.user?.id ?? null;
+        return;
+      }
+      if (event === "TOKEN_REFRESHED") return;
+      // Resuming the app (WebView back to foreground) re-emits SIGNED_IN for the
+      // same user. Nothing changed, so keep the cache instead of refetching
+      // every page; a different user or first sign-in still invalidates.
+      if (event === "SIGNED_IN") {
+        const uid = session?.user?.id ?? null;
+        if (uid && uid === knownUserId.current) return;
+        knownUserId.current = uid;
+      }
+      if (event === "SIGNED_OUT") knownUserId.current = null;
       // Saat sign-out: kosongkan cache & arahkan ke /login. JANGAN invalidate
       // (akan memicu refetch serverFn tanpa token -> 401 blank screen).
       if (event === "SIGNED_OUT") {
+        clearStaffSessionHint();
+        clearAuthNext();
+        clearAdminAssignFlag();
+        console.info("[auth] signed out, redirect to /login");
         qc.clear();
         router.navigate({ to: "/login", search: { next: undefined } });
         return;
       }
+      // USER_UPDATED / MFA / PASSWORD_RECOVERY keep the same user: re-running every
+      // loader there re-rendered the page like a refresh. Only a new sign-in does.
+      if (event !== "SIGNED_IN") return;
       router.invalidate();
       qc.invalidateQueries();
     });
@@ -403,6 +234,8 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthSync />
+      <StaffOAuthReturn />
+      <NativeAdminRuntime />
       <Outlet />
       <Toaster />
     </QueryClientProvider>

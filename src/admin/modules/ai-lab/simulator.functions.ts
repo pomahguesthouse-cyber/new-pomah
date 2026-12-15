@@ -15,10 +15,11 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { ChatSummaryStructured } from "@/ai/chat-summary.types";
 import { supabasePublic, supabaseAdmin } from "@/integrations/supabase/client.server";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { runMultiAgentOrchestration } from "@/ai/multi-agent-orchestrator";
 import { getBookingState, updateBookingState } from "@/ai/state-machine/booking-machine";
 import { embedTrainingExample } from "@/ai/training-rag.service";
+import { clearEmbedding, embedInline } from "@/services/training-embedding";
 import { todayWIB } from "@/lib/date";
 import {
   saveInboundMessage,
@@ -125,7 +126,7 @@ const TurnInput = z.object({
 });
 
 export const simulateChatTurn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => TurnInput.parse(d))
   .handler(async ({ data }) => {
     const env = await buildEnv();
@@ -260,7 +261,7 @@ export const simulateChatTurn = createServerFn({ method: "POST" })
       const picked = pickAttachment(lastMessage, orch.reply, env.brosurFiles);
       const pdfToStrip = picked.url && /\.pdf(\?|$)/i.test(picked.url) ? picked.url : undefined;
       const normalizedReply = normalizeBrochureReply(lastMessage, orch.reply, picked.name);
-      displayReply = cleanReplyBody(normalizedReply, pdfToStrip);
+      displayReply = cleanReplyBody(normalizedReply, pdfToStrip, lastMessage);
       if (picked.url) attachment = { url: picked.url, name: picked.name };
     }
 
@@ -310,7 +311,7 @@ export const simulateChatTurn = createServerFn({ method: "POST" })
 // ─── getSimBookingState ─────────────────────────────────────────────────────────
 
 export const getSimBookingState = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ phone: z.string().min(5) }).parse(d))
   .handler(async ({ data }) => {
     const state = await getBookingState(supabasePublic as any, data.phone);
@@ -330,16 +331,17 @@ export const getSimBookingState = createServerFn({ method: "GET" })
  * simulator membersihkan semuanya supaya percakapan benar-benar dari nol.
  */
 export const resetSimulation = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ phone: z.string().min(5) }).parse(d))
   .handler(async ({ data }) => {
     await updateBookingState(supabasePublic as any, data.phone, "IDLE", {});
-    await (supabasePublic as any).rpc("update_conversation_topic", {
-      p_phone:       data.phone,
-      p_last_topic:  null,
-      p_last_entity: null,
-      p_slots:       {},
-    });
+    // update_conversation_topic sekarang MENGGABUNG slots (jsonb ||), jadi
+    // p_slots {} tidak lagi menghapus apa pun. Reset eksplisit lewat update
+    // langsung supaya simulator benar-benar mulai dari nol.
+    await (supabaseAdmin as any)
+      .from("wa_booking_states")
+      .update({ slots: {}, last_topic: null, last_entity: null, topic_updated_at: null })
+      .eq("phone", data.phone);
     const { data: thread } = await (supabaseAdmin as any)
       .from("whatsapp_threads")
       .select("id")
@@ -381,7 +383,7 @@ function joinedBotResponses(transcript: TranscriptMsg[]): string {
 // ─── saveSimulationAsTraining (mode percakapan utuh) ────────────────────────
 
 export const saveSimulationAsTraining = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -412,17 +414,18 @@ export const saveSimulationAsTraining = createServerFn({ method: "POST" })
       .single();
     if (error) throw error;
 
-    try {
-      const env = await buildEnv();
-      if (env.apiKey && inserted?.id) {
-        await embedTrainingExample(supabaseAdmin, inserted.id, {
+    if (inserted?.id) {
+      const logId = inserted.id;
+      await embedInline(`simulator-save:${logId}`, async (signal) => {
+        const env = await buildEnv();
+        if (!env.apiKey) return false;
+        const result = await embedTrainingExample(supabaseAdmin, logId, {
           apiKey: env.apiKey,
           baseUrl: env.baseUrl,
           model: env.model,
-        });
-      }
-    } catch (e) {
-      console.warn("[saveSimulationAsTraining] embedding gagal:", e);
+        }, { signal });
+        return result.ok;
+      });
     }
 
     return { ok: true, id: inserted?.id ?? null };
@@ -430,7 +433,7 @@ export const saveSimulationAsTraining = createServerFn({ method: "POST" })
 
 /** List training examples saved from the simulator, newest first. */
 export const listSimulatorTraining = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("ai_conversation_logs")
@@ -444,7 +447,7 @@ export const listSimulatorTraining = createServerFn({ method: "GET" })
 
 /** Delete a single saved training example. */
 export const deleteSimulatorTraining = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase
@@ -457,7 +460,7 @@ export const deleteSimulatorTraining = createServerFn({ method: "POST" })
 
 /** Update title + transcript training, lalu re-embed. */
 export const updateSimulatorTraining = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -487,24 +490,23 @@ export const updateSimulatorTraining = createServerFn({ method: "POST" })
       .eq("id", data.id);
     if (error) throw error;
 
-    try {
+    await clearEmbedding(supabaseAdmin, "ai_conversation_logs", data.id);
+    await embedInline(`simulator-update:${data.id}`, async (signal) => {
       const env = await buildEnv();
-      if (env.apiKey) {
-        await embedTrainingExample(supabaseAdmin, data.id, {
-          apiKey: env.apiKey,
-          baseUrl: env.baseUrl,
-          model: env.model,
-        });
-      }
-    } catch (e) {
-      console.warn("[updateSimulatorTraining] re-embed gagal:", e);
-    }
+      if (!env.apiKey) return false;
+      const result = await embedTrainingExample(supabaseAdmin, data.id, {
+        apiKey: env.apiKey,
+        baseUrl: env.baseUrl,
+        model: env.model,
+      }, { signal });
+      return result.ok;
+    });
     return { ok: true };
   });
 
 /** Export all simulator training examples (full rows for JSON/CSV download). */
 export const exportSimulatorTraining = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("ai_conversation_logs")
@@ -521,7 +523,7 @@ export const exportSimulatorTraining = createServerFn({ method: "GET" })
 
 /** Sarankan judul singkat (Bahasa Indonesia, ≤60 char) untuk transcript. */
 export const suggestTrainingTitle = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ transcript: z.array(TranscriptMsgSchema).min(1) }).parse(d),
   )

@@ -1,11 +1,24 @@
-import { useEffect, useState } from "react";
-import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import { createFileRoute, useRouter, Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { lovable } from "@/integrations/lovable";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  beginFullPageRedirect,
+  clearAuthNext,
+  loginDestination,
+  loginReturnUrl,
+  markStaffSessionHint,
+  rememberAuthNext,
+  resetFullPageRedirectGuard,
+  safeNext,
+} from "@/lib/auth-return";
+import { oauthReturnLocation, wasOAuthReturnOnLoad } from "@/public/components/staff-oauth-return";
+import { isNativeAdminApp, startNativeGoogleSignIn } from "@/lib/native-admin";
+import { checkSession } from "@/lib/staff-auth-cleanup";
 
 export const Route = createFileRoute("/login")({
   head: () => ({
@@ -17,15 +30,8 @@ export const Route = createFileRoute("/login")({
   component: LoginPage,
 });
 
-// Hanya izinkan redirect ke path same-origin (harus diawali "/" dan bukan "//").
-function safeNext(next: string | undefined): string | null {
-  if (!next) return null;
-  if (!next.startsWith("/") || next.startsWith("//")) return null;
-  return next;
-}
-
 function LoginPage() {
-  const navigate = useNavigate();
+  const router = useRouter();
   const search = Route.useSearch();
   const nextPath = safeNext(search.next);
   const [mode, setMode] = useState<"signin" | "signup">("signin");
@@ -33,24 +39,79 @@ function LoginPage() {
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
+  const [ready, setReady] = useState(false);
+  const fallbackTimer = useRef<number | null>(null);
 
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      if (data.session) redirectAfterLogin();
-    });
-  }, [navigate]); // eslint-disable-line react-hooks/exhaustive-deps
+  const goClient = (target: string) => {
+    console.info("[auth] client navigate ->", target);
+    router.history.push(target);
+  };
+
+  const armLoginFallback = (target: string) => {
+    if (fallbackTimer.current != null) window.clearTimeout(fallbackTimer.current);
+    fallbackTimer.current = window.setTimeout(() => {
+      const path = window.location.pathname;
+      if (path !== "/login" && path !== "/login/") return;
+      console.info("[auth] still on /login 3s after redirect, client fallback ->", target);
+      toast("You're signed in", {
+        description: (
+          <a href="/admin" className="underline">
+            Open admin
+          </a>
+        ),
+        duration: 20000,
+      });
+      goClient(target);
+    }, 3000);
+  };
 
   /**
-   * Setelah login sukses, hormati `next` (mis. alur consent OAuth) —
-   * fallback ke /admin bila tidak ada.
+   * After a real sign-in, honor `next` (same-origin only) and otherwise go to
+   * /admin. A stored session that getUser() rejects is wiped first so the form
+   * stays put instead of looping. Full page load so a tab holding old hashed
+   * chunks does not 404.
    */
-  function redirectAfterLogin() {
-    if (nextPath) {
-      window.location.assign(nextPath);
+  async function redirectAfterLogin(reason: string) {
+    const oauthReturn =
+      wasOAuthReturnOnLoad() && oauthReturnLocation.pathname === window.location.pathname;
+    const status = await checkSession(oauthReturn ? `${reason} (oauth return)` : reason);
+    if (status !== "valid") {
+      if (status !== "anonymous") console.info("[auth] not leaving /login:", reason, status);
       return;
     }
-    navigate({ to: "/admin" });
+    markStaffSessionHint();
+    const target = loginDestination(nextPath);
+    console.info("[auth] redirect after sign-in:", reason, "->", target);
+    beginFullPageRedirect(target, () => goClient(target));
+    armLoginFallback(target);
   }
+
+  useEffect(() => {
+    resetFullPageRedirectGuard();
+    let cancelled = false;
+
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event !== "SIGNED_IN" && event !== "INITIAL_SESSION") return;
+      if (!session) return;
+      window.setTimeout(() => {
+        if (!cancelled)
+          void redirectAfterLogin(event === "SIGNED_IN" ? "signed in" : "initial session");
+      }, 0);
+    });
+
+    const mountTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      void redirectAfterLogin("login mount").finally(() => {
+        if (!cancelled) setReady(true);
+      });
+    }, 0);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(mountTimer);
+      data.subscription.unsubscribe();
+    };
+  }, [nextPath]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,7 +122,7 @@ function LoginPage() {
           email,
           password,
           options: {
-            emailRedirectTo: window.location.origin + (nextPath ?? "/"),
+            emailRedirectTo: loginReturnUrl(window.location.origin, nextPath),
             data: { full_name: name },
           },
         });
@@ -71,7 +132,7 @@ function LoginPage() {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
       }
-      redirectAfterLogin();
+      await redirectAfterLogin(mode === "signup" ? "sign up" : "password sign-in");
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -80,15 +141,32 @@ function LoginPage() {
   };
 
   const onGoogle = async () => {
+    const next = loginDestination(nextPath);
+    rememberAuthNext(next);
+    if (await isNativeAdminApp()) {
+      try {
+        await startNativeGoogleSignIn(next);
+      } catch (err) {
+        clearAuthNext();
+        toast.error((err as Error).message);
+      }
+      return;
+    }
     const result = await lovable.auth.signInWithOAuth("google", {
-      redirect_uri: window.location.origin + (nextPath ?? "/"),
+      redirect_uri: loginReturnUrl(window.location.origin, next),
       extraParams: { prompt: "select_account" },
     });
-    if (result.error) toast.error(result.error.message);
+    if (result.error) {
+      clearAuthNext();
+      toast.error(result.error.message);
+      return;
+    }
+    // Popup / preview flows set the session in-page instead of leaving.
+    if (!result.redirected) void redirectAfterLogin("google in-page");
   };
 
   return (
-    <div className="grid min-h-screen md:grid-cols-2">
+    <div className="grid min-h-dvh pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)] md:grid-cols-2">
       <div className="hidden border-r border-border bg-card p-12 md:flex md:flex-col md:justify-between">
         <Link to="/" className="font-mono text-sm font-semibold">
           POMAH<span className="text-accent">.</span>
@@ -119,7 +197,13 @@ function LoginPage() {
             </p>
           </div>
 
-          <Button type="button" variant="outline" className="w-full" onClick={onGoogle}>
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full"
+            onClick={onGoogle}
+            disabled={!ready || pending}
+          >
             Continue with Google
           </Button>
 
@@ -153,8 +237,8 @@ function LoginPage() {
             />
           </div>
 
-          <Button type="submit" className="w-full" disabled={pending}>
-            {pending ? "…" : mode === "signin" ? "Sign in" : "Create account"}
+          <Button type="submit" className="w-full" disabled={!ready || pending}>
+            {!ready ? "…" : pending ? "…" : mode === "signin" ? "Sign in" : "Create account"}
           </Button>
 
           <button

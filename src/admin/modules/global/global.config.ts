@@ -51,9 +51,9 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
     bgColor: "#7c4a21",
     bookLabel: "Pesan Kamar",
     links: [
-      { label: "Home", href: "/" },
-      { label: "Rooms", href: "/rooms" },
-      { label: "Facilities", href: "/book" },
+      { label: "Beranda", href: "/" },
+      { label: "Kamar", href: "/#rooms" },
+      { label: "Fasilitas", href: "/book" },
       { label: "Lokasi", href: "/book" },
     ],
     transparent: false,
@@ -73,7 +73,7 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
     showSocials: true,
     companyLinks: [
       { label: "Home", href: "/" },
-      { label: "Rooms", href: "/rooms" },
+      { label: "Rooms", href: "/#rooms" },
     ],
     serviceLinks: [
       { label: "Amenities", href: "#facilities" },
@@ -82,7 +82,7 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
   },
   whatsapp: {
     enabled: true,
-    phoneNumber: "628112651818",
+    phoneNumber: "6285190986169",
     message: "Halo, saya ingin bertanya tentang Pomah Guesthouse.",
     position: "bottom-right",
   },

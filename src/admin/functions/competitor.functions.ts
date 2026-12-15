@@ -11,12 +11,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { supabaseAdmin, supabasePublic } from "@/integrations/supabase/client.server";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { todayWIB } from "@/lib/date";
 import { scrapeCompetitorPrices } from "@/tools/pricing/scrape-competitor-prices.tool";
 
 export const runCompetitorScrape = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       city: z.string().min(2).max(60).default("Semarang"),
@@ -47,7 +47,7 @@ export const runCompetitorScrape = createServerFn({ method: "POST" })
   });
 
 export const listCompetitorPrices = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     const { data, error } = await (supabaseAdmin as any)
       .from("competitor_prices")
@@ -59,7 +59,7 @@ export const listCompetitorPrices = createServerFn({ method: "GET" })
   });
 
 export const deleteCompetitorPrice = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
     const { error } = await (supabaseAdmin as any)
@@ -73,7 +73,7 @@ export const deleteCompetitorPrice = createServerFn({ method: "POST" })
 // ─── Curated competitor list (properties.competitor_hotels) ─────────────────
 
 export const getCompetitorHotels = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     const { data, error } = await (supabaseAdmin as any)
       .from("properties")
@@ -91,7 +91,7 @@ export const getCompetitorHotels = createServerFn({ method: "GET" })
   });
 
 export const saveCompetitorHotels = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       hotels: z.array(z.string().trim().min(2).max(120)).max(30),

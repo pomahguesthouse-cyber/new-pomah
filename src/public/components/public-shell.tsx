@@ -1,14 +1,57 @@
 import { useState, useEffect } from "react";
+import { preconnect, preload } from "react-dom";
 import { Link } from "@tanstack/react-router";
 import { MessageCircle, MapPin, Phone, Mail, Instagram, Menu, X, Home, Facebook, Youtube } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { type HomepageConfig } from "@/admin/modules/homepage/homepage.config";
+import { publicCopy } from "@/public/lib/public-copy";
 import { ChevronLeft, ChevronRight, Star } from "lucide-react";
-import { buildStorageImageUrl, buildStorageImageSrcSet } from "@/lib/storage-image";
+import {
+  buildLogoImageUrl,
+  heroImageSrcSet,
+  heroImageUrlForViewport,
+  heroImageVariants,
+  HERO_IMAGE_SIZES,
+  logoDisplaySize,
+} from "@/lib/storage-image";
+import { LP_PENGINAPAN_DEKAT_UNNES } from "@/public/components/guide-links";
+import { rewritePublicHref } from "@/public/lib/public-href";
+import { formatSitePhone, POMAH_NAP_LINE } from "@/public/lib/site-identity";
 
-// Lebar responsif untuk hero image — disesuaikan dengan breakpoint umum.
-const HERO_WIDTHS = [640, 960, 1280, 1600, 1920];
-const HERO_SIZES = "100vw";
+
+/**
+ * Header mark as a small WebP with explicit width/height.
+ * Eager so the logo is discovered with the document. No preload link —
+ * the hero image stays the high-priority fetch.
+ */
+export function BrandLogo({
+  src,
+  alt,
+  height,
+  className,
+}: {
+  src: string;
+  alt: string;
+  height: number;
+  className?: string;
+}) {
+  const box = logoDisplaySize(height);
+  return (
+    <img
+      src={buildLogoImageUrl(src, box.height)}
+      alt={alt}
+      width={box.width}
+      height={box.height}
+      loading="eager"
+      // React 19 preloads every eager image. Low priority skips that hint
+      // so the hero preload stays the only high-priority image request.
+      fetchPriority="low"
+      decoding="async"
+      className={className ?? "w-auto max-w-[240px] object-contain"}
+      style={{ height: box.height }}
+    />
+  );
+}
 
 /* ------------------------------------------------------------------ */
 /* Public Nav                                                           */
@@ -31,7 +74,7 @@ export function PublicNav({
   const firstWord = parts[0];
   const restWords = parts.slice(1).join(" ");
   return (
-    <nav className={`z-50 transition-all duration-300 ${
+    <nav className={`safe-area-top z-50 transition-all duration-300 ${
       transparent 
         ? "absolute top-0 left-0 right-0 border-b border-white/10 bg-transparent" 
         : "sticky top-0 border-b border-stone-200 bg-white/95 backdrop-blur-sm shadow-sm"
@@ -40,9 +83,10 @@ export function PublicNav({
         {/* Logo */}
         <Link to="/" className="flex items-center">
           {property?.logo_url ? (
-            <img
+            <BrandLogo
               src={property.logo_url}
               alt={fullName}
+              height={32}
               className="h-8 max-w-[180px] object-contain"
             />
           ) : (
@@ -127,7 +171,7 @@ export function PublicNav({
           <div className="flex flex-col gap-1 px-6 py-4">
             {[
               { to: "/", label: "Beranda" },
-              { to: "/rooms", label: "Kamar" },
+              { to: "/", hash: "rooms", label: "Kamar" },
               { to: "/explore", label: "Jelajahi Semarang" },
               { to: "/book", label: "Fasilitas" },
               { to: "/book", label: "Lokasi" },
@@ -235,14 +279,16 @@ export function SocialLinks({
 /* ------------------------------------------------------------------ */
 export function PublicFooter({
   property,
+  rooms,
 }: {
   property?: ({
-    name?: string;
+    name?: string | null;
     address?: string | null;
     city?: string | null;
     whatsapp_number?: string | null;
     email?: string | null;
   } & SocialProperty) | null;
+  rooms?: FooterRoomLink[] | null;
 }) {
   const fullName = property?.name || "Pomah Guesthouse";
   const parts = fullName.split(" ");
@@ -261,10 +307,7 @@ export function PublicFooter({
                 <span className="font-serif text-2xl font-light text-amber-400">{restWords}</span>
               )}
             </div>
-            <p className="mt-3 max-w-xs text-sm leading-relaxed text-teal-200/80">
-              Guesthouse butik dengan pengalaman menginap yang personal. Setiap tamu adalah tamu
-              istimewa.
-            </p>
+            <FooterNap phone={property?.whatsapp_number} />
             <div className="mt-5">
               <SocialLinks property={property ?? null} variant="compact" />
             </div>
@@ -279,9 +322,7 @@ export function PublicFooter({
               {[
                 { to: "/", label: "Beranda" },
                 { to: "/", hash: "rooms", label: "Kamar" },
-                { to: "/explore", label: "Jelajahi Semarang" },
                 { to: "/book", label: "Reservasi" },
-                { to: "/connect", label: "Hubungkan AI" },
               ].map((l) => (
                 <li key={l.label}>
                   <Link to={l.to} hash={l.hash} className="text-teal-200/80 transition hover:text-white">
@@ -289,6 +330,7 @@ export function PublicFooter({
                   </Link>
                 </li>
               ))}
+              <FooterCrawlLinks rooms={rooms} />
             </ul>
           </div>
 
@@ -298,26 +340,19 @@ export function PublicFooter({
               Kontak
             </p>
             <ul className="space-y-3 text-sm">
-              {property?.address && (
-                <li className="flex items-start gap-2 text-teal-200/80">
-                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-                  <span>
-                    {property.address}
-                    {property.city ? `, ${property.city}` : ""}
-                  </span>
-                </li>
-              )}
-              {property?.whatsapp_number && (
-                <li className="flex items-center gap-2 text-teal-200/80">
-                  <Phone className="h-4 w-4 shrink-0 text-amber-500" />
-                  <a
-                    href={`https://wa.me/${property.whatsapp_number.replace(/\D/g, "")}`}
-                    className="hover:text-white"
-                  >
-                    {property.whatsapp_number}
-                  </a>
-                </li>
-              )}
+              <li className="flex items-start gap-2 text-teal-200/80">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                <span>{POMAH_NAP_LINE}</span>
+              </li>
+              <li className="flex items-center gap-2 text-teal-200/80">
+                <Phone className="h-4 w-4 shrink-0 text-amber-500" />
+                <a
+                  href={`https://wa.me/${(property?.whatsapp_number ?? "").replace(/\D/g, "") || "6285190986169"}`}
+                  className="hover:text-white"
+                >
+                  {formatSitePhone(property?.whatsapp_number)}
+                </a>
+              </li>
               {property?.email && (
                 <li className="flex items-center gap-2 text-teal-200/80">
                   <Mail className="h-4 w-4 shrink-0 text-amber-500" />
@@ -339,7 +374,7 @@ export function PublicFooter({
             search={{ next: undefined }}
             className="font-mono text-[10px] uppercase tracking-widest text-teal-400/40 hover:text-teal-300/60"
           >
-            Staff Login
+            Masuk Staf
           </Link>
         </div>
       </div>
@@ -474,12 +509,7 @@ export function PomahNav({
   const logoEl = (
     <Link to="/" className="flex items-baseline gap-1.5" title={name} key="logo">
       {logo ? (
-        <img
-          src={logo}
-          alt={name}
-          style={{ height: header.logoSize }}
-          className="w-auto max-w-[240px] object-contain"
-        />
+        <BrandLogo src={logo} alt={name} height={header.logoSize} />
       ) : (
         <>
           <span className={`font-serif text-2xl font-bold ${darkText ? "text-stone-900" : "text-white"}`}>
@@ -507,10 +537,10 @@ export function PomahNav({
       {header.links.map((n) => (
         <a
           key={n.label}
-          href={n.href}
+          href={rewritePublicHref(n.href)}
           className={`transition ${darkText ? "hover:text-amber-700" : "hover:text-white/70"}`}
         >
-          {n.label}
+          {publicCopy(n.label)}
         </a>
       ))}
     </div>
@@ -543,7 +573,7 @@ export function PomahNav({
               }
             : undefined
         }
-        className={`z-50 transition-all duration-300 ${positionClass} ${
+        className={`safe-area-top z-50 transition-all duration-300 ${positionClass} ${
           style === "minimal" ? "border-b border-stone-200 bg-white" : ""
         } ${header.dropShadow && (style === "solid" || style === "minimal") ? "shadow-md" : ""} ${
           selected ? "outline outline-2 -outline-offset-2 outline-orange-500" : ""
@@ -576,39 +606,104 @@ export function PomahNav({
         </div>
         <span className="sr-only">{name}</span>
       </nav>
-      {needsSpacer && <div style={{ height: headerHeight }} aria-hidden />}
+      {needsSpacer && (
+        <div style={{ height: `calc(${headerHeight}px + var(--safe-top))` }} aria-hidden />
+      )}
     </>
   );
 }
 
-export function PomahFooter({ name, property }: { name: string; property?: SocialProperty | null }) {
+export type FooterRoomLink = { name?: string | null; slug?: string | null };
+
+function footerRooms(rooms?: FooterRoomLink[] | null) {
+  return (rooms ?? [])
+    .map((room) => ({
+      name: (room.name ?? "").trim(),
+      slug: (room.slug ?? "").trim(),
+    }))
+    .filter((room) => room.name && room.slug && !room.slug.includes("/"));
+}
+
+function FooterNap({ phone }: { phone?: string | null }) {
+  return (
+    <p className="mt-3 max-w-xs text-sm leading-relaxed text-teal-100">
+      {POMAH_NAP_LINE}
+      {phone ? (
+        <>
+          {" "}
+          <a href={`tel:+${phone.replace(/\D/g, "")}`} className="hover:text-white">
+            {formatSitePhone(phone)}
+          </a>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
+function FooterCrawlLinks({ rooms }: { rooms?: FooterRoomLink[] | null }) {
+  const list = footerRooms(rooms);
+  return (
+    <>
+      <li>
+        <a href="/rooms" className="transition hover:text-white">
+          Tipe kamar
+        </a>
+      </li>
+      {list.map((room) => (
+        <li key={room.slug}>
+          <a href={`/rooms/${room.slug}`} className="transition hover:text-white">
+            {room.name}
+          </a>
+        </li>
+      ))}
+      <li>
+        <a href="/explore" className="transition hover:text-white">
+          Jelajahi Semarang
+        </a>
+      </li>
+      <li>
+        <a href={LP_PENGINAPAN_DEKAT_UNNES} className="transition hover:text-white">
+          Penginapan dekat UNNES
+        </a>
+      </li>
+    </>
+  );
+}
+
+export function PomahFooter({
+  name,
+  property,
+  rooms,
+}: {
+  name: string;
+  property?: SocialProperty | null;
+  rooms?: FooterRoomLink[] | null;
+}) {
   return (
     <footer className="bg-teal-900 text-teal-100">
       <div className="mx-auto grid max-w-6xl gap-10 px-6 py-14 md:grid-cols-3">
         <div>
           <p className="font-serif text-xl font-bold uppercase tracking-wide text-white">{name}</p>
-          <p className="mt-3 max-w-xs text-sm text-teal-200/80">
-            Experience comfort and hospitality at {name}.
-          </p>
+          <FooterNap phone={property?.whatsapp_number} />
         </div>
         <div>
           <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-teal-300">
-            Quick Links
+            Tautan
           </p>
           <ul className="mt-4 space-y-2 text-sm">
             <li>
               <Link to="/" className="transition hover:text-white">
-                Home
+                Beranda
               </Link>
             </li>
             <li>
               <Link to="/" hash="rooms" className="transition hover:text-white">
-                Rooms
+                Kamar
               </Link>
             </li>
             <li>
               <a href="#facilities" className="transition hover:text-white">
-                Amenities
+                Fasilitas
               </a>
             </li>
             <li>
@@ -616,11 +711,12 @@ export function PomahFooter({ name, property }: { name: string; property?: Socia
                 Lokasi
               </a>
             </li>
+            <FooterCrawlLinks rooms={rooms} />
           </ul>
         </div>
         <div>
           <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-teal-300">
-            Follow Us
+            Ikuti Kami
           </p>
           <div className="mt-4">
             <SocialLinks property={property ?? null} />
@@ -634,12 +730,118 @@ export function PomahFooter({ name, property }: { name: string; property?: Socia
   );
 }
 
+function HeroPicture({ url, eager, alt }: { url: string; eager: boolean; alt: string }) {
+  const variants = heroImageVariants(url);
+  const loading = eager ? "eager" : "lazy";
+  const fetchPriority = eager ? "high" : "low";
+  if (!variants) {
+    return (
+      <img
+        src={url}
+        alt={alt}
+        loading={loading}
+        fetchPriority={fetchPriority}
+        decoding="async"
+        className="absolute inset-0 h-full w-full object-cover"
+      />
+    );
+  }
+  const mobile = variants[0];
+  return (
+    <picture>
+      {variants.map((variant) => (
+        <source
+          key={variant.width}
+          media={variant.media}
+          srcSet={`${variant.url} ${variant.width}w`}
+          sizes="100vw"
+        />
+      ))}
+      <img
+        src={mobile.url}
+        srcSet={heroImageSrcSet(url)}
+        sizes={HERO_IMAGE_SIZES}
+        width={480}
+        height={854}
+        alt={alt}
+        loading={loading}
+        fetchPriority={fetchPriority}
+        decoding="async"
+        className="absolute inset-0 h-full w-full object-cover"
+      />
+    </picture>
+  );
+}
+
 const HERO_ANIM: Record<string, string> = {
   fade: "animate-in fade-in duration-700",
   slide: "animate-in slide-in-from-right-full duration-500 ease-out",
   zoom: "animate-in zoom-in-95 duration-700",
   none: "",
 };
+
+const decodedHeroSrc = new Set<string>();
+
+function runWhenIdle(task: () => void): () => void {
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  if (typeof win.requestIdleCallback === "function") {
+    const id = win.requestIdleCallback(task, { timeout: 2000 });
+    return () => win.cancelIdleCallback?.(id);
+  }
+  const id = window.setTimeout(task, 1);
+  return () => window.clearTimeout(id);
+}
+
+/**
+ * Register the first-slide preload during render so React emits it before
+ * stylesheets and modulepreloads. A later head link loses the connection
+ * queue to the entry chunk.
+ */
+function preloadHeroLcp(url: string) {
+  const variants = heroImageVariants(url);
+  if (!variants) return;
+  try {
+    const origin = new URL(variants[0].url).origin;
+    if (origin.startsWith("http")) preconnect(origin);
+  } catch {
+    // Relative hero URLs share the document connection.
+  }
+  for (const variant of variants) {
+    preload(variant.url, {
+      as: "image",
+      imageSrcSet: `${variant.url} ${variant.width}w`,
+      imageSizes: "100vw",
+      fetchPriority: "high",
+      media: variant.media,
+    });
+  }
+}
+
+/** Decode the viewport-sized hero file. Resolves even if the image fails. */
+function decodeHeroImage(url: string): Promise<void> {
+  if (typeof window === "undefined" || !url) return Promise.resolve();
+  const src = heroImageUrlForViewport(url, window.innerWidth);
+  if (!src || decodedHeroSrc.has(src)) return Promise.resolve();
+  const img = new Image();
+  img.decoding = "async";
+  img.src = src;
+  const remember = () => {
+    decodedHeroSrc.add(src);
+  };
+  if (typeof img.decode === "function") {
+    return img.decode().then(remember, remember);
+  }
+  return new Promise((resolve) => {
+    img.onload = () => {
+      remember();
+      resolve();
+    };
+    img.onerror = () => resolve();
+  });
+}
 
 export function HeroSlider({
   hero,
@@ -651,7 +853,7 @@ export function HeroSlider({
 }: {
   hero: HomepageConfig["hero"];
   fallbackTitle: string;
-  /** Teks H1 dari pengaturan SEO; menggantikan heading slide pertama bila diisi. */
+  /** Static H1, rendered outside the rotating slide. */
   h1Text?: string;
   /** Optional gold script accent rendered just under the heading (home only). */
   accent?: string;
@@ -664,22 +866,70 @@ export function HeroSlider({
     ? hero.slides
     : [{ imageUrl: "", videoUrl: "", heading: fallbackTitle, subheading: "" }];
   const [i, setI] = useState(0);
+  const [autoplay, setAutoplay] = useState(false);
+  // Enter animation starts offscreen. Keep it off until the guest changes slides
+  // so the LCP image is painted in place on the first render.
+  const [hasChanged, setHasChanged] = useState(false);
+  const nextImageUrl = slides[(i + 1) % slides.length]?.imageUrl ?? "";
+
+  // After load, decode the next slide during idle time. Do not fetch it before
+  // the first paint.
+  useEffect(() => {
+    if (slides.length < 2) return;
+    let cancelIdle = () => {};
+    const arm = () => {
+      if (hero.autoplayMs > 0) setAutoplay(true);
+      cancelIdle = runWhenIdle(() => {
+        if (nextImageUrl) void decodeHeroImage(nextImageUrl);
+      });
+    };
+    if (document.readyState === "complete") arm();
+    else window.addEventListener("load", arm, { once: true });
+    return () => {
+      window.removeEventListener("load", arm);
+      cancelIdle();
+    };
+  }, [slides.length, hero.autoplayMs, nextImageUrl]);
 
   useEffect(() => {
-    if (slides.length < 2 || hero.autoplayMs <= 0) return;
-    const t = setInterval(() => setI((v) => (v + 1) % slides.length), hero.autoplayMs);
-    return () => clearInterval(t);
-  }, [slides.length, hero.autoplayMs]);
+    if (!autoplay || slides.length < 2 || hero.autoplayMs <= 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void decodeHeroImage(nextImageUrl).then(() => {
+        if (cancelled) return;
+        setHasChanged(true);
+        setI((v) => (v + 1) % slides.length);
+      });
+    }, hero.autoplayMs);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [autoplay, slides.length, hero.autoplayMs, nextImageUrl]);
 
+  const firstImage = slides[0]?.imageUrl ?? "";
+  if (firstImage) preloadHeroLcp(firstImage);
   const active = slides[i % slides.length];
-  const go = (d: number) => setI((v) => (v + d + slides.length) % slides.length);
+  const go = (d: number) => {
+    setHasChanged(true);
+    setI((v) => (v + d + slides.length) % slides.length);
+  };
+  const enterClass = hasChanged ? (HERO_ANIM[hero.transition] ?? "") : "";
+  const staticH1 = (h1Text ?? "").trim();
 
   return (
     <header
       className="relative w-full overflow-hidden"
-      style={{ height: hero.height, zIndex: hero.layer }}
+      style={
+        {
+          height: hero.height,
+          zIndex: hero.layer,
+          "--fs-mob": `${hero.fontSizeMobile ?? 32}px`,
+          "--fs-desk": `${hero.fontSize}px`,
+        } as React.CSSProperties
+      }
     >
-      <div key={i} className={`absolute inset-0 ${HERO_ANIM[hero.transition] ?? ""}`}>
+      <div key={i} className={`absolute inset-0${enterClass ? ` ${enterClass}` : ""}`}>
         {active.videoUrl ? (
           <video
             src={active.videoUrl}
@@ -690,29 +940,30 @@ export function HeroSlider({
             className="absolute inset-0 h-full w-full object-cover"
           />
         ) : active.imageUrl ? (
-          <img
-            src={buildStorageImageUrl(active.imageUrl, { width: 1600, quality: 75 })}
-            srcSet={buildStorageImageSrcSet(active.imageUrl, HERO_WIDTHS, { quality: 75 })}
-            sizes={HERO_SIZES}
-            alt={active.heading}
-            loading={i === 0 ? "eager" : "lazy"}
-            fetchPriority={i === 0 ? "high" : "auto"}
-            decoding="async"
-            className="absolute inset-0 h-full w-full object-cover"
+          <HeroPicture
+            url={active.imageUrl}
+            eager={i === 0}
+            alt={
+              active.heading?.trim()
+                ? `Foto ${active.heading.trim()} di Pomah Guesthouse Semarang`
+                : "Foto tamu menginap di Pomah Guesthouse Semarang"
+            }
           />
         ) : (
           <div className="absolute inset-0 bg-gradient-to-br from-amber-800 via-amber-700 to-amber-900" />
         )}
         <div className="absolute inset-0 bg-black/35" />
-        <div
-          className={`relative mx-auto flex h-full max-w-6xl flex-col justify-center px-6 ${
-            hero.textAlign === "left"
-              ? "items-start text-left"
-              : hero.textAlign === "right"
-                ? "items-end text-right"
-                : "items-center text-center"
-          }`}
-        >
+      </div>
+      <div
+        className={`relative z-10 mx-auto flex h-full max-w-6xl flex-col justify-center px-6 ${
+          hero.textAlign === "left"
+            ? "items-start text-left"
+            : hero.textAlign === "right"
+              ? "items-end text-right"
+              : "items-center text-center"
+        }`}
+      >
+        {staticH1 ? (
           <h1
             className={`hero-heading max-w-3xl tracking-tight drop-shadow ${
               hero.fontFamily === "mono"
@@ -721,27 +972,35 @@ export function HeroSlider({
                   ? "font-sans"
                   : "font-serif"
             }`}
-            style={
-              {
-                "--fs-mob": `${hero.fontSizeMobile ?? 32}px`,
-                "--fs-desk": `${hero.fontSize}px`,
-                fontSize: "var(--fs-mob)",
-                lineHeight: 1.1,
-                fontStyle: hero.fontStyle === "italic" ? "italic" : "normal",
-                fontWeight: hero.fontStyle === "bold" ? 700 : 400,
-                color: hero.color || "#ffffff",
-              } as React.CSSProperties
-            }
+            style={{
+              fontStyle: hero.fontStyle === "italic" ? "italic" : "normal",
+              fontWeight: hero.fontStyle === "bold" ? 700 : 400,
+              color: hero.color || "#ffffff",
+            }}
           >
-            <style>{`
-              @media (min-width: 768px) {
-                .hero-heading {
-                  font-size: var(--fs-desk) !important;
-                }
-              }
-            `}</style>
-            {i === 0 && h1Text ? h1Text : active.heading}
+            {staticH1}
           </h1>
+        ) : null}
+        {active.heading && active.heading !== staticH1 ? (
+          <p
+            className={`max-w-3xl tracking-tight drop-shadow ${
+              staticH1 ? "mt-3 text-2xl md:text-3xl" : "hero-heading"
+            } ${
+              hero.fontFamily === "mono"
+                ? "font-mono"
+                : hero.fontFamily === "sans"
+                  ? "font-sans"
+                  : "font-serif"
+            }`}
+            style={{
+              fontStyle: hero.fontStyle === "italic" ? "italic" : "normal",
+              fontWeight: hero.fontStyle === "bold" ? 700 : 400,
+              color: hero.color || "#ffffff",
+            }}
+          >
+            {active.heading}
+          </p>
+        ) : null}
           {accent && (
             <p className="mt-1 font-serif text-3xl italic text-amber-300 drop-shadow md:text-4xl">
               {accent}
@@ -768,7 +1027,6 @@ export function HeroSlider({
           {actions && (
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">{actions}</div>
           )}
-        </div>
       </div>
       {slides.length > 1 && (
         <>
@@ -790,7 +1048,10 @@ export function HeroSlider({
             {slides.map((s, d) => (
               <button
                 key={d}
-                onClick={() => setI(d)}
+                onClick={() => {
+                  setHasChanged(true);
+                  setI(d);
+                }}
                 aria-label={`Slide ${d + 1}`}
                 className={`h-2 rounded-full transition-all ${
                   d === i % slides.length ? "w-6 bg-white" : "w-2 bg-white/50"

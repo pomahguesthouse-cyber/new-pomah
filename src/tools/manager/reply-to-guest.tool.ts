@@ -1,7 +1,7 @@
 /**
  * Tool: reply_to_guest (Manager Agent)
  *
- * Lets a manager (typically via the Telegram bot) send a custom WhatsApp
+ * Lets a manager (via the managerial WhatsApp channel) send a custom WhatsApp
  * reply to a guest thread without leaving the chat. The message is sent
  * via WhatsApp gateway and logged into whatsapp_messages so it shows up in the
  * admin inbox with the rest of the conversation.
@@ -16,6 +16,7 @@
  *     manager.
  */
 
+import { isMetaConfigured } from "@/services/whatsapp-meta.service";
 import { sendWhatsAppMessage } from "@/services/whatsapp.service";
 import type { ToolContext, ToolHandler } from "@/tools/types";
 
@@ -43,8 +44,7 @@ export const replyToGuest: ToolHandler = async (
       ok: false,
       error:
         "Hanya manajer/super admin yang boleh mengirim pesan ke nomor WhatsApp tamu. " +
-        "Tool ini hanya tersedia di kanal internal (Telegram bot Manager / Customer Care / " +
-        "agent lain, atau nomor WhatsApp manajer terdaftar).",
+        "Tool ini hanya tersedia di kanal internal (nomor WhatsApp manajer terdaftar).",
     });
   }
 
@@ -85,18 +85,11 @@ export const replyToGuest: ToolHandler = async (
     });
   }
 
-  // Resolve WhatsApp gateway token.
-  const { data: prop } = await (ctx.supabaseAdmin as any)
-    .from("properties")
-    .select("wpp_token")
-    .limit(1)
-    .maybeSingle();
-  const token = (prop?.wpp_token as string | null) ?? null;
-  if (!token) {
-    return JSON.stringify({ ok: false, error: "WhatsApp gateway token belum dikonfigurasi." });
+  if (!isMetaConfigured()) {
+    return JSON.stringify({ ok: false, error: "WhatsApp Business belum terhubung." });
   }
 
-  const sendRes = await sendWhatsAppMessage(token, phone, message);
+  const sendRes = await sendWhatsAppMessage("", phone, message);
   if (!sendRes.ok) {
     return JSON.stringify({ ok: false, error: `Gagal kirim WA: ${sendRes.error ?? "unknown"}` });
   }
@@ -107,6 +100,7 @@ export const replyToGuest: ToolHandler = async (
     .insert({
       thread_id: thread.id,
       direction: "out",
+      from_me: true,
       body:      message,
       metadata:  { agent: "Manager Agent", via: "manager_relay", is_manual: true },
     })

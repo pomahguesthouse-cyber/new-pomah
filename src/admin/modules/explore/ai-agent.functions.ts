@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import Parser from "rss-parser";
 import { generateObject } from "ai";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -8,13 +8,14 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getIntegrationSettings } from "../settings/settings.functions";
 import { ExploreConfig } from "./explore.config";
 import { filterPublicExploreEvents } from "@/lib/explore-event-date";
+import { resolveGeminiApiKey } from "./gemini-key";
 
 function db(client: unknown): SupabaseClient {
   return client as SupabaseClient;
 }
 
 export const syncExploreFromAI = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     // 1. Get Gemini API Key
     const { data: propData } = await db(context.supabase)
@@ -28,7 +29,10 @@ export const syncExploreFromAI = createServerFn({ method: "POST" })
     }
     const currentConfig = (propData.explore_config || {}) as ExploreConfig;
 
-    const apiKey = currentConfig.gemini_api_key;
+    const apiKey = resolveGeminiApiKey({
+      explore_config: currentConfig,
+      gemini_api_key: (propData as { gemini_api_key?: string | null }).gemini_api_key,
+    });
     if (!apiKey) {
       throw new Error("Gemini API Key belum diatur. Silakan atur di bagian atas halaman Jelajahi Semarang.");
     }
@@ -152,7 +156,7 @@ ${rssText}
       // Untuk news, karena diupdate tiap 2 hari, kita bisa replace langsung dengan hasil AI terbaru.
       news: object.news.length > 0 ? object.news : (currentConfig.news || []),
       events: filterPublicExploreEvents(
-        object.events.length > 0 ? object.events : (currentConfig.events || []),
+        (object.events.length > 0 ? object.events : (currentConfig.events || [])).map((e) => ({ ...e, label: e.label ?? "" })),
       ),
     };
 

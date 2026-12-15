@@ -1,8 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { type GlobalConfig, mergeGlobalConfig } from "./global.config";
+import { stripSecretKeys } from "@/public/lib/public-settings";
 
 function db(client: unknown): SupabaseClient {
   return client as SupabaseClient;
@@ -26,7 +27,7 @@ export const getGlobalConfig = createServerFn({ method: "GET" })
 
     return {
       id: data?.id ?? null,
-      config: mergeGlobalConfig(data?.global_config),
+      config: stripSecretKeys(mergeGlobalConfig(data?.global_config)),
     };
   });
 
@@ -34,7 +35,7 @@ export const getGlobalConfig = createServerFn({ method: "GET" })
  * Update the global configuration in the properties table.
  */
 export const updateGlobalConfig = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.custom<GlobalConfig>().parse(d))
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);

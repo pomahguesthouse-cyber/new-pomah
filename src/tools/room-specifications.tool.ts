@@ -5,6 +5,10 @@
  * from the pre-loaded context, saving system prompt tokens.
  */
 
+import {
+  omitUnavailableHotWaterAmenities,
+  redactUnavailableHotWaterText,
+} from "@/ai/state-machine/booking-inline-answers";
 import type { ToolContext, ToolHandler } from "./types";
 
 function normalizeRoomName(value: unknown): string {
@@ -48,6 +52,14 @@ function resolveRoomType(roomType: unknown, rooms: ToolContext["rooms"]) {
   return aliasMatches.length === 1 ? aliasMatches[0] : null;
 }
 
+/**
+ * Harga di tool ini = harga dasar (room_types.base_rate). Harga aktual per
+ * tanggal ikut kalender harga (room_daily_rates) → check_room_availability.
+ */
+const CATATAN_HARGA =
+  "harga_dasar_per_malam hanya patokan 'mulai dari'. Harga per tanggal mengikuti kalender harga — " +
+  "untuk tanggal tertentu WAJIB pakai harga dari check_room_availability.";
+
 export const getRoomSpecifications: ToolHandler = async (
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -66,10 +78,11 @@ export const getRoomSpecifications: ToolHandler = async (
         tipe_tempat_tidur: matched.bed_type ?? null,
         ukuran_tempat_tidur: matched.bed_size ?? null,
         lokasi_lantai: matched.floor_info ?? null,
-        deskripsi: matched.description ?? null,
-        fasilitas: matched.amenities ?? [],
+        deskripsi: redactUnavailableHotWaterText(matched.description),
+        fasilitas: omitUnavailableHotWaterAmenities(matched.amenities),
         kapasitas_extra_bed: extrabedCap,
         tarif_extra_bed_per_malam: extrabedRate,
+        catatan_harga: CATATAN_HARGA,
       });
     }
     return JSON.stringify({ error: `Tipe kamar '${args.room_type}' tidak ditemukan secara unik.` });
@@ -86,12 +99,12 @@ export const getRoomSpecifications: ToolHandler = async (
       tipe_tempat_tidur: r.bed_type ?? null,
       ukuran_tempat_tidur: r.bed_size ?? null,
       lokasi_lantai: r.floor_info ?? null,
-      deskripsi: r.description ?? null,
-      fasilitas: r.amenities ?? [],
+      deskripsi: redactUnavailableHotWaterText(r.description),
+      fasilitas: omitUnavailableHotWaterAmenities(r.amenities),
       kapasitas_extra_bed: extrabedCap,
       tarif_extra_bed_per_malam: extrabedRate,
     };
   });
 
-  return JSON.stringify({ room_specifications: specs });
+  return JSON.stringify({ room_specifications: specs, catatan_harga: CATATAN_HARGA });
 };
