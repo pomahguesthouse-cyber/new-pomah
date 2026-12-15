@@ -3,15 +3,21 @@
  * Unknown slugs 404. Equivalent legacy slugs 301 to the canonical slug.
  */
 import { createFileRoute, Link, notFound, redirect } from "@tanstack/react-router";
-import { MapPin, Star } from "lucide-react";
+import { MapPin, Navigation, Star } from "lucide-react";
 import { PublicFooter, PublicNav } from "@/public/components/public-shell";
 import { StayNearby } from "@/public/components/guide-links";
 import { CityGuideArticleBody } from "@/public/components/city-guide-article";
-import { cityGuideArticleForSlug, type CityGuideArticle } from "@/public/content/approved-seo";
-import { cityGuideGraph } from "@/public/lib/structured-data";
-import { cityGuideMetaContent, findCityGuidePlace, type CityGuidePlace } from "@/public/lib/city-guide";
+import { CITY_GUIDE_META_OVERRIDES, cityGuideArticleForSlug, type CityGuideArticle } from "@/public/content/approved-seo";
+import { cityGuidePageGraph } from "@/public/lib/structured-data";
+import {
+  approvedCityGuidePlace,
+  cityGuideMetaContent,
+  findCityGuidePlace,
+  type CityGuidePlace,
+  placeLocationLines,
+} from "@/public/lib/city-guide";
 import { buildStorageImageUrl } from "@/lib/storage-image";
-import { canonicalHeadTags, preferredOgImage } from "@/public/lib/public-seo";
+import { canonicalHeadTags, explorePlaceSeoMeta, preferredOgImage } from "@/public/lib/public-seo";
 import { exploreAliasTarget, slugifyPlaceName } from "@/public/lib/seo-redirects";
 
 const CATEGORY_LABEL: Record<CityGuidePlace["category"], string> = {
@@ -51,6 +57,7 @@ export const Route = createFileRoute("/explore/$slug")({
         statusCode: 301,
       });
     }
+    const { findLandingForExploreSlug } = await import("@/public/lib/landing-catalog.server");
     const [places, site] = await Promise.all([loadCityGuidePlaces(), getPublicSiteData()]);
     const requested = slugifyPlaceName(params.slug);
     const article = cityGuideArticleForSlug(requested);
@@ -66,21 +73,17 @@ export const Route = createFileRoute("/explore/$slug")({
         places.find((item) => cityGuideArticleForSlug(item.name)?.canonicalSlug === article.canonicalSlug) ??
         findCityGuidePlace(places, requested)
       : findCityGuidePlace(places, params.slug);
+    const landingFor = async (slug: string) => {
+      try {
+        return await findLandingForExploreSlug(slug);
+      } catch {
+        return null;
+      }
+    };
     if (article) {
-      const place: CityGuidePlace = {
-        slug: article.canonicalSlug,
-        name: catalog?.name ?? article.names[0],
-        description: article.cardIntro,
-        metaDescription: article.meta,
-        imageUrl: catalog?.imageUrl ?? null,
-        category: catalog?.category ?? "destinasi",
-        location: catalog?.location ?? null,
-        rating: catalog?.rating ?? null,
-        dateText: catalog?.dateText ?? null,
-        updatedAt: catalog?.updatedAt ?? null,
-        createdAt: catalog?.createdAt ?? null,
-      };
-      return { place, article, rooms: site.roomTypes ?? [] };
+      const place = approvedCityGuidePlace(article, catalog);
+      const landing = await landingFor(place.slug);
+      return { place, article, rooms: site.roomTypes ?? [], landing };
     }
     if (!catalog) throw notFound();
     if (catalog.slug !== requested) {
@@ -90,7 +93,8 @@ export const Route = createFileRoute("/explore/$slug")({
         statusCode: 301,
       });
     }
-    return { place: catalog, article: null as CityGuideArticle | null, rooms: site.roomTypes ?? [] };
+    const landing = await landingFor(catalog.slug);
+    return { place: catalog, article: null as CityGuideArticle | null, rooms: site.roomTypes ?? [], landing };
   },
   head: ({ loaderData }) => {
     const place = loaderData?.place;
@@ -98,25 +102,24 @@ export const Route = createFileRoute("/explore/$slug")({
     if (!place) {
       return {
         meta: [
-          { title: "Tidak ditemukan | Pomah Guesthouse" },
-          { name: "robots", content: "noindex" },
+          // Title comes from the root 404 head; avoid a second <title>.
+          { name: "robots", content: "noindex, follow" },
         ],
       };
     }
     const title = article?.title || `${place.name} | Jelajahi Semarang`;
-    const description = article?.meta || cityGuideMetaContent(place);
+    const description =
+      article?.meta || CITY_GUIDE_META_OVERRIDES[place.slug] || cityGuideMetaContent(place);
     const canonical = canonicalHeadTags(`/explore/${article?.canonicalSlug || place.slug}`);
     const ogImage = preferredOgImage(place.imageUrl);
     return {
       meta: [
-        { title },
-        { name: "description", content: description },
-        { property: "og:title", content: title },
-        { property: "og:description", content: description },
+        ...explorePlaceSeoMeta({
+          title,
+          description,
+          ogImageUrl: ogImage ? buildStorageImageUrl(ogImage, { width: 1200, quality: 60 }) : "",
+        }),
         { property: "og:type", content: "article" },
-        ...(ogImage
-          ? [{ property: "og:image", content: buildStorageImageUrl(ogImage, { width: 1200, quality: 60 }) }]
-          : []),
         ...canonical.meta,
       ],
       links: canonical.links,
@@ -126,7 +129,7 @@ export const Route = createFileRoute("/explore/$slug")({
 });
 
 function ExplorePlacePage() {
-  const { place, article, rooms } = Route.useLoaderData();
+  const { place, article, rooms, landing } = Route.useLoaderData();
   const image = displayImageUrl(place.imageUrl);
   const heading = article?.h1 || place.name;
   return (
@@ -135,14 +138,7 @@ function ExplorePlacePage() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify(
-            cityGuideGraph({
-              ...place,
-              slug: article?.canonicalSlug || place.slug,
-              name: article?.names[0] || place.name,
-              description: article?.meta || place.description,
-            }),
-          ),
+          __html: JSON.stringify(cityGuidePageGraph(place, article)),
         }}
       />
       <main className="mx-auto max-w-3xl px-6 py-10">
@@ -161,18 +157,32 @@ function ExplorePlacePage() {
               {place.rating}
             </span>
           )}
-          {place.location && (
-            <span className="inline-flex items-center gap-1">
-              <MapPin className="h-4 w-4 text-emerald-600" />
-              {place.location}
-            </span>
-          )}
           {place.dateText && <span>{place.dateText}</span>}
         </div>
+        {placeLocationLines(place).length > 0 && (
+          <div className="mt-2 space-y-1 text-sm text-stone-600">
+            {placeLocationLines(place).map((line) => (
+              <p key={line.kind} className="flex items-start gap-1">
+                {line.kind === "distance" ? (
+                  <Navigation className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                ) : (
+                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                )}
+                <span>
+                  <span className="font-semibold text-stone-800">{line.label}</span> {line.value}
+                </span>
+              </p>
+            ))}
+          </div>
+        )}
         {image && (
           <img
             src={image}
             alt={heading}
+            width={1280}
+            height={720}
+            fetchPriority="high"
+            decoding="async"
             className="mt-6 aspect-[16/9] w-full rounded-2xl border border-stone-200 object-cover"
           />
         )}
@@ -184,6 +194,13 @@ function ExplorePlacePage() {
           )
         )}
         <StayNearby rooms={rooms} />
+        {landing ? (
+          <p className="mt-6 break-words text-sm text-stone-700">
+            <Link to="/lp/$slug" params={{ slug: landing.slug }} className="font-semibold text-emerald-700 underline">
+              Penginapan untuk kunjungan ini: {landing.title}
+            </Link>
+          </p>
+        ) : null}
         <Link
           to="/explore"
           className="mt-8 inline-flex text-sm font-semibold text-emerald-700 hover:text-emerald-800"

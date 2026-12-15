@@ -1,18 +1,18 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { getGoogleReviews, type GoogleReview } from "@/public/functions/google-reviews.functions";
 
 // Existing simple SEO page routes
 export const listSeoPages = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await context.supabase.from("seo_pages").select("*").order("slug");
     return { pages: data ?? [] };
   });
 
 export const upsertSeoPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -53,7 +53,7 @@ export const upsertSeoPage = createServerFn({ method: "POST" })
 
 // 1. GET SEO DASHBOARD OVERVIEW DATA
 export const getSeoDashboardData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
 
@@ -150,7 +150,7 @@ export const getSeoDashboardData = createServerFn({ method: "GET" })
 
 // 2. KEYWORD RESEARCH MANAGEMENT
 export const listSeoKeywords = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data } = await client.from("seo_keywords").select("*").order("keyword");
@@ -158,7 +158,7 @@ export const listSeoKeywords = createServerFn({ method: "GET" })
   });
 
 export const addSeoKeyword = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -180,7 +180,7 @@ export const addSeoKeyword = createServerFn({ method: "POST" })
   });
 
 export const deleteSeoKeyword = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const client = context.supabase as any;
@@ -191,7 +191,7 @@ export const deleteSeoKeyword = createServerFn({ method: "POST" })
 
 // 3. CONVERSATIONAL SEO - WHATSAPP FAQS
 export const getConversationalSeoData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data } = await client.from("seo_faq_insights").select("*").order("recurring_count", { ascending: false });
@@ -206,7 +206,7 @@ export const getConversationalSeoData = createServerFn({ method: "GET" })
           { sender: "tamu", text: "lokasi guesthouse dekat dengan unnes sekaran kah?" },
           { sender: "tamu", text: "jarak ke unnes berapa menit naik motor ya?" },
         ],
-        suggested_answer: "Pomah Guesthouse berjarak sekitar 1,5 km dari kampus utama UNNES Sekaran, hanya membutuhkan waktu kurang lebih 5 menit berkendara.",
+        suggested_answer: "Pomah Guesthouse berjarak ±4,5 km dari kampus utama UNNES Sekaran, sekitar 10–15 menit berkendara.",
         status: "pending",
       },
       {
@@ -236,7 +236,7 @@ export const getConversationalSeoData = createServerFn({ method: "GET" })
   });
 
 export const approveFaqOpportunity = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -300,13 +300,13 @@ export const approveFaqOpportunity = createServerFn({ method: "POST" })
 
 // 4. PROGRAMMATIC SEO GENERATOR
 export const getProgrammaticPages = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data } = await client.from("seo_generated_pages").select("*").order("slug");
 
     const fallback = [
-      { id: "p1", slug: "/guesthouse-dekat-unnes", title: "Guesthouse Semarang Dekat Kampus UNNES", meta_title: "Guesthouse Semarang Dekat UNNES - Booking Langsung Termurah", meta_description: "Cari penginapan atau guesthouse dekat UNNES Semarang? Pomah Guesthouse berjarak hanya 5 menit dari kampus utama UNNES Sekaran. Murah, bersih, dan berfasilitas lengkap.", published: true, created_at: new Date(Date.now() - 5 * 24 * 3600 * 1000).toISOString() },
+      { id: "p1", slug: "/guesthouse-dekat-unnes", title: "Guesthouse Semarang Dekat Kampus UNNES", meta_title: "Guesthouse Semarang Dekat UNNES - Booking Langsung Termurah", meta_description: "Cari penginapan atau guesthouse dekat UNNES Semarang? Pomah Guesthouse berjarak ±4,5 km dari kampus utama UNNES Sekaran, sekitar 10–15 menit. Murah, bersih, dan berfasilitas lengkap.", published: true, created_at: new Date(Date.now() - 5 * 24 * 3600 * 1000).toISOString() },
       { id: "p2", slug: "/hotel-rombongan-semarang", title: "Penginapan & Hotel Rombongan di Gunungpati Semarang", meta_title: "Penginapan Rombongan Gunungpati Semarang - Muat Parkir Bus", meta_description: "Akomodasi guesthouse terbaik untuk rombongan keluarga atau wisuda di Gunungpati Semarang. Menyediakan parkir bus luas, dapur bersama, dan suasana tenang.", published: false, created_at: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString() },
     ];
 
@@ -314,7 +314,7 @@ export const getProgrammaticPages = createServerFn({ method: "GET" })
   });
 
 export const generateProgrammaticPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -338,7 +338,7 @@ export const generateProgrammaticPage = createServerFn({ method: "POST" })
     const payload = {
       slug,
       title,
-      content: `<section class="py-12 bg-white"><div class="max-w-4xl mx-auto px-4"><h1 class="text-4xl font-extrabold text-stone-900 tracking-tight text-center">${title}</h1><p class="mt-6 text-lg text-stone-600 leading-relaxed">${desc}</p><div class="mt-8 border-t border-stone-200 pt-8"><h2 class="text-2xl font-bold text-stone-900">Keunggulan Pomah Guesthouse</h2><ul class="mt-4 space-y-2 list-disc list-inside text-stone-600"><li>Hanya 5 Menit ke Universitas Negeri Semarang (UNNES)</li><li>Area Parkir Sangat Luas (Muat Bus Rombongan)</li><li>Dapur Bersama & Akses Wifi Cepat</li><li>Suasana Sunyi dan Asri</li></ul></div></div></section>`,
+      content: `<section class="py-12 bg-white"><div class="max-w-4xl mx-auto px-4"><h1 class="text-4xl font-extrabold text-stone-900 tracking-tight text-center">${title}</h1><p class="mt-6 text-lg text-stone-600 leading-relaxed">${desc}</p><div class="mt-8 border-t border-stone-200 pt-8"><h2 class="text-2xl font-bold text-stone-900">Keunggulan Pomah Guesthouse</h2><ul class="mt-4 space-y-2 list-disc list-inside text-stone-600"><li>Sekitar 4,5 km (10–15 menit) ke Universitas Negeri Semarang (UNNES) Sekaran</li><li>Area Parkir Sangat Luas (Muat Bus Rombongan)</li><li>Dapur Bersama & Akses Wifi Cepat</li><li>Suasana Sunyi dan Asri</li></ul></div></div></section>`,
       meta_title: `${title} - Booking Direct & Safe`,
       meta_description: desc.slice(0, 158),
       schema_markup: {
@@ -365,7 +365,7 @@ export const generateProgrammaticPage = createServerFn({ method: "POST" })
   });
 
 export const publishProgrammaticPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -386,7 +386,7 @@ export const publishProgrammaticPage = createServerFn({ method: "POST" })
 
 // 5. SCHEMA MARKUP REGISTRY
 export const getSchemaRegistry = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data } = await client.from("seo_schema_registry").select("*").order("name");
@@ -435,7 +435,7 @@ export const getSchemaRegistry = createServerFn({ method: "GET" })
   });
 
 export const saveSchemaMarkup = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -461,7 +461,7 @@ export const saveSchemaMarkup = createServerFn({ method: "POST" })
 
 // 6. INTERNAL LINKING MAP
 export const getInternalLinkMap = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data: dbLinks } = await client.from("seo_internal_links").select("*");
@@ -489,7 +489,7 @@ export const getInternalLinkMap = createServerFn({ method: "GET" })
   });
 
 export const approveInternalLink = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string(), status: z.enum(["approved", "rejected"]) }).parse(d))
   .handler(async ({ data, context }) => {
     const client = context.supabase as any;
@@ -503,7 +503,7 @@ export const approveInternalLink = createServerFn({ method: "POST" })
 
 // 7. REVIEW INTELLIGENCE
 export const getReviewIntelligence = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
     const { data: dbReviews } = await client.from("seo_review_analysis").select("*").order("created_at", { ascending: false });
@@ -594,7 +594,7 @@ export const getReviewIntelligence = createServerFn({ method: "GET" })
 
 // 8. TRIGGER SEO AGENT SIMULATION ACTION
 export const triggerSeoAgentAction = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ agent_key: z.string() }).parse(d))
   .handler(async ({ data, context }) => {
     const client = context.supabase as any;
@@ -628,7 +628,7 @@ export const triggerSeoAgentAction = createServerFn({ method: "POST" })
 
 // 9. GOOGLE SEARCH CONSOLE REAL-TIME DATA
 export const getSearchConsoleData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
 
@@ -757,7 +757,7 @@ export const getSearchConsoleData = createServerFn({ method: "GET" })
 
 // 10. GENERATE AND SAVE LOCALBUSINESS SCHEMA
 export const generateAndSaveLocalBusinessSchema = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const client = context.supabase as any;
 
@@ -776,6 +776,22 @@ export const generateAndSaveLocalBusinessSchema = createServerFn({ method: "POST
     const logoUrl = prop?.logo_url || `https://${domain}/logo.png`;
     const tagline = prop?.tagline || "Boutique Guesthouse Semarang Gunungpati dekat UNNES";
 
+    // priceRange dihitung dari base_rate kamar yang tayang; dihilangkan bila tidak tersedia.
+    const { data: rateRows } = await client
+      .from("room_types")
+      .select("base_rate")
+      .eq("is_published", true)
+      .eq("is_active", true);
+    const rates = ((rateRows ?? []) as Array<{ base_rate: unknown }>)
+      .map((row) => Number(row.base_rate))
+      .filter((rate) => Number.isFinite(rate) && rate > 0);
+    const rupiah = (n: number) => `Rp${Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".")}`;
+    const priceRange = rates.length
+      ? Math.min(...rates) === Math.max(...rates)
+        ? rupiah(Math.min(...rates))
+        : `${rupiah(Math.min(...rates))} - ${rupiah(Math.max(...rates))}`
+      : null;
+
     const jsonLd = {
       "@context": "https://schema.org",
       "@type": "Hotel",
@@ -786,19 +802,19 @@ export const generateAndSaveLocalBusinessSchema = createServerFn({ method: "POST
       "image": logoUrl,
       "description": tagline,
       "telephone": phone,
-      "priceRange": "Rp150.000 - Rp450.000",
+      ...(priceRange ? { "priceRange": priceRange } : {}),
       "address": {
         "@type": "PostalAddress",
         "streetAddress": address,
         "addressLocality": city,
         "addressRegion": "Jawa Tengah",
-        "postalCode": "50229",
+        "postalCode": "50221",
         "addressCountry": "ID"
       },
       "geo": {
         "@type": "GeoCoordinates",
-        "latitude": -7.0494,
-        "longitude": 110.3927
+        "latitude": -7.0209,
+        "longitude": 110.3881
       },
       "openingHoursSpecification": {
         "@type": "OpeningHoursSpecification",
@@ -855,7 +871,7 @@ export const generateAndSaveLocalBusinessSchema = createServerFn({ method: "POST
   });
 
 export const getBacklinkData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     return {
       summary: {

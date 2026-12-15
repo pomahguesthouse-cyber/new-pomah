@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { generateAndSendInvoiceNotification } from "@/services/invoice-notification.service";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
+import { awaitInvoiceNotification } from "@/services/invoice-dispatch";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -180,13 +180,13 @@ async function resolveCalendarBookingRoomId({
 }
 
 export const getCalendarData = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d: any) => d)
   .handler(async ({ context, data }: any) => {
     const { supabase } = context;
     // Rentang tanggal diteruskan oleh pemanggil (from/to YYYY-MM-DD). Ambil
     // stop_sell harian dalam rentang ini supaya kalender bisa menampilkan
-    // bar "Blokir" per tipe kamar — sumber yang sama dengan chatbot WA/Telegram.
+    // bar "Blokir" per tipe kamar — sumber yang sama dengan chatbot WhatsApp.
     const from = data?.from as string | undefined;
     const to = data?.to as string | undefined;
 
@@ -251,7 +251,7 @@ export const getCalendarData = createServerFn({ method: "GET" })
   });
 
 export const createBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => createBookingFromAdminSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { supabase } = context;
@@ -278,27 +278,24 @@ export const createBookingFromAdmin = createServerFn({ method: "POST" })
     }
     if (!bookingId) throw new Error("Booking gagal dibuat. Database tidak mengembalikan booking ID.");
 
-    // Kirim invoice + link konfirmasi ke tamu via WhatsApp secara otomatis
-    void generateAndSendInvoiceNotification({
+    // Tunggu kirim invoice di request ini. `void` terputus di Workers setelah
+    // response. Timeout ~9s; kegagalan invoice tidak membatalkan booking.
+    const invoice = await awaitInvoiceNotification({
       supabase,
       bookingId,
       skipWhatsApp: false,
-    }).catch((err) =>
-      console.warn("[createBookingFromAdmin] Notifikasi invoice gagal (non-fatal):", err),
-    );
-
-    // Beritahu manager — pakai waitUntil agar tetap jalan setelah response dikirim.
-    const { runDeferred } = await import("@/lib/cf-context");
-    runDeferred("createBookingFromAdmin.notifyNewBooking", async () => {
-      const { notifyNewBooking } = await import("@/services/manager-notifier.service");
-      await notifyNewBooking(supabase, bookingId);
     });
 
-    return { ok: true, bookingId };
+    // Alert staf di request ini. waitUntil terputus di Workers. Timeout
+    // tidak membatalkan booking.
+    const { awaitNotifyNewBooking } = await import("@/services/manager-notifier.service");
+    await awaitNotifyNewBooking(supabase, bookingId);
+
+    return { ok: true, bookingId, invoice };
   });
 
 export const updateBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => updateBookingFromAdminSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { snapshotBookingForDiff, notifyBookingUpdated } = await import(
@@ -360,7 +357,7 @@ export const updateBookingFromAdmin = createServerFn({ method: "POST" })
   });
 
 export const cancelBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => bookingIdSchema.parse(d))
   .handler(async ({ data, context }) => {
     await updateBookingStatusWithLock({
@@ -373,7 +370,7 @@ export const cancelBookingFromAdmin = createServerFn({ method: "POST" })
   });
 
 export const checkInBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => bookingIdSchema.parse(d))
   .handler(async ({ data, context }) => {
     await updateBookingStatusWithLock({
@@ -386,7 +383,7 @@ export const checkInBookingFromAdmin = createServerFn({ method: "POST" })
   });
 
 export const checkOutBookingFromAdmin = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => bookingIdSchema.parse(d))
   .handler(async ({ data, context }) => {
     await updateBookingStatusWithLock({

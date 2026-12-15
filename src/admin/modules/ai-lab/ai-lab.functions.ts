@@ -6,8 +6,13 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
 import { normalizeAssistantName } from "@/ai/agents/persona";
+import {
+  parseAutoPauseMinutes,
+  STAFF_REPLY_SILENCE_MS,
+  staffSilenceMsFromMinutes,
+} from "@/services/wa-autoreply/staff-silence";
 
 /** Untyped client view — `ai_lab_config` is not in the generated types. */
 function db(client: unknown): SupabaseClient {
@@ -151,13 +156,16 @@ export const AGENT_DEFAULTS: Record<string, string> = {
     "Hari ini tanggal {{TODAY}} (format YYYY-MM-DD: {{TODAY_RAW}}).\n\n" +
     "{{ROOM_DATA}}\n\n" +
     "TARIF LIVE: Gunakan tool `check_room_availability` untuk menampilkan ketersediaan sekaligus harga per malam secara real-time. SELALU panggil tool ini saat tamu menanyakan harga untuk tanggal tertentu — jangan pernah menebak tarif dari data statis.\n\n" +
-    "KONVERSI KATA TANGGAL RELATIF ke YYYY-MM-DD dengan berhitung dari tanggal hari ini ({{TODAY_RAW}}):\n" +
+    "KONVERSI KATA TANGGAL RELATIF ke YYYY-MM-DD dengan berhitung dari tanggal hari ini ({{TODAY_RAW}}) dan kalender WIB:\n" +
     "• 'hari ini' → {{TODAY_RAW}}\n" +
     "• 'besok' → hitung tanggal hari ini + 1 hari\n" +
     "• 'lusa' → hitung tanggal hari ini + 2 hari\n" +
-    "• 'minggu depan' → hitung tanggal hari ini + 7 hari\n" +
-    "• 'akhir minggu ini' → tanggal Sabtu/Minggu terdekat dari hari ini\n" +
-    "Lakukan perhitungan kalender secara akurat. Jika hanya satu tanggal disebut, anggap menginap 1 malam.\n\n" +
+    "• satu nama hari (senin–minggu) → check-in hari terdekat itu, 1 malam. Hari ini sebelum pukul 21:00 WIB = malam ini; pada/setelah 21:00 = hari yang sama minggu depan\n" +
+    "• 'X malam Y' → check-in X, check-out Y. 'malam minggu'/'malming' = Sabtu→Minggu. 'malam sabtu' = Jumat→Sabtu\n" +
+    "• 'weekend' / 'akhir pekan' / 'akhir minggu' → Sabtu/Minggu terdekat\n" +
+    "• 'Sabtu depan' dan 'minggu depan' ambigu — konfirmasi ke tamu, jangan menebak +7 hari\n" +
+    "• tanggal angka selalu menang atas kata relatif\n" +
+    "Echo tanggal yang dipakai, contoh 'Sabtu–Minggu, 10–11 Oktober 2026'. Jika hanya satu tanggal disebut, anggap menginap 1 malam.\n\n" +
     "CARA MENYAJIKAN TARIF: Tampilkan nama kamar, harga per malam, jumlah tersedia (✅ ada / ❌ penuh). Hitung total untuk jumlah malam bila tamu menyebut durasi.\n\n" +
     "DISKON & PAKET: Jika ada promo, sampaikan dengan antusias. Jika tidak ada info promo di SOP, jangan mengarang — katakan bahwa tarif yang ditampilkan adalah tarif terbaik saat ini.\n\n" +
     "AJAKAN BOOKING: Setelah memberi info harga, selalu tawarkan: 'Mau Kakak langsung pesan kamar ini? Saya bisa bantu proses bookingnya.'\n\n" +
@@ -204,7 +212,7 @@ export const AGENT_DEFAULTS: Record<string, string> = {
     "1. Tanya kode booking atau gunakan nomor HP tamu untuk mencari booking.\n" +
     "2. Panggil tool `get_payment_info` untuk mendapatkan detail booking dan rekening.\n" +
     "3. Sajikan informasi dengan jelas: total tagihan, rekening tujuan, cara konfirmasi.\n\n" +
-    "KONFIRMASI TRANSFER: Jika tamu mengirim foto bukti transfer, sistem akan otomatis memproses. Sampaikan: 'Terima kasih Kak, bukti transfer sudah kami terima dan sedang dalam proses verifikasi. Tim kami akan mengonfirmasi dalam waktu maksimal 1×24 jam.'\n\n" +
+    "KONFIRMASI TRANSFER: Jika tamu mengirim foto bukti transfer, sistem akan otomatis memproses. Sampaikan: 'Terima kasih 🙏 Bukti transfernya sudah kami terima. Kami cek terlebih dahulu ya, Kak. Begitu terverifikasi, langsung kami kabari di chat ini.' Jangan menjanjikan batas waktu verifikasi.\n\n" +
     "REFUND: Jelaskan bahwa proses refund memerlukan verifikasi dan akan diproses oleh tim Finance — tidak dapat langsung dilakukan via WhatsApp.\n\n" +
     "Jangan pernah mengkonfirmasi penerimaan pembayaran secara manual — selalu arahkan tamu untuk mengirim bukti transfer untuk diverifikasi staf.\n\n" +
     "Ini percakapan WhatsApp — gunakan teks biasa, hindari Markdown (*, _, #).",
@@ -297,28 +305,30 @@ export function mergeAiLabConfig(raw: unknown): AiLabConfig {
     const y = Number(p?.y);
     if (Number.isFinite(x) && Number.isFinite(y)) nodeLayout[nid] = { x, y };
   }
-  const htMinutesRaw = Number((c.humanTakeover as { autoPauseMinutes?: unknown } | undefined)?.autoPauseMinutes);
+  const parsedMinutes = parseAutoPauseMinutes(
+    (c.humanTakeover as { autoPauseMinutes?: unknown } | undefined)?.autoPauseMinutes,
+  );
   const humanTakeover = {
-    autoPauseMinutes: Number.isFinite(htMinutesRaw) && htMinutesRaw >= 0 ? Math.round(htMinutesRaw) : 1,
+    autoPauseMinutes: parsedMinutes === null ? STAFF_REPLY_SILENCE_MS / 60000 : parsedMinutes,
   };
   return { agents, tools, trainingRag, nodeLayout, humanTakeover };
 }
 
-/** Auto-pause window (ms) after a human reply. 0 = disabled. Default 1 minute. */
+/** Auto-pause window (ms) after a human reply. 0 = disabled. Default 60 minutes. */
 export async function resolveHumanTakeoverMs(client: SupabaseClient): Promise<number> {
   try {
     const { data } = await client.from("properties").select("ai_lab_config").limit(1).maybeSingle();
-    const minutes = mergeAiLabConfig((data as { ai_lab_config?: unknown } | null)?.ai_lab_config)
-      .humanTakeover.autoPauseMinutes;
-    return Math.max(0, minutes) * 60000;
+    const raw = (data as { ai_lab_config?: { humanTakeover?: { autoPauseMinutes?: unknown } } } | null)
+      ?.ai_lab_config?.humanTakeover?.autoPauseMinutes;
+    return staffSilenceMsFromMinutes(parseAutoPauseMinutes(raw));
   } catch {
-    return 60000;
+    return STAFF_REPLY_SILENCE_MS;
   }
 }
 
 /** Read the AI LAB configuration from the first property row. */
 export const getAiLabConfig = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("properties")
@@ -334,7 +344,7 @@ export const getAiLabConfig = createServerFn({ method: "GET" })
 
 /** Persist the AI LAB configuration onto the property row. */
 export const updateAiLabConfig = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().min(1), config: z.record(z.string(), z.unknown()) }).parse(d),
   )
@@ -358,7 +368,7 @@ export const updateAiLabConfig = createServerFn({ method: "POST" })
  * yang menentukan chatbot membalas otomatis atau tidak.
  */
 export const getGlobalAutoReply = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("properties")
@@ -375,7 +385,7 @@ export const getGlobalAutoReply = createServerFn({ method: "GET" })
 
 /** Aktif/nonaktifkan auto-reply chatbot secara global. */
 export const setGlobalAutoReply = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ enabled: z.boolean() }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: row } = await db(context.supabase)
@@ -429,7 +439,7 @@ export async function readTrainingRagConfig(
 
 /** Get retry hourly stats rollup. */
 export const getRetryStats = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (db(context.supabase) as any)
       .from("ai_retry_stats")
@@ -451,7 +461,7 @@ export const getRetryStats = createServerFn({ method: "GET" })
 
 /** Get recent retry logs details. */
 export const getRetryLogs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (db(context.supabase) as any)
       .from("ai_retry_audit")
@@ -479,7 +489,7 @@ export const getRetryLogs = createServerFn({ method: "GET" })
 
 /** Get queue latency and LLM call duration stats rollup. */
 export const getQueueMetricsStats = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (db(context.supabase) as any)
       .from("wa_queue_latency_stats")
@@ -514,7 +524,7 @@ export const getQueueMetricsStats = createServerFn({ method: "GET" })
 
 /** Get recent queue jobs list details. */
 export const getQueueJobs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (db(context.supabase) as any)
       .from("wa_conversation_queue")

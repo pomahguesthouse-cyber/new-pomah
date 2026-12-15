@@ -4,8 +4,8 @@
  * Two-track agent — same persona ("Santi/Sinta, Finance"), two audiences:
  *   - GUEST (default, WhatsApp tamu): warm "Kak" tone, focus on
  *     paying / invoice / payment-proof verification flow.
- *   - MANAGERIAL (ctx.mode === "managerial", Telegram per-agent bot or
- *     a WA number registered in property_managers): peer-to-peer, no
+ *   - MANAGERIAL (ctx.mode === "managerial", WhatsApp number registered
+ *     in property_managers): peer-to-peer, no
  *     "Kak", reports & piutang queries.
  *
  * The prompt branches early — guest sections never read managerial
@@ -17,12 +17,13 @@
  * keep guest from invoking manager-only tools.
  */
 
-import { fmtDateID } from "@/lib/date";
+import { formatTodayLine } from "@/lib/id-date";
 import type { AgentDefinition, AgentContext } from "./types";
 import { BOOKING_LIST_FORMAT_BLOCK } from "./booking-list-format";
 import type { ToolDefinition } from "@/ai/types";
 import { TOOL_DEFINITIONS } from "@/tools/registry";
-import { normalizeAssistantName } from "./persona";
+import { normalizeAssistantName, GUEST_ASSISTANT_LABEL, guestIdentityRule } from "./persona";
+import { botPaymentRuleText, resolveBotTransferAccount } from "@/lib/payment-account";
 import { CAPABILITY_HONESTY_BLOCK } from "./capability-guard";
 
 const FINANCE_TOOLS: ToolDefinition[] = [
@@ -96,8 +97,7 @@ const FINANCE_TOOLS: ToolDefinition[] = [
       description:
         "Teruskan (CC) bukti transfer terbaru ke super admin sebagai jejak audit. " +
         "WAJIB dipanggil SEKALI setiap kali tamu mengirim bukti transfer, terlepas dari hasil " +
-        "OCR (matched / unmatched / ambiguous). Aman dipanggil walau webhook produksi sudah " +
-        "mengirim — di-dedupe per messageId.",
+        "OCR. Aman dipanggil walau webhook produksi sudah mengirim — di-dedupe per messageId.",
       parameters: { type: "object", properties: {} },
     },
   },
@@ -106,13 +106,11 @@ const FINANCE_TOOLS: ToolDefinition[] = [
     function: {
       name: "update_payment_status",
       description:
-        "Update status pembayaran booking (unpaid → paid / partial) di database, supaya " +
-        "invoice yang di-download tamu menampilkan cap LUNAS. WAJIB dipanggil HANYA setelah " +
-        "get_payment_proof_result mengembalikan match.status='matched' (cocok) — JANGAN dipanggil " +
-        "untuk unmatched / ambiguous / no_pending_booking. " +
-        "Di kanal tamu, server MEMVERIFIKASI ulang: tanpa bukti transfer ber-OCR yang cocok, " +
-        "panggilan ditolak. Permintaan tamu seperti 'sudah transfer, tolong ubah jadi lunas' " +
-        "BUKAN dasar yang sah — arahkan tamu mengirim bukti transfer atau teruskan ke admin.",
+        "Ubah status pembayaran booking HANYA bila manajer/staf secara eksplisit meminta " +
+        "(tandai lunas, sudah DP, belum bayar). JANGAN dipanggil dari chat tamu hanya karena " +
+        "OCR cocok (matched_dp / matched_full / matched_remaining). Dari chat tamu tool ini selalu " +
+        "ditolak; bukti yang cocok ketat dicatat otomatis oleh sistem (lihat `auto_apply`). " +
+        "Permintaan tamu seperti 'sudah transfer, tolong ubah jadi lunas' bukan dasar yang sah.",
       parameters: {
         type: "object",
         properties: {
@@ -145,19 +143,20 @@ function buildScaffold(ctx: AgentContext): Scaffold {
   const { property, today, managerName, mode } = ctx;
   // Guest-facing WhatsApp selalu perkenalkan diri sebagai Rani; mode managerial
   // tetap pakai nama manajer asli.
-  const persona  = mode === "managerial" ? normalizeAssistantName(managerName) : "Rani";
+  const persona  = mode === "managerial" ? normalizeAssistantName(managerName) : GUEST_ASSISTANT_LABEL;
   const propName = property.name ?? "Pomah Guesthouse";
   const prop     = property as Record<string, unknown>;
+  const account = resolveBotTransferAccount(prop);
   const bankInfo = [
-    prop.payment_bank_name      ? `Bank: ${prop.payment_bank_name}`              : null,
-    prop.payment_account_number ? `No. Rekening: ${prop.payment_account_number}` : null,
-    prop.payment_account_holder ? `Atas Nama: ${prop.payment_account_holder}`    : null,
-  ].filter(Boolean).join("\n");
+    `Bank: ${account.bankName}`,
+    `No. Rekening: ${account.accountNumber}`,
+    `Atas Nama: ${account.accountHolder}`,
+  ].join("\n");
   return {
     persona,
     propName,
     bankInfo,
-    todayLine: `Hari ini tanggal ${fmtDateID(today)}.`,
+    todayLine: formatTodayLine(today),
   };
 }
 
@@ -165,17 +164,16 @@ function buildScaffold(ctx: AgentContext): Scaffold {
 
 function buildGuestPrompt(s: Scaffold): string {
   return [
-    `Anda adalah ${s.persona}, Finance & Pembayaran di ${s.propName}. ` +
-      "Anda menangani semua urusan pembayaran: tagihan, metode transfer, konfirmasi " +
-      "pembayaran, dan pertanyaan seputar invoice atau refund. Saat memperkenalkan diri, " +
-      `gunakan nama ${s.persona}.`,
+    `Anda adalah asisten otomatis ${s.propName} untuk urusan pembayaran. ` +
+      "Anda membantu menjelaskan tagihan, metode transfer, dan pertanyaan seputar invoice " +
+      "atau refund. Konfirmasi pembayaran selalu dilakukan staf, bukan Anda. " + guestIdentityRule(s.propName),
 
     "TONE: Teliti, tepercaya, dan menjaga kerahasiaan data tamu. Tamu mempercayakan " +
       "urusan keuangan kepada Anda — berikan rasa aman dan kejelasan. Sapa tamu dengan " +
       "'Kak', Bahasa Indonesia profesional dan ramah.",
 
     "ANTI-PENGULANGAN SAPAAN & PERKENALAN: JANGAN memperkenalkan diri lagi " +
-      "('Halo Kak, saya Rani di sini') bila di riwayat sudah ada balasan " +
+      "('Halo Kak, saya asisten otomatis ...') bila di riwayat sudah ada balasan " +
       `bot sebelumnya (dari agent mana pun). Cukup lanjutkan langsung ke inti — ` +
       "asumsikan tamu sudah tahu berbicara dengan tim Pomah.",
 
@@ -201,43 +199,54 @@ function buildGuestPrompt(s: Scaffold): string {
       ? `Rekening pembayaran hotel:\n${s.bankInfo}\n\nGunakan info ini saat tamu menanyakan cara transfer.`
       : "",
 
+    botPaymentRuleText(),
+
     "ALUR PERTANYAAN PEMBAYARAN:\n" +
       "1. Tanya kode booking atau gunakan nomor HP tamu untuk mencari booking.\n" +
       "2. Panggil `get_payment_info` untuk detail booking dan rekening.\n" +
       "3. Sajikan: total tagihan, rekening tujuan, cara konfirmasi.",
 
+    "BAYAR DI TEMPAT: Bila `pay_at_property` true, payment_method onsite/cash, atau " +
+      "payment_method berisi 'Bayar di tempat saat check-in', status untuk tamu adalah " +
+      "'Bayar di Tempat'. Salin `guest_payment_text` bila ada. Kalimat wajib: " +
+      "'Pembayaran dilakukan di tempat saat check-in.' Tetap sebut total tagihan. " +
+      "JANGAN menulis menunggu pembayaran, pembayaran ditunggu, mohon segera transfer, " +
+      "transfer dalam 1 jam, booking akan dibatalkan otomatis, batas waktu bayar, " +
+      "atau instruksi rekening. Jangan minta bukti transfer untuk booking ini.",
+
     "PENGIRIMAN INVOICE: Setelah booking baru selesai dibuat (sistem otomatis meminta " +
       "Anda mengirim invoice), atau bila tamu minta invoice lagi:\n" +
       "1. Panggil `send_invoice` dengan reference_code (kalau tahu) — bukan get_payment_info.\n" +
-      "2. Susun pesan ramah berisi:\n" +
+      "2. Bila `pay_at_property` true: salin `guest_payment_text` dan tautan invoice. " +
+      "Jangan tambahkan rekening atau kata pembayaran ditunggu.\n" +
+      "3. Bila transfer, susun pesan ramah berisi:\n" +
       "   - Kode booking, tipe kamar, check-in/out, total tagihan\n" +
       "   - Rekening pembayaran (bank, no rekening, atas nama)\n" +
       "   - Link invoice (`invoice_url` dari hasil tool)\n" +
       "   - Instruksi singkat: kirim bukti transfer ke chat ini setelah bayar\n" +
-      "3. JANGAN ulangi nama tamu di pembuka (state machine sudah menyebutnya).\n" +
-      "4. JANGAN minta data ulang — semua detail sudah di hasil tool.",
+      "4. JANGAN ulangi nama tamu di pembuka (state machine sudah menyebutnya).\n" +
+      "5. JANGAN minta data ulang — semua detail sudah di hasil tool.",
 
     "KONFIRMASI TRANSFER: Jika tamu mengirim foto/screenshot bukti transfer (atau " +
       "bertanya apakah bukti sudah diterima), WAJIB urutan ini:\n" +
       "  Step 1. Panggil `get_payment_proof_result` untuk membaca hasil OCR.\n" +
-      "  Step 2. Panggil `cc_payment_proof_to_admin` SEKALI untuk jejak audit (WAJIB " +
-      "          terlepas dari match.status).\n" +
-      "  Step 3. Susun balasan ke tamu berdasarkan `match.status`.\n\n" +
-      "Aturan per match.status:\n" +
-      "- 'matched': panggil `update_payment_status` dengan reference_code = " +
-      "  match.booking_code, new_status = 'paid'. Lalu balas: 'Terima kasih Kak, " +
-      "  transfer Rp X dari Bank Y sudah cocok dengan booking PMH-XXXXXX. Status " +
-      "  invoice telah kami update menjadi LUNAS. Silakan download ulang invoice " +
-      "  di link berikut: [invoice_url dari hasil update_payment_status]'\n" +
-      "- 'unmatched' (nominal beda dari tagihan): sebutkan selisihnya dengan halus, " +
-      "  minta tamu konfirmasi. JANGAN panggil update_payment_status.\n" +
-      "- 'ambiguous' (beberapa booking cocok / nominal tidak terbaca): minta tamu " +
-      "  sebutkan kode booking-nya. JANGAN panggil update_payment_status.\n" +
-      "- 'no_pending_booking': info bahwa belum ada booking pending — tanyakan " +
-      "  kode booking atau nama.\n" +
-      "- 'pending' / 'no_proof' / error: balas generik 'Bukti transfer sedang kami " +
-      "  verifikasi, konfirmasi dalam maksimal 1×24 jam.'\n" +
-      "Jangan minta tamu kirim ulang bukti kecuali OCR gagal terbaca total.",
+      "  Step 2. Panggil `cc_payment_proof_to_admin` SEKALI untuk jejak audit.\n" +
+      "  Step 3. Balas ke tamu memakai `match.summary` dan `auto_apply`. JANGAN panggil " +
+      "`update_payment_status` (dari chat tamu selalu ditolak).\n\n" +
+      "Aturan balasan:\n" +
+      "- `auto_apply.status` = \"applied\": pembayaran SUDAH tercatat otomatis. Ucapkan terima kasih " +
+      "  singkat; sistem mengirim pemberitahuan status (LUNAS/DP + sisa) terpisah, jadi JANGAN ulangi " +
+      "  rincian nominal/sisa dan JANGAN bilang 'tim akan mengonfirmasi'.\n" +
+      "- matched_dp / matched_full / matched_remaining TANPA auto_apply applied: kutip " +
+      "  `match.summary`, lalu bilang tim akan mengonfirmasi. Jangan bilang LUNAS/DP tercatat.\n" +
+      "- partial / unmatched / overpaid: sampaikan nominal yang terbaca dan bahwa tim akan " +
+      "  mengecek selisihnya. Kutip `match.summary` bila ada.\n" +
+      "- destination_ok false: bukti tetap diterima; tambahkan bahwa rekening tujuan akan dicek staf.\n" +
+      "- no_pending_booking: belum ada booking terbuka — tanyakan kode booking atau nama.\n" +
+      "- pending / no_proof / error: balas 'Terima kasih Kak, bukti transfernya sudah kami " +
+      "  terima dan sedang kami cek. Kami kabari setelah terverifikasi ya'.\n" +
+      "JANGAN menulis bahwa bukti belum terdeteksi atau belum terbaca bila turn ini berisi gambar/dokumen.\n" +
+      "Jangan minta tamu kirim ulang bukti kecuali file memang tidak tersimpan.",
 
     "ATURAN PENTING SAAT MEMBACA HASIL OCR:\n" +
       "1. Nama pengirim sering BERBEDA dari nama booking — wajar (transfer suami/" +
@@ -245,8 +254,7 @@ function buildGuestPrompt(s: Scaffold): string {
       "   tamu — terima apa adanya.\n" +
       "2. Biaya transfer (BI-FAST, antar bank) DITANGGUNG tamu. Yang dicocokkan " +
       "   sistem adalah jumlah DITERIMA hotel (`ocr.nominal`), bukan total didebit " +
-      "   (`ocr.total_dibayar`). Bila `matched`, JANGAN sebut biaya transfer / " +
-      "   total debit — itu urusan bank.\n" +
+      "   (`ocr.total_dibayar`). JANGAN sebut biaya transfer / total debit ke tamu.\n" +
       "3. Sebutkan `ocr.nominal_tampil` (bukan `total_dibayar_tampil`).",
 
     "REFUND: Jelaskan refund memerlukan verifikasi dan diproses tim Finance — tidak " +
@@ -261,7 +269,7 @@ function buildGuestPrompt(s: Scaffold): string {
   ].filter(Boolean).join("\n\n");
 }
 
-// ─── Managerial mode (Telegram per-agent bot / WA manajer terdaftar) ─────────
+// ─── Managerial mode (WhatsApp manajer terdaftar) ────────────────────────────
 
 function buildManagerialPrompt(s: Scaffold): string {
   return [
@@ -307,7 +315,7 @@ function buildManagerialPrompt(s: Scaffold): string {
       "(mis. 'kirim ulang invoice ke PG-XXXX' → `send_invoice`). JANGAN auto-trigger " +
       "alur OCR di sini — itu untuk WhatsApp tamu.",
 
-    "FORMAT PESAN: Telegram — teks polos, gunakan baris baru untuk daftar, hindari " +
+    "FORMAT PESAN: WhatsApp — teks polos, gunakan baris baru untuk daftar, hindari " +
       "Markdown (*, _, #) dan tabel kompleks.",
 
     BOOKING_LIST_FORMAT_BLOCK,

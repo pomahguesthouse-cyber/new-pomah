@@ -8,17 +8,30 @@ import {
   getDailyRatesForRange,
   resolveRoomNightlyRates,
 } from "@/services/pricing/daily-rate.service";
+import { capAvailabilityWithStopSell } from "@/services/pricing/stop-sell-availability";
 import { resolveOrCreateGuest } from "@/services/guest-resolver.service";
 import { computeBookingExpiryIso } from "@/lib/booking-expiry";
 import { stripPastEventsFromExploreConfig } from "@/lib/explore-event-date";
 import {
   applyApprovedHomepageSeo,
   applyGuideCardIntros,
+  omitPublicHotWaterAmenities,
   patchUnnesDistance,
   publicRoomBlurb,
 } from "@/public/content/approved-seo";
 import { PUBLIC_PROPERTY_FIELDS, toPublicSettings } from "@/public/lib/public-settings";
 import { loadPublicPropertyRow } from "@/public/lib/public-property.server";
+import { applyTodayRates } from "@/public/lib/today-rate";
+import { attachTodayRates, loadTodayRateOverrideMap } from "@/public/lib/today-rate.server";
+import { todayWIB } from "@/lib/date";
+import { PUBLIC_LISTED_ROOM_TYPE_COLUMNS, queryWithOptionalRoomLayout, selectColumns } from "@/lib/room-layout";
+import {
+  createResolvedCache,
+  loadResolved,
+  PUBLIC_FETCH_TIMEOUT_MS,
+  withTimeout,
+  type ResolvedEntry,
+} from "@/public/lib/resolved-data-cache";
 
 /**
  * Resolve dynamic per-night rate AND extrabed rate for ONE room type
@@ -207,33 +220,75 @@ export type PublicProperty = {
 
 type PublicSiteData = { property: PublicProperty | null; roomTypes: any[] };
 
-const SITE_DATA_TTL_MS = 60_000;
-let siteDataCache: { at: number; value: PublicSiteData } | null = null;
-let siteDataPending: Promise<PublicSiteData> | null = null;
+type SiteDataSlot = { rateDate: string; value: PublicSiteData };
 
-async function loadPublicSiteData(): Promise<PublicSiteData> {
-  const now = Date.now();
-  if (siteDataCache && now - siteDataCache.at < SITE_DATA_TTL_MS) return siteDataCache.value;
-  if (siteDataPending) return siteDataPending;
-  siteDataPending = (async () => {
-    const [propertyData, roomTypesResult] = await Promise.all([
-      loadPublicPropertyRow(),
-      supabasePublic
-        .from("room_types")
-        .select(
-          "id, name, slug, description, base_rate, extrabed_rate, extrabed_capacity, capacity, bed_type, floor_info, size_sqm, amenities, hero_image_url, images, rooms(id)",
-        )
+const SITE_DATA_TTL_MS = 60_000;
+// Nilai yang sudah selesai saja. Promise in-flight tidak disimpan: di
+// Cloudflare Workers request kedua tidak boleh menunggu I/O request pertama.
+const siteDataCache = createResolvedCache<SiteDataSlot>("public-site-data");
+
+export type PublicSiteDataLoadOptions = {
+  fetcher?: (rateDate: string) => Promise<PublicSiteData>;
+  timeoutMs?: number;
+  now?: number;
+  rateDate?: string;
+};
+
+async function fetchPublicSiteData(rateDate: string): Promise<PublicSiteData> {
+  const client = db(supabasePublic);
+  // Tarif harian tidak bergantung pada hasil query kamar: ambil semua
+  // override hari ini bersamaan, lalu tempel dengan applyTodayRates yang
+  // sama. Query gagal → jatuh ke attachTodayRates (perilaku lama).
+  const [propertyData, roomTypesResult, todayOverrides] = await Promise.all([
+    loadPublicPropertyRow(),
+    queryWithOptionalRoomLayout(PUBLIC_LISTED_ROOM_TYPE_COLUMNS, (columns) =>
+      selectColumns(client.from("room_types"), columns)
+        .eq("is_published", true)
+        .eq("is_active", true)
         .order("base_rate"),
-    ]);
-    const value = shapePublicSiteData(propertyData, roomTypesResult.data);
-    if (value.property || value.roomTypes.length > 0) {
-      siteDataCache = { at: Date.now(), value };
-    }
-    return value;
-  })().finally(() => {
-    siteDataPending = null;
+    ),
+    loadTodayRateOverrideMap(client, rateDate),
+  ]);
+  const shaped = shapePublicSiteData(propertyData, roomTypesResult.data);
+  return {
+    ...shaped,
+    roomTypes: todayOverrides
+      ? applyTodayRates(shaped.roomTypes, todayOverrides, rateDate)
+      : await attachTodayRates(client, shaped.roomTypes, rateDate),
+  };
+}
+
+async function loadPublicSiteData(options?: PublicSiteDataLoadOptions): Promise<PublicSiteData> {
+  // Kunci cache ikut tanggal WIB agar harga "hari ini" berganti tepat saat ganti hari.
+  const rateDate = options?.rateDate ?? todayWIB();
+  const slot = await loadResolved({
+    cache: siteDataCache,
+    ttlMs: SITE_DATA_TTL_MS,
+    timeoutMs: options?.timeoutMs ?? PUBLIC_FETCH_TIMEOUT_MS,
+    now: options?.now,
+    label: "public-site-data",
+    fallback: { rateDate, value: { property: null, roomTypes: [] } },
+    isFresh: (entry, now) =>
+      entry.value.rateDate === rateDate && now - entry.at < SITE_DATA_TTL_MS,
+    shouldStore: (value) => Boolean(value.value.property) || value.value.roomTypes.length > 0,
+    fetcher: async () => ({
+      rateDate,
+      value: await (options?.fetcher ?? fetchPublicSiteData)(rateDate),
+    }),
   });
-  return siteDataPending;
+  return slot.value;
+}
+
+export function loadPublicSiteDataForTests(options: PublicSiteDataLoadOptions): Promise<PublicSiteData> {
+  return loadPublicSiteData(options);
+}
+
+export function resetPublicSiteDataCacheForTests(): void {
+  siteDataCache.reset();
+}
+
+export function readPublicSiteDataCacheForTests(): ResolvedEntry<SiteDataSlot> | null {
+  return siteDataCache.snapshot();
 }
 
 function shapePublicSiteData(propertyData: unknown, roomTypesRaw: any[] | null): PublicSiteData {
@@ -252,13 +307,25 @@ function shapePublicSiteData(propertyData: unknown, roomTypesRaw: any[] | null):
   const normalizedRoomTypes = (roomTypesRaw ?? []).map((rt: any) => ({
     ...rt,
     description: publicRoomBlurb(rt.slug, rt.description),
+    amenities: Array.isArray(rt.amenities) ? omitPublicHotWaterAmenities(rt.amenities) : rt.amenities,
     rooms: undefined,
     total_physical_rooms: Array.isArray(rt.rooms) ? rt.rooms.length : 0,
   }));
 
+  // Dedupe by id first (a row must never render twice), then by slug/name
+  // below so two rows describing the same public room type collapse to one.
+  const seenIds = new Set<string>();
+  const uniqueById = normalizedRoomTypes.filter((rt: any) => {
+    const id = rt?.id == null ? "" : String(rt.id);
+    if (!id) return true;
+    if (seenIds.has(id)) return false;
+    seenIds.add(id);
+    return true;
+  });
+
   const roomTypesByKey = new Map<string, any>();
 
-  for (const rt of normalizedRoomTypes) {
+  for (const rt of uniqueById) {
     const key = String(rt.slug || rt.name || rt.id).trim().toLowerCase();
     const existing = roomTypesByKey.get(key);
     const existingRooms = Number(existing?.total_physical_rooms ?? 0);
@@ -339,6 +406,28 @@ export const getMediaAssetByName = createServerFn({ method: "GET" })
       .getPublicUrl((row as any).file_path).data.publicUrl;
     return { url };
   });
+
+/**
+ * Kirim invoice di request booking publik. Selalu mengembalikan status;
+ * tidak pernah melempar, supaya booking yang sudah tersimpan tidak gagal.
+ */
+async function sendPublicBookingInvoice(bookingId: string, label: string) {
+  try {
+    const request = getRequest();
+    const origin = request ? new URL(request.url).origin : undefined;
+    const { awaitInvoiceNotification } = await import("@/services/invoice-dispatch");
+    return await awaitInvoiceNotification({
+      supabase: supabaseAdmin,
+      bookingId,
+      origin,
+    });
+  } catch (notificationErr) {
+    const reason =
+      notificationErr instanceof Error ? notificationErr.message : String(notificationErr);
+    console.error(`[${label}] Notification error:`, notificationErr);
+    return { status: "failed" as const, reason };
+  }
+}
 
 export const submitPublicBooking = createServerFn({ method: "POST" })
   .inputValidator((d) =>
@@ -423,7 +512,8 @@ export const submitPublicBooking = createServerFn({ method: "POST" })
         special_requests: specialRequests,
         check_in_time: data.checkInTime || null,
         check_out_time: data.checkOutTime || null,
-        payment_method: data.paymentMethod || null,
+        // Bayar di tempat dinonaktifkan untuk booking baru: selalu transfer.
+        payment_method: "transfer",
         expires_at: computeBookingExpiryIso(),
       })
       .select("id, reference_code")
@@ -443,35 +533,21 @@ export const submitPublicBooking = createServerFn({ method: "POST" })
     );
     if (brErr) throw brErr;
 
-    // Try to generate and send the invoice PDF via WhatsApp
-    try {
-      const request = getRequest();
-      const origin = request ? new URL(request.url).origin : undefined;
-      void import("@/services/invoice-notification.service").then(({ generateAndSendInvoiceNotification }) =>
-        generateAndSendInvoiceNotification({
-          supabase: supabaseAdmin,
-          bookingId: booking.id,
-          origin,
-        })
-      ).catch((err) => {
-        console.error("[submitPublicBooking] Notification error:", err);
-      });
-    } catch (notificationErr) {
-      console.error("[submitPublicBooking] Notification trigger error:", notificationErr);
-    }
+    // Tunggu kirim invoice di request ini. Panggilan tanpa await terputus
+    // di Workers setelah response, jadi baris invoices tidak tertulis.
+    const invoice = await sendPublicBookingInvoice(booking.id, "submitPublicBooking");
 
-    // Notif manager — pakai waitUntil agar tetap jalan setelah response dikirim.
-    const { runDeferred } = await import("@/lib/cf-context");
-    runDeferred("submitPublicBooking.notifyNewBooking", async () => {
-      const { notifyNewBooking } = await import("@/services/manager-notifier.service");
-      await notifyNewBooking(supabaseAdmin, booking.id);
-    });
+    // Alert staf di request ini. waitUntil terputus di Workers. Timeout
+    // tidak membatalkan booking.
+    const { awaitNotifyNewBooking } = await import("@/services/manager-notifier.service");
+    await awaitNotifyNewBooking(supabaseAdmin, booking.id);
 
     return {
       id: booking.id,
       reference_code: booking.reference_code,
       total,
       nights,
+      invoice,
     };
   });
 
@@ -587,7 +663,8 @@ export const submitCartBooking = createServerFn({ method: "POST" })
         special_requests: finalSpecialRequests,
         check_in_time: data.checkInTime || null,
         check_out_time: data.checkOutTime || null,
-        payment_method: data.paymentMethod || null,
+        // Bayar di tempat dinonaktifkan untuk booking baru: selalu transfer.
+        payment_method: "transfer",
         expires_at: computeBookingExpiryIso(),
       })
       .select("id, reference_code")
@@ -603,28 +680,12 @@ export const submitCartBooking = createServerFn({ method: "POST" })
     );
     if (brErr) throw brErr;
 
-    try {
-      const request = getRequest();
-      const origin = request ? new URL(request.url).origin : undefined;
-      void import("@/services/invoice-notification.service").then(({ generateAndSendInvoiceNotification }) =>
-        generateAndSendInvoiceNotification({
-          supabase: supabaseAdmin,
-          bookingId: booking.id,
-          origin,
-        })
-      ).catch((err) => {
-        console.error("[submitCartBooking] Notification error:", err);
-      });
-    } catch (notificationErr) {
-      console.error("[submitCartBooking] Notification trigger error:", notificationErr);
-    }
+    const invoice = await sendPublicBookingInvoice(booking.id, "submitCartBooking");
 
-    // Notif manager — pakai waitUntil agar tetap jalan setelah response dikirim.
-    const { runDeferred: runDeferredCart } = await import("@/lib/cf-context");
-    runDeferredCart("submitCartBooking.notifyNewBooking", async () => {
-      const { notifyNewBooking } = await import("@/services/manager-notifier.service");
-      await notifyNewBooking(supabaseAdmin, booking.id);
-    });
+    // Alert staf di request ini. waitUntil terputus di Workers. Timeout
+    // tidak membatalkan booking.
+    const { awaitNotifyNewBooking: awaitCartStaffAlert } = await import("@/services/manager-notifier.service");
+    await awaitCartStaffAlert(supabaseAdmin, booking.id);
 
     return {
       id: booking.id,
@@ -632,6 +693,7 @@ export const submitCartBooking = createServerFn({ method: "POST" })
       total: grandTotal,
       nights,
       rooms: totalRooms,
+      invoice,
     };
   });
 
@@ -951,19 +1013,25 @@ export const getBookingInvoice = createServerFn({ method: "GET" })
  */
 export const getRoomTypeDetail = createServerFn({ method: "GET" })
   .inputValidator((d) => z.object({ slug: z.string().min(1).max(200) }).parse(d))
-  .handler(async ({ data }) => {
+  .handler(async ({ data }) => withTimeout((async () => {
     const fields =
-      "id, name, slug, description, base_rate, capacity, bed_type, floor_info, size_sqm, amenities, hero_image_url, images, seo_h1, seo_title, meta_description";
+      "id, name, slug, description, base_rate, capacity, bed_type, floor_info, size_sqm, amenities, hero_image_url, images, bedrooms, bathrooms, seo_h1, seo_title, meta_description";
     const sb = db(supabasePublic);
-    const [{ data: propertyRow }, { data: room }, { data: others }] = await Promise.all([
+    const [{ data: propertyRow }, roomResult, othersResult] = await Promise.all([
       db(supabaseAdmin)
         .from("properties")
         .select(PUBLIC_PROPERTY_FIELDS.join(", "))
         .limit(1)
         .maybeSingle(),
-      sb.from("room_types").select(fields).eq("slug", data.slug).maybeSingle(),
-      sb.from("room_types").select(fields).neq("slug", data.slug).order("base_rate"),
+      queryWithOptionalRoomLayout(fields, (columns) =>
+        selectColumns(sb.from("room_types"), columns).eq("slug", data.slug).maybeSingle(),
+      ),
+      queryWithOptionalRoomLayout(fields, (columns) =>
+        selectColumns(sb.from("room_types"), columns).neq("slug", data.slug).order("base_rate"),
+      ),
     ]);
+    const room = roomResult.data;
+    const others = othersResult.data;
 
     let roomCount = 0;
     if (room) {
@@ -974,9 +1042,31 @@ export const getRoomTypeDetail = createServerFn({ method: "GET" })
       roomCount = count ?? 0;
     }
 
-    const withPublicBlurb = <T extends { slug?: string | null; description?: string | null }>(row: T | null) =>
-      row ? { ...row, description: publicRoomBlurb(row.slug, row.description) } : null;
+    const withPublicBlurb = <T extends { slug?: string | null; description?: string | null; amenities?: string[] | null }>(
+      row: T | null,
+    ) =>
+      row
+        ? {
+            ...row,
+            description: publicRoomBlurb(row.slug, row.description),
+            amenities: Array.isArray(row.amenities) ? omitPublicHotWaterAmenities(row.amenities) : row.amenities,
+          }
+        : null;
     const property = toPublicSettings(propertyRow) as PublicProperty | null;
+    // Satu query tarif harian hari ini untuk kamar utama + "Kamar Lainnya".
+    const ratedRows = await attachTodayRates(
+      sb,
+      [room, ...((others ?? []) as any[])].filter(Boolean) as Array<{ id: string; base_rate?: number | null }>,
+    );
+    const ratedById = new Map(ratedRows.map((row) => [row.id, row]));
+    const withRate = <T,>(row: T | null): T | null => {
+      if (!row) return row;
+      const id = (row as { id?: string }).id;
+      const rated = id ? ratedById.get(id) : undefined;
+      return rated
+        ? { ...row, today_rate: rated.today_rate, standard_rate: rated.standard_rate, rate_date: rated.rate_date }
+        : row;
+    };
 
     return {
       property: property
@@ -990,11 +1080,11 @@ export const getRoomTypeDetail = createServerFn({ method: "GET" })
             ) as Json,
           }
         : property,
-      room: withPublicBlurb(room),
-      others: (others ?? []).map((row) => withPublicBlurb(row)),
+      room: withRate(withPublicBlurb(room)),
+      others: ((others ?? []) as any[]).map((row: any) => withRate(withPublicBlurb(row))),
       roomCount,
     };
-  });
+  })(), PUBLIC_FETCH_TIMEOUT_MS, "room-detail"));
 
 /* ------------------------------------------------------------------ */
 /* Room-type availability                                              */
@@ -1023,6 +1113,7 @@ export const checkRoomTypeAvailability = createServerFn({ method: "GET" })
         availability: {} as Record<string, boolean>,
         availableRooms: {} as Record<string, number>,
         rates: {} as Record<string, { base_rate: number; extrabed_rate: number }>,
+        stopSellDates: {} as Record<string, string[]>,
         debug: { rows: 0, error: null },
       };
     }
@@ -1056,6 +1147,7 @@ export const checkRoomTypeAvailability = createServerFn({ method: "GET" })
       .select("id, base_rate, extrabed_rate");
 
     const rates: Record<string, { base_rate: number; extrabed_rate: number }> = {};
+    const stopSellDates: Record<string, string[]> = {};
     if (rts && rts.length > 0) {
       const overrides = await getDailyRatesForRange(
         supabasePublic,
@@ -1090,6 +1182,19 @@ export const checkRoomTypeAvailability = createServerFn({ method: "GET" })
           base_rate: avgRate,
           extrabed_rate: avgExtraBed,
         };
+
+        // Stop-sell closes the room type for the stay regardless of stock.
+        const capped = capAvailabilityWithStopSell(
+          availableRooms[rt.id] ?? 0,
+          checkIn,
+          checkOut,
+          overrides.get(rt.id),
+        );
+        if (capped.stop_sell_dates.length > 0) {
+          availableRooms[rt.id] = 0;
+          availability[rt.id] = false;
+          stopSellDates[rt.id] = capped.stop_sell_dates;
+        }
       }
     }
 
@@ -1097,6 +1202,7 @@ export const checkRoomTypeAvailability = createServerFn({ method: "GET" })
       availability,
       availableRooms,
       rates,
+      stopSellDates,
       debug: { rows: (rows ?? []).length, error: error?.message ?? null },
     };
   });

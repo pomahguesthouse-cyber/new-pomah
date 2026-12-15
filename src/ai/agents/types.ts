@@ -101,7 +101,7 @@ export interface AgentContext {
    * tapi belum lengkap untuk memanggil `start_booking_details`. Diinject
    * dari `wa_booking_states.slots`.
    */
-  partialBooking?: { roomType?: string; adults?: number; children?: number };
+  partialBooking?: { roomType?: string; adults?: number; children?: number; childAges?: number[] };
   /**
    * Tamu memakai kata tunjuk ("yang ini bisa berapa orang ya") tanpa pernah
    * menyebut tipe kamar. Bila diisi, agent WAJIB mengkonfirmasi tipe kamar yang
@@ -155,15 +155,16 @@ export interface AgentContext {
    * Conversation register. "guest" (default) is the customer-facing
    * tone used when answering tamu via WhatsApp — sapa "Kak", empathetic,
    * full hospitality scripts. "managerial" overrides the tone for
-   * internal Telegram channels where the agent is talking to the property
+   * internal staff chats where the agent is talking to the property
    * manager/staff: concise, peer-to-peer, no apologies, operational vocab.
    *
-   * Set to "managerial" by Telegram entry points (per-agent bot router)
-   * AND by the WhatsApp autoreply when the sender's number matches an
+   * Set to "managerial" by the WhatsApp autoreply when the sender's number matches an
    * active property_managers row. Otherwise left unset so guest-facing
    * behavior is preserved.
    */
   mode?: "guest" | "managerial";
+  /** Role resmi dari property_managers; tidak diambil dari isi chat. */
+  managerRole?: "super_admin" | "booking_manager" | "viewer";
   /**
    * Contoh percakapan ideal yang sudah diretrieve dari
    * `chatbot_training_examples` untuk pesan tamu terkini. Agent wajib
@@ -231,7 +232,7 @@ export interface AgentDefinition {
    *
    * Bila agent mengimplementasikan pemisahan statis/dinamis di bawah, method
    * ini WAJIB mengembalikan gabungan keduanya — pemanggil yang tidak tahu soal
-   * pemisahan (AI Lab simulator, Telegram) tetap dapat prompt utuh.
+   * pemisahan (AI Lab simulator, jalur manajerial WhatsApp) tetap dapat prompt utuh.
    */
   buildSystemPrompt(ctx: AgentContext): string;
   /**
@@ -265,8 +266,7 @@ export interface AgentRunResult {
  * what to do, instead of inferring from a nullable reply:
  *   - "reply": a reply was produced — send it.
  *   - "noop":  intentionally stay silent — send nothing, do NOT retry.
- *              (Reserved: no producer wired yet. Add when a real silence case
- *              exists, e.g. mid-conversation human takeover.)
+ *              Dipakai saat loop kapasitas sudah diserahkan ke staf.
  *   - "error": the run failed — retryable by the webhook.
  */
 export type OrchestrationStatus = "reply" | "noop" | "error";
@@ -286,6 +286,14 @@ export interface MultiAgentResult {
   trainingExampleIds?:   string[];
   /** LLM retry events that occurred during this orchestration run */
   retries?: Array<{ attempt: number; reason: string; latency_ms: number }>;
+  /** Hasil kirim foto/brosur di turn ini. Klaim tamu harus cocok dengan ini. */
+  mediaDelivery?: {
+    brochureSent: boolean;
+    photoRoomsSent: string[];
+    photoRoomsFailed: string[];
+    anyMediaFailed: boolean;
+    genericPhotoSent: boolean;
+  };
   /** Tool yang stuck loop (mis. terus return need_dates). Sinyal untuk
    *  super admin alert — bukan untuk ditampilkan ke tamu. */
   loopAlert?: {

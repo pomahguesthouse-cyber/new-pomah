@@ -2,8 +2,13 @@ import { createFileRoute } from "@tanstack/react-router";
 
 
 // Endpoint health check ringan: verifikasi koneksi Supabase, ekstensi pgvector,
-// dan model embedding via Lovable AI Gateway. Dipakai webhook untuk pre-flight check
-// sebelum memproses pesan. Tidak menulis data, tidak mengembalikan PII.
+// dan model embedding via Lovable AI Gateway. Tidak menulis data, tidak
+// mengembalikan PII.
+//
+// Hemat kredit: endpoint ini publik, jadi pemanggilan embedding (berbayar) TIDAK
+// dijalankan secara default — hanya dengan `?deep=1`, dan hasilnya di-cache
+// EMBEDDING_CHECK_TTL_MS per isolate. Uptime monitor / bot yang memukul URL ini
+// berkali-kali tidak lagi menghabiskan kredit AI.
 
 type CheckStatus = "ok" | "fail" | "skipped";
 
@@ -53,32 +58,61 @@ async function checkSupabase(): Promise<CheckResult> {
 }
 
 
+function pgvectorRpcMissing(message: string): boolean {
+  return /has_pgvector_extension|PGRST202|could not find the function|schema cache/i.test(message);
+}
+
 async function checkPgvector(): Promise<CheckResult> {
+  const started = Date.now();
   try {
     const { supabaseAdmin } = await import(
       "@/integrations/supabase/client.server"
     );
-    const { value, ms } = await timed(async () => {
-      const { data, error } = await supabaseAdmin.rpc("has_pgvector_extension");
-      if (error) throw new Error(error.message);
-      return data as boolean | null;
-    });
-    if (value !== true) {
-      return {
-        status: "fail",
-        latencyMs: ms,
-        detail: "pgvector extension not installed",
-      };
+    const rpc = await supabaseAdmin.rpc("has_pgvector_extension");
+    const latencyMs = Date.now() - started;
+    if (!rpc.error) {
+      if (rpc.data === true) return { status: "ok", latencyMs };
+      return { status: "fail", latencyMs, detail: "pgvector extension not installed" };
     }
-    return { status: "ok", latencyMs: ms };
+
+    const rpcMessage = rpc.error.message ?? "";
+    if (!pgvectorRpcMissing(rpcMessage)) {
+      return { status: "fail", latencyMs, detail: rpcMessage };
+    }
+
+    // Fungsi belum terpasang (migrasi belum dijalankan). Kolom vector hanya
+    // terbaca kalau ekstensi pgvector ada, jadi health check tidak berhenti di status skipped.
+    const probe = await supabaseAdmin
+      .from("sop_chunks")
+      .select("embedding", { head: true, count: "exact" })
+      .limit(1);
+    const probedMs = Date.now() - started;
+    if (!probe.error) {
+      return { status: "ok", latencyMs: probedMs, detail: "pgvector column readable" };
+    }
+    return { status: "fail", latencyMs: probedMs, detail: probe.error.message };
   } catch (e) {
-    // Fallback: jika RPC belum ada, kembalikan skipped agar tidak memblokir webhook.
-    const msg = e instanceof Error ? e.message : String(e);
-    if (msg.includes("has_pgvector_extension")) {
-      return { status: "skipped", latencyMs: 0, detail: "RPC missing" };
-    }
-    return { status: "fail", latencyMs: 0, detail: msg };
+    return {
+      status: "fail",
+      latencyMs: Date.now() - started,
+      detail: e instanceof Error ? e.message : String(e),
+    };
   }
+}
+
+export const EMBEDDING_CHECK_TTL_MS = 10 * 60 * 1000;
+let embeddingCache: { at: number; result: CheckResult } | null = null;
+
+async function checkEmbeddingCached(deep: boolean): Promise<CheckResult> {
+  if (!deep) {
+    return { status: "skipped", latencyMs: 0, detail: "pakai ?deep=1 untuk cek embedding" };
+  }
+  if (embeddingCache && Date.now() - embeddingCache.at < EMBEDDING_CHECK_TTL_MS) {
+    return { ...embeddingCache.result, detail: `${embeddingCache.result.detail ?? ""} (cached)`.trim() };
+  }
+  const result = await checkEmbedding();
+  embeddingCache = { at: Date.now(), result };
+  return result;
 }
 
 async function checkEmbedding(): Promise<CheckResult> {
@@ -123,16 +157,17 @@ async function checkEmbedding(): Promise<CheckResult> {
 export const Route = createFileRoute("/api/public/health-check")({
   server: {
     handlers: {
-      GET: async () => {
+      GET: async ({ request }) => {
+        const deep = new URL(request.url).searchParams.get("deep") === "1";
         const [supabase, pgvector, embedding] = await Promise.all([
           checkSupabase(),
           checkPgvector(),
-          checkEmbedding(),
+          checkEmbeddingCached(deep),
         ]);
 
         const ok =
           supabase.status === "ok" &&
-          embedding.status === "ok" &&
+          embedding.status !== "fail" &&
           pgvector.status !== "fail";
 
         const body: HealthResponse = {

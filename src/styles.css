@@ -212,6 +212,156 @@
 }
 
 /*
+ * Safe areas (status bar, display cutout, gesture bar).
+ *
+ * --safe-* is the larger of the browser env() inset and the value Capacitor
+ * SystemBars writes as --safe-area-inset-* (WindowInsetsCompat system bars +
+ * display cutout). On a desktop browser both are 0, so these rules add nothing.
+ * On Android WebView < 140, SystemBars pads the WebView itself and injects 0,
+ * so this CSS does not pad a second time.
+ *
+ * The toolbar stays 3.5rem below the inset, so its centered icons keep about
+ * 12px of air under the status bar. When the inset is 0 the bar is exactly
+ * 3.5rem, the same as the previous h-14 header.
+ */
+:root {
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+}
+
+.admin-topbar {
+  box-sizing: border-box;
+  height: auto;
+  min-height: calc(3.5rem + var(--safe-top));
+  padding-top: max(var(--safe-top), 0px);
+  padding-left: max(0.75rem, var(--safe-left));
+  padding-right: max(0.75rem, var(--safe-right));
+}
+@media (min-width: 768px) {
+  .admin-topbar {
+    padding-left: max(1rem, var(--safe-left));
+    padding-right: max(1rem, var(--safe-right));
+  }
+}
+
+.safe-page-header {
+  padding-top: max(0.5rem, var(--safe-top));
+}
+
+.admin-shell-main {
+  padding-bottom: var(--safe-bottom);
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+@media (max-width: 767px) {
+  .admin-shell-main {
+    padding-bottom: calc(4rem + var(--safe-bottom));
+  }
+}
+
+.admin-mobile-nav {
+  padding-bottom: var(--safe-bottom);
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+/* Public site: fixed/sticky headers and the mobile booking bar.
+   Insets are 0 on desktop, so the existing py/px inside these bars is unchanged. */
+.safe-area-top {
+  padding-top: var(--safe-top);
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+@media (max-width: 767px) {
+  .safe-bottom-bar {
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+  }
+  .safe-bottom-bar > .safe-bottom-bar-card {
+    padding-bottom: max(0.5rem, var(--safe-bottom));
+  }
+}
+
+/* Full-height side sheets (mobile sidebar, AI Lab). p-0 sheets keep 0 padding
+   when insets are 0. Default p-6 sheets grow only when the inset exceeds 1.5rem. */
+[data-sheet-side="left"][class~="p-0"],
+[data-sheet-side="right"][class~="p-0"],
+[data-sheet-side="top"][class~="p-0"] {
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+}
+[data-sheet-side="left"][class~="p-0"] {
+  padding-left: var(--safe-left);
+}
+[data-sheet-side="right"][class~="p-0"] {
+  padding-right: var(--safe-right);
+}
+[data-sheet-side="bottom"]:not([class~="p-0"]) {
+  padding-bottom: max(1.5rem, var(--safe-bottom));
+  padding-left: max(1.5rem, var(--safe-left));
+  padding-right: max(1.5rem, var(--safe-right));
+}
+[data-sheet-side="left"]:not([class~="p-0"]),
+[data-sheet-side="right"]:not([class~="p-0"]) {
+  padding-top: max(1.5rem, var(--safe-top));
+  padding-bottom: max(1.5rem, var(--safe-bottom));
+}
+[data-sheet-side="left"]:not([class~="p-0"]) {
+  padding-left: max(1.5rem, var(--safe-left));
+}
+[data-sheet-side="right"]:not([class~="p-0"]) {
+  padding-right: max(1.5rem, var(--safe-right));
+}
+[data-sheet-side="top"]:not([class~="p-0"]) {
+  padding-top: max(1.5rem, var(--safe-top));
+  padding-left: max(1.5rem, var(--safe-left));
+  padding-right: max(1.5rem, var(--safe-right));
+}
+
+/* Desktop sidebar is pinned to the screen edge (Fold inner cutout). */
+@media (min-width: 768px) {
+  [data-side="left"] [data-sidebar="sidebar"]:not([data-mobile="true"]) {
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+    padding-left: var(--safe-left);
+  }
+  [data-side="right"] [data-sidebar="sidebar"]:not([data-mobile="true"]) {
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+    padding-right: var(--safe-right);
+  }
+}
+
+@media (max-width: 639px) {
+  .safe-bottom-sheet {
+    left: var(--safe-left);
+    right: var(--safe-right);
+    width: auto;
+    max-width: none;
+  }
+}
+
+[data-sonner-toaster][data-y-position="top"] {
+  top: calc(var(--safe-top) + 16px) !important;
+}
+[data-sonner-toaster][data-y-position="bottom"] {
+  bottom: calc(var(--safe-bottom) + 16px) !important;
+}
+[data-sonner-toaster][data-x-position="right"] {
+  right: calc(var(--safe-right) + 16px) !important;
+}
+[data-sonner-toaster][data-x-position="left"] {
+  left: calc(var(--safe-left) + 16px) !important;
+}
+@media (max-width: 767px) {
+  body:has(.admin-mobile-nav) [data-sonner-toaster][data-y-position="bottom"] {
+    bottom: calc(4rem + var(--safe-bottom) + 12px) !important;
+  }
+}
+
+/*
  * AI Lab is a bare admin route with a large React Flow canvas. In local dev,
  * React Flow and dev wrappers can make the browser hide or trap page scrolling.
  * Keep the document scrollable whenever this route is mounted.
@@ -221,4 +371,125 @@ body:has(.ai-lab-react-flow) {
   min-height: 100%;
   overflow-y: auto !important;
   overflow-x: hidden;
+}
+
+/*
+ * Chat WhatsApp admin (HP / layar lipat): atribut dipasang oleh
+ * useKeyboardOpen() hanya selama halaman chat aktif di bawah lg.
+ * - Tinggi layar = area yang terlihat (--wa-vh), jadi kolom balasan menempel di
+ *   atas keyboard.
+ * - Saat keyboard terbuka bottom nav disembunyikan dan ruang cadangannya dilepas.
+ */
+@media (max-width: 1023px) {
+  html[data-wa-chat="true"] .admin-theme {
+    height: var(--wa-vh, 100dvh);
+    min-height: 0;
+    max-height: var(--wa-vh, 100dvh);
+    overflow: hidden;
+  }
+}
+@media (max-width: 767px) {
+  html[data-kb-open="true"] nav[aria-label="Admin"] {
+    display: none;
+  }
+  html[data-kb-open="true"] .admin-theme main main {
+    padding-bottom: var(--safe-bottom) !important;
+  }
+}
+
+/*
+ * Android app (Capacitor WebView) only. The runtime adds .native-app to <html>
+ * when window.androidBridge exists, so the website and desktop are unchanged.
+ * - touch-action: manipulation drops the double-tap-zoom wait on controls.
+ * - backdrop-filter re-blurs on every scroll frame in a WebView; the top bar and
+ *   bottom nav already have a near-opaque background, so use it as-is.
+ * - Sheets/dialogs open in ~200ms instead of 500ms (sidebar "More" drawer).
+ */
+html.native-app a,
+html.native-app button,
+html.native-app [role="button"],
+html.native-app [role="tab"],
+html.native-app [role="menuitem"],
+html.native-app summary,
+html.native-app label,
+html.native-app select,
+html.native-app input,
+html.native-app textarea {
+  touch-action: manipulation;
+}
+html.native-app .backdrop-blur-md,
+html.native-app .backdrop-blur-sm,
+html.native-app .backdrop-blur {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* No WebView overscroll glow/bounce; pull-to-refresh is handled in native-admin.ts. */
+html.native-app,
+html.native-app body {
+  overscroll-behavior-y: none;
+}
+html.native-app .admin-mobile-nav,
+html.native-app .admin-topbar {
+  background-color: var(--background);
+}
+html.native-app [data-state="open"].animate-in {
+  animation-duration: 200ms;
+  transition-duration: 200ms;
+}
+html.native-app [data-state="closed"].animate-out {
+  animation-duration: 150ms;
+  transition-duration: 150ms;
+}
+
+/*
+ * Cover screen Samsung Z Fold is about 320–344px wide. Sonner's default
+ * toast is 356px, anchored to the right, with the action beside the text,
+ * so "Kirim Invoice" overflows. On narrow screens the toaster fits the
+ * viewport and the action drops onto its own full-width row. Wide screens
+ * keep Sonner's default size and placement.
+ */
+@media (max-width: 420px) {
+  [data-sonner-toaster] {
+    --width: calc(100vw - 1rem - var(--safe-left) - var(--safe-right));
+    --offset-right: calc(0.5rem + var(--safe-right));
+    --offset-left: calc(0.5rem + var(--safe-left));
+    left: calc(0.5rem + var(--safe-left)) !important;
+    right: auto !important;
+    width: calc(100vw - 1rem - var(--safe-left) - var(--safe-right)) !important;
+    max-width: calc(100vw - 1rem - var(--safe-left) - var(--safe-right));
+    transform: none !important;
+  }
+  [data-sonner-toast][data-styled="true"] {
+    width: 100% !important;
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  [data-sonner-toast][data-styled="true"] [data-content] {
+    flex: 1 1 calc(100% - 1.75rem);
+    min-width: 0;
+  }
+  [data-sonner-toast][data-styled="true"] [data-title],
+  [data-sonner-toast][data-styled="true"] [data-description] {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  [data-sonner-toast][data-styled="true"] [data-button] {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    margin-top: 0.5rem;
+    flex: 1 1 100%;
+    flex-shrink: 1;
+    width: 100%;
+    height: auto;
+    min-height: 2.25rem;
+    justify-content: center;
+    white-space: normal;
+    text-align: center;
+  }
+}
+
+/* Page Builder chrome on touch (Fold cover, Fold inner, Android WebView). */
+.pb-tap button:not([role="switch"]) {
+  min-height: 2.5rem;
+  min-width: 2.5rem;
 }

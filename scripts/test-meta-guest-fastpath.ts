@@ -1,6 +1,6 @@
 /**
- * Fast-path foto/brosur, konversi WebP sebelum kirim Meta, ambang quick-ack
- * (hanya setelah jawaban belum siap ~3 dtk), dan gerbang poll Evolution.
+ * Fast-path foto/brosur, konversi WebP sebelum kirim Meta, dan ambang quick-ack
+ * (hanya setelah jawaban belum siap ~3 dtk).
  *
  * Tidak mengirim WhatsApp. Urutan ack vs balasan diuji di
  * `scripts/test-quick-ack.ts` dengan timer palsu.
@@ -14,14 +14,19 @@ import {
   shouldArmQuickAck,
 } from "../src/services/wa-autoreply/runtime-policy";
 import {
+  MEDIA_FAST_PATH_ALREADY_SENT_REPLY,
+  MEDIA_FAST_PATH_BROCHURE_ALREADY_SENT_REPLY,
   MEDIA_FAST_PATH_BROCHURE_REPLY,
+  MEDIA_FAST_PATH_PHOTO_BROCHURE_REPLY,
   MEDIA_FAST_PATH_PHOTO_REPLY,
   matchGalleryRoom,
   planMediaFastPath,
   roomsForPhotoPlan,
   type GalleryRoom,
 } from "../src/services/wa-autoreply/media-fast-path";
-import { evolutionInboxPollDecision } from "../src/services/evolution-inbox-gate";
+import { isMediaRequest, isViewRoomRequest } from "../src/services/wa-autoreply/message-parsers";
+import { classifyIntent } from "../src/ai/router/intent-classifier";
+import { isBrochureRequest } from "../src/services/reply-postprocess";
 import {
   BROCHURE_CAPTION,
   MEDIA_DEDUP_WINDOW_MS,
@@ -78,24 +83,27 @@ assert.equal(isQuickAckSuppressedMessage("minta foto dong"), false);
 
 // ─── Gerbang foto / brosur ───────────────────────────────────────────────────
 
+// Permintaan foto → brosur PDF (dokumen); foto per kamar hanya cadangan.
 const photo = planMediaFastPath(inbound("minta foto dong"), rooms);
-assert.equal(photo?.kind, "room_photos");
-if (photo?.kind === "room_photos") {
-  assert.equal(photo.roomType, null);
-  assert.equal(photo.maxPhotos, 1);
-  assert.equal(photo.reply, MEDIA_FAST_PATH_PHOTO_REPLY);
-  const selected = roomsForPhotoPlan(rooms, photo);
+assert.equal(photo?.kind, "brochure");
+if (photo?.kind === "brochure") {
+  assert.equal(photo.reply, MEDIA_FAST_PATH_PHOTO_BROCHURE_REPLY);
+  const fb = photo.photoFallback;
+  assert.ok(fb, "foto per kamar tetap jadi cadangan");
+  assert.equal(fb?.roomType, null);
+  assert.equal(fb?.maxPhotos, 1);
+  assert.equal(fb?.reply, MEDIA_FAST_PATH_PHOTO_REPLY);
   assert.deepEqual(
-    selected.map((r) => r.name),
+    roomsForPhotoPlan(rooms, fb!).map((r) => r.name),
     ["Deluxe", "Family Suite", "Junior Suite"],
   );
 }
 
 const deluxe = planMediaFastPath(inbound("kirim gambar kamar deluxe"), rooms);
-assert.equal(deluxe?.kind, "room_photos");
-if (deluxe?.kind === "room_photos") {
-  assert.equal(deluxe.roomType, "Deluxe");
-  assert.equal(deluxe.maxPhotos, 3);
+assert.equal(deluxe?.kind, "brochure");
+if (deluxe?.kind === "brochure") {
+  assert.equal(deluxe.photoFallback?.roomType, "Deluxe");
+  assert.equal(deluxe.photoFallback?.maxPhotos, 3);
 }
 
 assert.equal(matchGalleryRoom("foto family suite kak", rooms)?.name, "Family Suite");
@@ -106,10 +114,79 @@ assert.equal(
   brochure && brochure.kind === "brochure" ? brochure.reply : "",
   MEDIA_FAST_PATH_BROCHURE_REPLY,
 );
+assert.equal(brochure?.kind === "brochure" ? brochure.photoFallback : "x", null);
 
 const both = planMediaFastPath(inbound("minta pricelist beserta gambar kamarnya"), rooms);
-assert.equal(both?.kind, "room_photos");
-if (both?.kind === "room_photos") assert.equal(both.alsoBrochure, true);
+assert.equal(both?.kind, "brochure");
+if (both?.kind === "brochure") assert.equal(both.reply, MEDIA_FAST_PATH_BROCHURE_REPLY);
+
+// "Mau lihat kamar" / "boleh lihat kamarnya" (tanpa kata foto) → brosur PDF juga,
+// dengan balasan ramah yang sama seperti permintaan foto.
+for (const phrase of [
+  "mau lihat kamar",
+  "boleh lihat kamarnya",
+  "boleh lihat kamarnya kak?",
+  "Kak mau liat kamarnya dong",
+  "boleh dilihat kamarnya?",
+  "Selamat sore, mau lihat kamar nya boleh?",
+  // Insiden 1 Okt 2026: awalan "me-" membuat pola lama gagal → bot hanya menjawab deskripsi kamar.
+  "apakah saya boleh melihat kamarnya kak?",
+  "pengen lihat kamar",
+  "pengen melihat kamarnya",
+  "lihat kamar dong",
+  "mau liat kamar",
+  "kak bisa saya lihat kamarnya?",
+  "boleh saya lihat-lihat kamarnya dulu?",
+  "ingin melihat kamar grand deluxe",
+  "boleh lihat kamar yang deluxe?",
+  "show me the room",
+]) {
+  const view = planMediaFastPath(inbound(phrase), rooms);
+  assert.equal(view?.kind, "brochure", `"${phrase}" harus dijawab brosur PDF`);
+  if (view?.kind === "brochure") {
+    assert.equal(view.reply, MEDIA_FAST_PATH_PHOTO_BROCHURE_REPLY, `"${phrase}" memakai balasan ramah`);
+    assert.equal(view.photoFallback, null, "tanpa kata foto → tidak ada cadangan foto per kamar");
+  }
+}
+// Kunjungan langsung bukan permintaan media.
+assert.equal(planMediaFastPath(inbound("mau lihat kamar langsung"), rooms), null);
+assert.equal(planMediaFastPath(inbound("mau datang survei lihat kamar"), rooms), null);
+assert.equal(isViewRoomRequest("boleh lihat kamar mandinya?"), false, "kamar mandi bukan permintaan media");
+assert.equal(isMediaRequest("apakah saya boleh melihat kamarnya kak?"), true, "router/orchestrator ikut mengenali");
+// Pesan sudah dijawab sebelumnya: hanya burst inbound terakhir yang dihitung (alur insiden 1 Okt 2026).
+assert.equal(
+  planMediaFastPath(
+    [
+      { direction: "in", body: "kalau grand deluxe brp ya kak?" },
+      { direction: "out", body: "Grand Deluxe harganya Rp300.000/malam, Kak." },
+      { direction: "in", body: "apakah saya boleh melihat kamarnya kak?" },
+    ],
+    rooms,
+  )?.kind,
+  "brochure",
+);
+// Campuran dengan harga/tanggal tetap ke Front Office (LLM) — tool media + lampiran brosur tetap aktif di sana.
+assert.equal(planMediaFastPath(inbound("boleh lihat kamarnya, harganya berapa?"), rooms), null);
+assert.equal(isBrochureRequest("apakah saya boleh melihat kamarnya kak?"), true);
+// Teks > 280 karakter tidak masuk fast-path (dibiarkan ke LLM).
+assert.equal(planMediaFastPath(inbound("mau lihat kamar " + "x".repeat(300)), rooms), null);
+
+// Nada balasan: hangat (sapaan "Kak", tanpa huruf kapital teriak / tanda seru berulang / teguran).
+for (const reply of [
+  MEDIA_FAST_PATH_PHOTO_REPLY,
+  MEDIA_FAST_PATH_ALREADY_SENT_REPLY,
+  MEDIA_FAST_PATH_BROCHURE_REPLY,
+  MEDIA_FAST_PATH_PHOTO_BROCHURE_REPLY,
+  MEDIA_FAST_PATH_BROCHURE_ALREADY_SENT_REPLY,
+]) {
+  assert.ok(reply.includes("Kak"), `sapaan Kak: ${reply}`);
+  assert.ok(!/[A-Z]{4,}/.test(reply), `tanpa huruf kapital teriak: ${reply}`);
+  assert.ok(!/[!?]{2,}/.test(reply), `tanpa tanda seru/tanya berulang: ${reply}`);
+  assert.ok(!/\b(jangan|dilarang|tidak boleh|harus)\b/i.test(reply), `tanpa teguran: ${reply}`);
+  assert.ok(!/https?:\/\//i.test(reply), `tanpa URL di teks: ${reply}`);
+}
+assert.match(MEDIA_FAST_PATH_PHOTO_BROCHURE_REPLY, /Dengan senang hati, Kak/);
+assert.match(MEDIA_FAST_PATH_PHOTO_BROCHURE_REPLY, /lengkap dengan foto tiap tipe kamar/);
 
 assert.equal(planMediaFastPath(inbound("harganya berapa ya ka"), rooms), null);
 assert.equal(
@@ -135,15 +212,18 @@ assert.equal(
   ),
   null,
 );
+const ambiguous = planMediaFastPath(inbound("foto suite"), rooms);
+assert.equal(ambiguous?.kind, "brochure", "brosur mencakup semua tipe kamar");
 assert.equal(
-  planMediaFastPath(inbound("foto suite"), rooms),
+  ambiguous?.kind === "brochure" ? ambiguous.photoFallback : "x",
   null,
-  "suite ambigu tidak boleh menebak",
+  "suite ambigu tidak boleh menebak foto cadangan",
 );
-assert.equal(
-  planMediaFastPath(inbound("minta foto"), [{ name: "Single", hero_image_url: null, images: [] }]),
-  null,
-);
+const noGallery = planMediaFastPath(inbound("minta foto"), [
+  { name: "Single", hero_image_url: null, images: [] },
+]);
+assert.equal(noGallery?.kind, "brochure");
+assert.equal(noGallery?.kind === "brochure" ? noGallery.photoFallback : "x", null);
 
 assert.equal(roomPhotoCaption("Deluxe"), "Foto kamar *Deluxe* 📸");
 assert.equal(MEDIA_DEDUP_WINDOW_MS, 30 * 60_000);
@@ -255,43 +335,56 @@ const metaSource = fs.readFileSync("src/services/whatsapp-meta.service.ts", "utf
 assert.ok(metaSource.includes("prepareMetaImageForSend"));
 assert.ok(metaSource.includes("131053"));
 
-// ─── Evolution poll tidak menyentuh tamu Meta ────────────────────────────────
+const brochurePhrases = [
+  "boleh difotokan kak?",
+  "difotoin dong",
+  "fotoin kamarnya kak",
+  "kirim foto",
+  "lihat kamarnya",
+  "boleh liat kamarnya",
+  "ada brosur?",
+  "minta poto",
+  "bisa difoto kamarnya",
+  "pap kamarnya kak",
+  "ada gambar kamar?",
+  "foto2 kamar",
+];
+for (const phrase of brochurePhrases) {
+  const plan = planMediaFastPath(inbound(phrase), rooms);
+  assert.equal(plan?.kind, "brochure", `"${phrase}" harus mengirim brosur`);
+  assert.equal(isMediaRequest(phrase), true, `"${phrase}" adalah permintaan media`);
+  assert.equal(isBrochureRequest(phrase), true, `"${phrase}" menempelkan brosur`);
+}
+
+for (const phrase of ["kenapa single gak ada di brosur?", "boleh foto-foto di area taman?"]) {
+  assert.equal(planMediaFastPath(inbound(phrase), rooms), null, `"${phrase}" bukan fast-path brosur`);
+  assert.equal(isMediaRequest(phrase), false, `"${phrase}" tidak boleh jadi media_request`);
+  assert.equal(isBrochureRequest(phrase), false, `"${phrase}" tidak menempelkan brosur`);
+}
+
+const deluxePhotos = planMediaFastPath(inbound("ada fotonya ga"), rooms, {
+  roomType: "Deluxe",
+  brochureAlreadySent: true,
+});
+assert.equal(deluxePhotos?.kind, "room_photos");
+if (deluxePhotos?.kind === "room_photos") {
+  assert.equal(deluxePhotos.roomType, "Deluxe");
+}
 
 assert.equal(
-  evolutionInboxPollDecision({
-    LOVABLE_API_KEY: "lov",
-    WHATSAPP_API_KEY: "wa",
-  }).run,
-  false,
+  planMediaFastPath(inbound("minta fotonya, sama harganya berapa"), rooms),
+  null,
+  "foto + harga ditangani AI, bukan fast-path brosur saja",
 );
-assert.match(
-  evolutionInboxPollDecision({ LOVABLE_API_KEY: "lov", WHATSAPP_API_KEY: "wa" }).reason,
-  /Meta/,
-);
-assert.equal(
-  evolutionInboxPollDecision({
-    LOVABLE_API_KEY: "lov",
-    WHATSAPP_API_KEY: "wa",
-    EVOLUTION_INBOX_POLL_ENABLED: "true",
-  }).run,
-  true,
-  "flag eksplisit menghidupkan poll internal",
-);
-assert.equal(
-  evolutionInboxPollDecision({
-    LOVABLE_API_KEY: "lov",
-    WHATSAPP_API_KEY: "wa",
-    WA_PRIMARY_GUEST_CHANNEL: "evolution",
-  }).run,
-  true,
-);
-assert.equal(evolutionInboxPollDecision({}).run, true);
-assert.equal(evolutionInboxPollDecision({ EVOLUTION_INBOX_POLL_ENABLED: "false" }).run, false);
+assert.equal(isMediaRequest("minta fotonya, sama harganya berapa"), true);
 
-const pollSource = fs.readFileSync("src/services/evolution-inbox-poll.service.ts", "utf8");
-assert.ok(pollSource.includes("evolutionInboxPollDecision"));
-assert.ok(!pollSource.includes("delete from"), "kode Evolution tidak dihapus");
+const affixed = await classifyIntent("boleh difotokan kak?");
+assert.equal(affixed.category, "media_request");
+const brochureWhy = await classifyIntent("kenapa single gak ada di brosur?");
+assert.notEqual(brochureWhy.category, "media_request");
+const ownPhoto = await classifyIntent("boleh foto-foto di area taman?");
+assert.notEqual(ownPhoto.category, "media_request");
 
 console.log(
-  "✓ meta guest fast-path: ack waits 3s, photo gate, webp remap, evolution poll gated",
+  "✓ meta guest fast-path: ack waits 3s, photo gate, webp remap",
 );

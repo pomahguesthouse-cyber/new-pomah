@@ -1,17 +1,39 @@
 import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin, supabasePublic } from "@/integrations/supabase/client.server";
+import {
+  parseSourceBadges,
+  parseStoredReviews,
+  sortNewestFirst,
+  sortReviewsNewestFirst,
+  type ReviewSource,
+  type SourceBadge,
+} from "@/public/lib/review-display";
+import {
+  createResolvedCache,
+  loadResolved,
+  PUBLIC_FETCH_TIMEOUT_MS,
+  type ResolvedEntry,
+} from "@/public/lib/resolved-data-cache";
 
 export interface GoogleReview {
   author: string;
   text: string;
   rating: number;
+  /** Sumber ulasan; data lama tanpa sumber dianggap Google. */
+  source?: ReviewSource;
+  date?: string | null;
 }
 
 export interface GoogleReviewsResult {
+  /** Rating & jumlah ulasan Google saja (dipakai JSON-LD). */
   rating: number | null;
   total: number | null;
   reviews: GoogleReview[];
   status: string;
+  /** Tanggal angka Google terakhir dicek (ISO), bila diisi admin. */
+  checkedAt?: string | null;
+  /** Badge rating situs lain (Booking.com, Trip.com). */
+  sourceBadges?: SourceBadge[];
 }
 
 const empty = (status: string): GoogleReviewsResult => ({
@@ -19,30 +41,53 @@ const empty = (status: string): GoogleReviewsResult => ({
   total: null,
   reviews: [],
   status,
+  checkedAt: null,
+  sourceBadges: [],
 });
 
 const REVIEWS_OK_TTL_MS = 10 * 60_000;
 const REVIEWS_ERROR_TTL_MS = 30_000;
-let reviewsCache: { at: number; ttl: number; value: GoogleReviewsResult } | null = null;
-let reviewsPending: Promise<GoogleReviewsResult> | null = null;
 
-async function loadGoogleReviews(): Promise<GoogleReviewsResult> {
-  const now = Date.now();
-  if (reviewsCache && now - reviewsCache.at < reviewsCache.ttl) return reviewsCache.value;
-  if (reviewsPending) return reviewsPending;
-  reviewsPending = fetchGoogleReviews()
-    .then((value) => {
-      reviewsCache = {
-        at: Date.now(),
-        ttl: value.status === "OK" ? REVIEWS_OK_TTL_MS : REVIEWS_ERROR_TTL_MS,
-        value,
+type ReviewsSlot = { ttl: number; result: GoogleReviewsResult };
+
+const reviewsCache = createResolvedCache<ReviewsSlot>("google-reviews");
+
+export type GoogleReviewsLoadOptions = {
+  fetcher?: () => Promise<GoogleReviewsResult>;
+  timeoutMs?: number;
+  now?: number;
+};
+
+async function loadGoogleReviews(options?: GoogleReviewsLoadOptions): Promise<GoogleReviewsResult> {
+  const slot = await loadResolved({
+    cache: reviewsCache,
+    ttlMs: REVIEWS_OK_TTL_MS,
+    timeoutMs: options?.timeoutMs ?? PUBLIC_FETCH_TIMEOUT_MS,
+    now: options?.now,
+    label: "google-reviews",
+    fallback: { ttl: REVIEWS_ERROR_TTL_MS, result: empty("TIMEOUT") },
+    isFresh: (entry, now) => now - entry.at < entry.value.ttl,
+    fetcher: async () => {
+      const result = await (options?.fetcher ?? fetchGoogleReviews)();
+      return {
+        ttl: result.status === "OK" ? REVIEWS_OK_TTL_MS : REVIEWS_ERROR_TTL_MS,
+        result,
       };
-      return value;
-    })
-    .finally(() => {
-      reviewsPending = null;
-    });
-  return reviewsPending;
+    },
+  });
+  return slot.result;
+}
+
+export function loadGoogleReviewsForTests(options: GoogleReviewsLoadOptions): Promise<GoogleReviewsResult> {
+  return loadGoogleReviews(options);
+}
+
+export function resetGoogleReviewsCacheForTests(): void {
+  reviewsCache.reset();
+}
+
+export function readGoogleReviewsCacheForTests(): ResolvedEntry<ReviewsSlot> | null {
+  return reviewsCache.snapshot();
 }
 
 export const getGoogleReviews = createServerFn({ method: "GET" }).handler(async () => loadGoogleReviews());
@@ -77,23 +122,13 @@ async function fetchGoogleReviews(): Promise<GoogleReviewsResult> {
 
   const customRating = row.custom_google_rating !== null && row.custom_google_rating !== undefined ? Number(row.custom_google_rating) : null;
   const customTotal = row.custom_google_reviews_total !== null && row.custom_google_reviews_total !== undefined ? Number(row.custom_google_reviews_total) : null;
-  let customReviews: GoogleReview[] = [];
-  if (row.custom_google_reviews_json) {
-    try {
-      const parsed = typeof row.custom_google_reviews_json === "string"
-        ? JSON.parse(row.custom_google_reviews_json)
-        : row.custom_google_reviews_json;
-      if (Array.isArray(parsed)) {
-        customReviews = parsed.map((item: any) => ({
-          author: String(item.author || item.author_name || "Tamu"),
-          text: String(item.text || ""),
-          rating: Number(item.rating ?? 5),
-        }));
-      }
-    } catch (e) {
-      console.error("Error parsing custom google reviews JSON:", e);
-    }
-  }
+  // Kolom baru (migration 20261014090000) — boleh belum ada.
+  const customReviews: GoogleReview[] = sortReviewsNewestFirst(
+    parseStoredReviews(row.custom_google_reviews_json),
+  );
+  const checkedAtRaw = row.custom_google_reviews_checked_at;
+  const checkedAt = typeof checkedAtRaw === "string" && checkedAtRaw ? checkedAtRaw : null;
+  const sourceBadges = parseSourceBadges(row.review_source_badges);
 
   if (customRating !== null) {
     return {
@@ -101,6 +136,8 @@ async function fetchGoogleReviews(): Promise<GoogleReviewsResult> {
       total: customTotal,
       reviews: customReviews,
       status: "OK",
+      checkedAt,
+      sourceBadges,
     } satisfies GoogleReviewsResult;
   }
 
@@ -118,14 +155,14 @@ async function fetchGoogleReviews(): Promise<GoogleReviewsResult> {
       `?place_id=${encodeURIComponent(placeId)}` +
       "&fields=rating,user_ratings_total,reviews&language=id" +
       `&key=${encodeURIComponent(key)}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(PUBLIC_FETCH_TIMEOUT_MS) });
     const json = (await res.json()) as {
       status?: string;
       error_message?: string;
       result?: {
         rating?: number;
         user_ratings_total?: number;
-        reviews?: { author_name?: string; text?: string; rating?: number }[];
+        reviews?: { author_name?: string; text?: string; rating?: number; time?: number }[];
       };
     };
 
@@ -137,7 +174,9 @@ async function fetchGoogleReviews(): Promise<GoogleReviewsResult> {
 
     const result = json.result ?? {};
     const reviews: GoogleReview[] = Array.isArray(result.reviews)
-      ? result.reviews
+      ? sortNewestFirst(result.reviews, (review) =>
+          typeof review.time === "number" && Number.isFinite(review.time) ? review.time : null,
+        )
           .slice(0, 6)
           .map((review) => ({
             author: String(review.author_name ?? "Tamu"),
@@ -150,8 +189,10 @@ async function fetchGoogleReviews(): Promise<GoogleReviewsResult> {
     return {
       rating: typeof result.rating === "number" ? result.rating : null,
       total: typeof result.user_ratings_total === "number" ? result.user_ratings_total : null,
-      reviews,
+      reviews: reviews.map((r) => ({ ...r, source: "google" as const, date: null })),
       status: "OK",
+      checkedAt: new Date().toISOString(),
+      sourceBadges,
     } satisfies GoogleReviewsResult;
   } catch (error) {
     return empty(`FETCH_ERROR: ${error instanceof Error ? error.message : "unknown"}`);

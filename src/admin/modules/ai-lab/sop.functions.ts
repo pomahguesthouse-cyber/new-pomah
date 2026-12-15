@@ -6,9 +6,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { processSopDocumentChunks } from "@/ai/rag.service";
 import type { AiClientConfig } from "@/ai/types";
+import { embedInline, updateRowTolerant } from "@/services/training-embedding";
 
 /** Untyped client view — `sop_documents` is not in the generated types. */
 function db(client: unknown): SupabaseClient {
@@ -62,7 +63,7 @@ async function getAiConfig(supabase: SupabaseClient): Promise<AiClientConfig | n
 
 /** List SOP documents, optionally filtered by doc_category and/or agent_key. */
 export const listSopDocuments = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -89,7 +90,7 @@ export const listSopDocuments = createServerFn({ method: "GET" })
  * stored in the bucket) or an external link with a description.
  */
 export const createSopDocument = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -123,17 +124,12 @@ export const createSopDocument = createServerFn({ method: "POST" })
     if (error) throw error;
 
     if (insertedSop?.id && (data.content || data.sourceUrl)) {
-      getAiConfig(sb).then(config => {
-        if (config) {
-          processSopDocumentChunks(
-            sb,
-            insertedSop.id,
-            data.content || "",
-            data.sourceUrl || null,
-            config
-          ).catch(e => console.error("[SOP] Background chunk error:", e));
-        }
-      });
+      await indexSopDocumentInline(
+        sb,
+        insertedSop.id,
+        data.content || "",
+        data.sourceUrl || null,
+      );
     }
 
     return { ok: true };
@@ -144,7 +140,7 @@ export const createSopDocument = createServerFn({ method: "POST" })
  * For media files (brosur) this is the "rename" action shown in the UI.
  */
 export const renameSopDocument = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), name: z.string().min(1).max(300) }).parse(d),
   )
@@ -162,7 +158,7 @@ export const renameSopDocument = createServerFn({ method: "POST" })
  * Stored in the `content` column; does NOT trigger RAG processing.
  */
 export const updateMediaAltText = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), altText: z.string().max(500) }).parse(d),
   )
@@ -177,17 +173,17 @@ export const updateMediaAltText = createServerFn({ method: "POST" })
 
 /** Update the extracted text content the agents read. */
 export const updateSopDocumentContent = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), content: z.string().max(200000) }).parse(d),
   )
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);
-    const { error } = await sb
-      .from("sop_documents")
-      .update({ content: data.content })
-      .eq("id", data.id);
-    if (error) throw error;
+    await updateRowTolerant(
+      (patch) => sb.from("sop_documents").update(patch).eq("id", data.id),
+      { content: data.content, updated_at: new Date().toISOString() },
+      ["updated_at"],
+    );
 
     const { data: doc } = await sb
       .from("sop_documents")
@@ -195,24 +191,19 @@ export const updateSopDocumentContent = createServerFn({ method: "POST" })
       .eq("id", data.id)
       .maybeSingle();
 
-    getAiConfig(sb).then(config => {
-      if (config) {
-        processSopDocumentChunks(
-          sb,
-          data.id,
-          data.content,
-          (doc as Record<string, unknown> | null)?.source_url as string | null,
-          config
-        ).catch(e => console.error("[SOP] Background update chunk error:", e));
-      }
-    });
+    await indexSopDocumentInline(
+      sb,
+      data.id,
+      data.content,
+      ((doc as Record<string, unknown> | null)?.source_url as string | null) ?? null,
+    );
 
     return { ok: true };
   });
 
 /** Delete a SOP document — removes the stored file and the metadata row. */
 export const deleteSopDocument = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);
@@ -235,7 +226,7 @@ export const deleteSopDocument = createServerFn({ method: "POST" })
 
 /** List all folders from the media_folders table (ordered by creation). */
 export const listMediaFolders = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("media_folders")
@@ -250,7 +241,7 @@ export const listMediaFolders = createServerFn({ method: "GET" })
  * Returns the created folder id so the UI can switch to it.
  */
 export const createMediaFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       name: z.string().min(1).max(100),
@@ -272,7 +263,7 @@ export const createMediaFolder = createServerFn({ method: "POST" })
  * No cascade needed — sop_documents references by id, not name.
  */
 export const renameMediaFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), name: z.string().min(1).max(100) }).parse(d),
   )
@@ -294,7 +285,7 @@ export const renameMediaFolder = createServerFn({ method: "POST" })
  * subtree and break the recursive folder query.
  */
 export const moveMediaFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -339,7 +330,7 @@ export const moveMediaFolder = createServerFn({ method: "POST" })
  * The FK on sop_documents.folder_id (ON DELETE SET NULL) unassigns files.
  */
 export const deleteMediaFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await db(context.supabase)
@@ -352,7 +343,7 @@ export const deleteMediaFolder = createServerFn({ method: "POST" })
 
 /** Move a sop_document to a folder by UUID (null = unassign). */
 export const moveDocToFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), folderId: z.string().uuid().nullable() }).parse(d),
   )
@@ -461,7 +452,7 @@ const DEFAULT_SOPS: { agentKey: string; name: string; content: string }[] = [
 4. PENANGANAN KOMPLAIN
 - Setiap komplain dicatat dengan waktu masuk di sistem
 - Komplain ringan (kebersihan kecil): selesai dalam 1 jam
-- Komplain sedang (AC, air panas): selesai dalam 2 jam
+- Komplain sedang (AC): selesai dalam 2 jam
 - Komplain berat (keamanan/kenyamanan serius): eskalasi ke supervisor SEGERA
 - Follow-up kepuasan tamu setelah komplain ditangani
 
@@ -490,7 +481,6 @@ DARURAT — response dalam 1 jam:
 - Kebakaran / asap → langsung hubungi pemadam 113
 
 TINGGI — response dalam 2–3 jam:
-- Air panas tidak berfungsi
 - Toilet tersumbat
 - TV/remote tidak berfungsi
 - Lampu kamar mati
@@ -600,7 +590,7 @@ RENDAH — jadwal rutin:
 
 /** Seed default SOP documents per agent. Skips agents that already have a SOP. */
 export const seedDefaultSopDocuments = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const sb = db(context.supabase);
     const { data: prop } = await sb.from("properties").select("id").limit(1).maybeSingle();
@@ -629,8 +619,46 @@ export const seedDefaultSopDocuments = createServerFn({ method: "POST" })
 
     if (toInsert.length === 0) return { seeded: 0 };
 
-    const { error } = await sb.from("sop_documents").insert(toInsert);
+    const { error, data: inserted } = await sb
+      .from("sop_documents")
+      .insert(toInsert)
+      .select("id, content, source_url");
     if (error) throw error;
+
+    const deadline = Date.now() + 12_000;
+    for (const row of (inserted ?? []) as Array<{ id: string; content: string | null; source_url: string | null }>) {
+      const remaining = deadline - Date.now();
+      if (remaining < 500) break;
+      await embedInline(
+        `sop-seed:${row.id}`,
+        (signal) => indexSopWithSignal(sb, row.id, row.content ?? "", row.source_url, signal),
+        remaining,
+      );
+    }
 
     return { seeded: toInsert.length };
   });
+
+async function indexSopDocumentInline(
+  supabase: SupabaseClient,
+  documentId: string,
+  content: string,
+  sourceUrl: string | null,
+): Promise<void> {
+  await embedInline(`sop:${documentId}`, (signal) =>
+    indexSopWithSignal(supabase, documentId, content, sourceUrl, signal),
+  );
+}
+
+async function indexSopWithSignal(
+  supabase: SupabaseClient,
+  documentId: string,
+  content: string,
+  sourceUrl: string | null,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const config = await getAiConfig(supabase);
+  if (!config) return false;
+  const result = await processSopDocumentChunks(supabase, documentId, content, sourceUrl, config, { signal });
+  return result.complete && result.failed === 0;
+}

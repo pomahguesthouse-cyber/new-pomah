@@ -9,8 +9,15 @@
  */
 
 import { isDateString, todayWIB } from "@/lib/date";
+import { protectStatedGuestCount } from "@/lib/guest-count";
+import {
+  LARGE_GROUP_STAFF_HANDOFF_LINE,
+  largeGroupBlocksAutoBooking,
+} from "@/services/wa-autoreply/large-group-availability";
+import { formatRoomQuantityLabel, formatStayConfirmQuestion } from "@/ai/state-machine/booking-stay-guard";
 import {
   buildBookingSummaryAsync,
+  getBookingState,
   updateBookingState,
   type BookingContext,
 } from "@/ai/state-machine/booking-machine";
@@ -19,6 +26,55 @@ import type { ToolContext, ToolHandler } from "./types";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
+}
+
+function cappedCount(value: unknown): number | undefined {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  return Math.min(8, Math.floor(n));
+}
+
+/**
+ * Jumlah tamu yang sudah disebut (slot/context) tidak boleh tertimpa default
+ * 1 dewasa / 0 anak dari tool. Argumen eksplisit selain default itu tetap menang.
+ */
+export function resolveStartBookingGuests(
+  args: { adults?: unknown; children?: unknown },
+  stored?: Record<string, unknown> | null,
+  rooms?: Array<{ capacity?: number | null }>,
+): { adults?: number; children: number } {
+  const argAdults = cappedCount(args.adults);
+  const argAdultsValid = argAdults !== undefined && argAdults >= 1 ? argAdults : undefined;
+  const childrenGiven = args.children !== undefined && args.children !== null && args.children !== "";
+  const argChildren = childrenGiven ? (cappedCount(args.children) ?? 0) : undefined;
+
+  const storedAdultsRaw = cappedCount(stored?.partialAdults) ?? cappedCount(stored?.adults);
+  const storedAdults = storedAdultsRaw !== undefined && storedAdultsRaw >= 1 ? storedAdultsRaw : undefined;
+  const storedChildren = cappedCount(stored?.partialChildren) ?? cappedCount(stored?.children) ?? 0;
+
+  const argsLookDefault =
+    (argAdultsValid === undefined || argAdultsValid === 1) && (argChildren === undefined || argChildren === 0);
+  const storedTotal = (storedAdults ?? 0) + storedChildren;
+  const argTotal = (argAdultsValid ?? 0) + (argChildren ?? 0);
+  const storedHasParty = storedAdults !== undefined || storedChildren >= 1;
+
+  if (storedHasParty && argsLookDefault && storedTotal > argTotal) {
+    return { adults: storedAdults, children: storedChildren };
+  }
+  if (argAdultsValid === undefined && storedHasParty) {
+    return { adults: storedAdults, children: Math.max(storedChildren, argChildren ?? 0) };
+  }
+  const resolved = { adults: argAdultsValid, children: argChildren ?? 0 };
+  if (!rooms?.length || resolved.adults === undefined) return resolved;
+  const guarded = protectStatedGuestCount(
+    resolved,
+    { adults: storedAdults, children: storedChildren },
+    rooms,
+  );
+  return {
+    adults: guarded.adults,
+    children: guarded.children ?? resolved.children,
+  };
 }
 
 function resolveRoomType(input: string, rooms: RoomTypeRow[]): RoomTypeRow | undefined {
@@ -54,11 +110,35 @@ export const startBookingDetails: ToolHandler = async (
   // JANGAN default adults=1 saat agent tidak menyebutnya — jumlah tamu adalah
   // slot WAJIB yang harus ditanya ke tamu. Insiden 4 Jul 2026: tamu bilang
   // "untuk 4 orang", tool men-default 1 dewasa, slot dianggap terisi, dan
-  // booking nyaris tercipta untuk 1 tamu.
-  const adultsRaw = Number(args.adults);
-  const adults =
-    Number.isFinite(adultsRaw) && adultsRaw >= 1 ? Math.min(8, Math.floor(adultsRaw)) : undefined;
-  const children = Math.max(0, Math.min(8, Number(args.children) || 0));
+  // booking nyaris tercipta untuk 1 tamu. Insiden 3 Okt 2026: "4 (1 anak kecil)"
+  // sudah tersimpan di slot, lalu tool menimpa jadi 1 dewasa.
+  let storedGuests: Record<string, unknown> = {};
+  try {
+    const existing = await getBookingState(ctx.supabaseAdmin, ctx.phone);
+    storedGuests = { ...(existing.context ?? {}), ...(existing.slots ?? {}) };
+  } catch (e) {
+    console.warn("[startBookingDetails] gagal membaca slot tamu (non-fatal):", e);
+  }
+  // Alur chat memotong jumlah tamu di 8. Rombongan yang lebih besar jangan
+  // dicatat sebagai 8 orang — tawarkan sudah dikirim, staf yang membuat booking.
+  if (largeGroupBlocksAutoBooking({ adults: args.adults, children: args.children }, storedGuests)) {
+    return JSON.stringify({
+      ok: false,
+      booking_not_created: true,
+      relay_verbatim: true,
+      reply_to_guest:
+        "Pemesanan untuk rombongan ini belum saya buat otomatis. " + LARGE_GROUP_STAFF_HANDOFF_LINE,
+      instruction_to_agent:
+        "JANGAN membuat booking dan JANGAN ulangi start_booking_details. Jumlah tamu melebihi batas alur chat.",
+    });
+  }
+  const resolvedGuests = resolveStartBookingGuests(
+    { adults: args.adults, children: args.children },
+    storedGuests,
+    ctx.rooms,
+  );
+  const adults = resolvedGuests.adults;
+  const children = resolvedGuests.children;
   const guestName = str(args.guest_name);
 
   if (!checkIn) {
@@ -73,16 +153,20 @@ export const startBookingDetails: ToolHandler = async (
     });
   }
   // Default to a single night if only one date is provided.
+  // Check-out yang kita buat sendiri belum disetujui tamu.
+  let synthesizedOneNight = false;
   if (!checkOut) {
     // Tidak ada checkOut sama sekali → default 1 malam
     const d = new Date(checkIn);
     d.setUTCDate(d.getUTCDate() + 1);
     checkOut = d.toISOString().slice(0, 10);
+    synthesizedOneNight = true;
   } else if (checkOut < checkIn) {
     // checkOut sebelum checkIn → tidak valid → default 1 malam
     const d = new Date(checkIn);
     d.setUTCDate(d.getUTCDate() + 1);
     checkOut = d.toISOString().slice(0, 10);
+    synthesizedOneNight = true;
   } else if (checkOut === checkIn) {
     // Same-day (dayuse) → izinkan, jangan ubah diam-diam
     // State machine akan menampilkan "0 malam / dayuse" di ringkasan
@@ -171,7 +255,7 @@ export const startBookingDetails: ToolHandler = async (
     context.rooms = parsedRooms;
     // Set fallback scalar variables from first room.
     context.roomId = parsedRooms[0].roomTypeId;
-    context.roomName = parsedRooms.map((r) => `${r.quantity}x ${r.roomTypeName}`).join(", ");
+    context.roomName = parsedRooms.map((r) => formatRoomQuantityLabel(r.quantity, r.roomTypeName)).join(", ");
     context.pricePerNight = parsedRooms[0].pricePerNight;
     roomsDescription = context.roomName;
     // Compute total: sum(rate × qty × nights) across all room items.
@@ -230,6 +314,24 @@ export const startBookingDetails: ToolHandler = async (
 
   ctx.lastDates = { checkIn, checkOut };
 
+  const oneNight = (() => {
+    const d = new Date(`${checkIn}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + 1);
+    return checkOut === d.toISOString().slice(0, 10);
+  })();
+  const storedAssumption =
+    storedGuests.checkoutAssumed === true || storedGuests.checkout_assumed === true;
+  const datesAlreadyConfirmed = storedGuests.datesConfirmed === true;
+  // Check-out yang baru kita susun sendiri selalu ditanyakan, meski state
+  // lama sempat menandai tanggal lain sebagai sudah dikonfirmasi.
+  if (oneNight && (synthesizedOneNight || (storedAssumption && !datesAlreadyConfirmed))) {
+    context.checkoutAssumed = true;
+    context.datesConfirmed = false;
+  } else {
+    context.checkoutAssumed = false;
+    context.datesConfirmed = true;
+  }
+
   // Masuk ke state machine. Jika slot wajib sudah lengkap, langsung tampilkan
   // ringkasan final dan simpan state CONFIRMING_BOOKING. Ini mencegah jawaban
   // "ya" berikutnya jatuh kembali ke agent/tool loop dan mengulang prompt.
@@ -240,6 +342,16 @@ export const startBookingDetails: ToolHandler = async (
     !!context.checkOut &&
     !!context.roomName &&
     (context.adults ?? 0) >= 1;
+
+  if (hasCompleteRequiredSlots && context.checkoutAssumed && context.datesConfirmed !== true) {
+    context.guestName = guestName;
+    await updateBookingState(ctx.supabaseAdmin, ctx.phone, "CONFIRMING_BOOKING", context);
+    return JSON.stringify({
+      ok: true,
+      relay_verbatim: true,
+      message: formatStayConfirmQuestion(checkIn, checkOut),
+    });
+  }
 
   if (hasCompleteRequiredSlots) {
     context.guestName = guestName;
@@ -261,7 +373,7 @@ export const startBookingDetails: ToolHandler = async (
       `Baik, data booking ${roomsDescription} sudah saya catat atas nama "${guestName}". ` +
       `Mohon lengkapi jumlah tamu untuk melanjutkan pemesanan.`;
   } else {
-    message = `Baik Kak, untuk memproses pemesanan kamar ${roomsDescription}, mohon ketikkan nama lengkap Kakak (bisa langsung sekaligus dengan nomor HP, contoh: "atas nama: Budi, nomor: 08123456789"):`;
+    message = `Baik Kak, kami proses pemesanan kamar ${roomsDescription} ya. Boleh dibantu nama lengkap Kakak? Bisa sekaligus dengan nomor HP, contoh: "atas nama: Budi, nomor: 08123456789".`;
   }
 
   await updateBookingState(ctx.supabaseAdmin, ctx.phone, "COLLECTING_DATA", context);

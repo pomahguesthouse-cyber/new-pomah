@@ -1,7 +1,8 @@
 import React from "react";
-import { Document, Page, Text, View, StyleSheet, Image, Font } from "@react-pdf/renderer";
+import { Document, Page, Text, View, StyleSheet, Image } from "@react-pdf/renderer";
 import { format } from "date-fns";
 import { id } from "date-fns/locale";
+import { invoiceTransactionStatusLabel } from "@/lib/guest-payment-copy";
 
 // To make it look good, we define styles using StyleSheet.create
 const styles = StyleSheet.create({
@@ -140,10 +141,6 @@ const styles = StyleSheet.create({
     borderColor: "#0284c7", // blue color like in the screenshot
     color: "#0284c7",
   },
-  stampUnpaid: {
-    borderColor: "#e11d48",
-    color: "#e11d48",
-  },
   stampText: {
     fontSize: 20,
     fontFamily: "Helvetica-Bold",
@@ -203,6 +200,18 @@ function formatDateFull(iso: string) {
   }
 }
 
+/** Built-in PDF faces only. A remote font file that fails to load aborts the whole document. */
+function pdfSafeLogo(url?: string | null): string | null {
+  if (!url) return null;
+  const value = url.trim();
+  if (!value) return null;
+  if (/^data:image\/(?:png|jpe?g)(?:;|,)/i.test(value)) return value;
+  if (value.startsWith("data:")) return null;
+  const path = value.split("?")[0]?.split("#")[0]?.toLowerCase() ?? "";
+  if (path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg")) return value;
+  return null;
+}
+
 function nightsBetween(checkIn: string, checkOut: string) {
   if (!checkIn || !checkOut) return 0;
   const a = Date.parse(`${checkIn}T00:00:00Z`);
@@ -218,6 +227,8 @@ export type InvoiceBookingData = {
   check_out: string;
   total_amount: number;
   payment_status?: "unpaid" | "partial" | "paid" | null;
+  /** onsite / "Bayar di tempat saat check-in" → label Bayar di Tempat. */
+  payment_method?: string | null;
   paid_amount?: number | null;
   source?: string;
   guests?: { full_name?: string | null; email?: string | null; phone?: string | null } | null;
@@ -287,14 +298,10 @@ export function InvoiceDocument({
   }
   const groupedRooms = Array.from(roomGroups.values());
 
-  const paymentText =
-    booking.payment_status === "paid"
-      ? "Lunas"
-      : booking.payment_status === "partial"
-        ? "Pembayaran Sebagian"
-        : "Belum Bayar";
+  const paymentText = invoiceTransactionStatusLabel(booking);
 
   const today = format(new Date(), "dd MMM yyyy, HH:mm", { locale: id });
+  const safeLogo = pdfSafeLogo(logoUrl);
 
   return (
     <Document>
@@ -313,8 +320,8 @@ export function InvoiceDocument({
             </View>
           </View>
           <View style={styles.headerRight}>
-            {logoUrl ? (
-              <Image src={logoUrl} style={{ width: 120, height: 40, objectFit: "contain" }} />
+            {safeLogo ? (
+              <Image src={safeLogo} style={{ width: 120, height: 40, objectFit: "contain" }} />
             ) : (
               <View style={{ backgroundColor: "#0ea5e9", padding: 10, borderRadius: 4 }}>
                 <Text style={{ color: "white", fontFamily: "Helvetica-Bold", fontSize: 16 }}>
@@ -460,14 +467,16 @@ export function InvoiceDocument({
           </View>
         </View>
 
-        {/* Stamp */}
-        <View style={styles.stampContainer}>
-          <View style={[styles.stampBox, isPaid ? styles.stampPaid : styles.stampUnpaid]}>
-            <Text style={styles.stampText}>{isPaid ? "PAID" : "UNPAID"}</Text>
-            <Text style={styles.stampSub}>RECEIPT</Text>
-            <Text style={{ fontSize: 6, marginTop: 2 }}>* * * *</Text>
+        {/* Paid stamp only. Unpaid and partial (DP) invoices show nothing here. */}
+        {isPaid ? (
+          <View style={styles.stampContainer}>
+            <View style={[styles.stampBox, styles.stampPaid]}>
+              <Text style={styles.stampText}>PAID</Text>
+              <Text style={styles.stampSub}>RECEIPT</Text>
+              <Text style={{ fontSize: 6, marginTop: 2 }}>* * * *</Text>
+            </View>
           </View>
-        </View>
+        ) : null}
 
         {/* Footer */}
         <View style={styles.footer}>

@@ -1,11 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  startTransition,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import {
   Sparkles,
-  Send,
   Search as SearchIcon,
   Pin,
   PinOff,
@@ -15,9 +23,7 @@ import {
   ArrowUpRight,
   CalendarDays,
   Phone,
-  Wand2,
   MessagesSquare,
-  Inbox,
   Plus,
   Trash2,
   Bot,
@@ -30,7 +36,6 @@ import {
   Download,
   Bell,
   AlertOctagon,
-  CheckCircle2,
   XCircle,
   ShieldAlert,
   BellOff,
@@ -40,43 +45,93 @@ import {
   ChevronLeft,
 } from "lucide-react";
 import {
-  listThreads,
-  getThread,
   sendMessage,
-  draftAiReply,
+  sendBrochure,
   markRead,
   togglePinned,
   setAiMode,
   simulateInbound,
-  classifyIntent,
   deleteThread,
   setTrainingExample,
   updateChatSummary,
   summarizeThread,
   regenerateStructuredSummary,
   clearChatSummary,
-  getConversationAlerts,
-  dismissConversationAlert,
   triggerManualAlert,
 } from "@/admin/functions/whatsapp.functions";
 import { getAiLabConfig, formatAgentBadge, type AiLabConfig } from "@/admin/modules/ai-lab/ai-lab.functions";
+import { supabase } from "@/integrations/supabase/client";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
+import { WA_KEYBOARD_TEXT_PROPS } from "./wa-keyboard";
 import { useRealtimeInvalidate } from "@/admin/hooks/use-realtime-invalidate";
+import { isLegacyReactionBubble, summarizeReactions } from "@/services/wa-reactions";
+import { useIsDesktop } from "@/hooks/use-desktop";
+import { useKeyboardOpen } from "@/hooks/use-keyboard-open";
+import {
+  WA_PAGE,
+  defaultThreadsParams,
+  fetchOlderMessages,
+  threadQueryOptions,
+  threadsQueryOptions,
+} from "@/admin/modules/whatsapp/wa-queries";
+import { getMessageAttachment } from "@/admin/modules/whatsapp/message-attachment";
+import { formatPaymentProofSummary, type PaymentMatchResult } from "@/services/payment-proof-match";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-} from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { cn, formatDateID, formatRelativeDateID, formatTimeID } from "@/lib/utils";
+import {
+  prepareOutboundFile,
+  removeOutboundObject,
+  uploadOutboundObject,
+} from "@/admin/modules/whatsapp/wa-outbound-upload";
+import {
+  META_WINDOW_CLOSED_MESSAGE,
+  WA_FILE_INPUT_ACCEPT,
+  buildOutboundObjectPath,
+  lastInboundAt,
+  metaCustomerWindowClosed,
+  validateClientPick,
+} from "@/services/wa-outbound-attachment";
+import { ReplyComposer } from "@/admin/modules/whatsapp/wa-reply-composer";
+import { canSendBrochure } from "@/admin/modules/whatsapp/wa-brochure-send";
+import { canSendThreadInvoice } from "@/admin/modules/whatsapp/wa-invoice-message";
+import { SendInvoiceDialog } from "@/admin/modules/whatsapp/wa-send-invoice-dialog";
+import {
+  isWaChatFixtureRequest,
+  waChatFixtureThread,
+  waChatFixtureThreads,
+} from "@/admin/modules/whatsapp/wa-chat-fixture";
+import {
+  canRetryMessage,
+  claimSend,
+  createOutboxItem,
+  markOutboxFailed,
+  mergeOutboxMessages,
+  readClientId,
+  reconcileOutbox,
+  releaseSend,
+  removeOutboxItem,
+  retryPayloadFromMessage,
+  sendFingerprint,
+  type ComposerSendPayload,
+  type OutboxItem,
+} from "@/admin/modules/whatsapp/wa-composer-send";
+
+type ComposerAttachment = {
+  phase: "processing" | "uploading" | "ready";
+  name: string;
+  size: number;
+  mime: string;
+  previewUrl: string | null;
+  progress: number;
+  path: string | null;
+};
 
 
 const INTENT_STYLES: Record<string, { label: string; className: string }> = {
@@ -102,33 +157,6 @@ const INTENT_STYLES: Record<string, { label: string; className: string }> = {
   },
   other: { label: "Other", className: "bg-muted text-muted-foreground border-border" },
 };
-
-const TEMPLATES = [
-  {
-    label: "Welcome",
-    body: "Welcome to Pomah Guesthouse! Let us know if you need anything during your stay.",
-  },
-  {
-    label: "Late check-out",
-    body: "We can arrange a late check-out until 2 PM at no extra charge. Would that work?",
-  },
-  {
-    label: "Check availability",
-    body: "Let me check availability for those dates and get back to you within a few minutes.",
-  },
-  {
-    label: "Rate quote",
-    body: "Our nightly rate for that room category starts at IDR 750.000, breakfast included. Want me to hold a room?",
-  },
-  {
-    label: "Maintenance ack",
-    body: "Sorry about that — I'm sending someone up right away to take a look. Apologies for the inconvenience.",
-  },
-  {
-    label: "Thank you",
-    body: "Thank you so much for staying with us. We hope to welcome you back soon!",
-  },
-];
 
 function timeAgo(iso: string) {
   const d = new Date(iso).getTime();
@@ -233,42 +261,233 @@ function contactInitials(thread: { phone?: string | null; display_name?: string 
   return d ? d.slice(-2) : "WA";
 }
 
-export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: string | null }) {
-  const listFn = useServerFn(listThreads);
-  const getFn = useServerFn(getThread);
+const ThreadRow = memo(function ThreadRow({
+  t,
+  active,
+  onOpen,
+  onPrefetch,
+}: {
+  t: any;
+  active: boolean;
+  onOpen: (id: string) => void;
+  onPrefetch: (id: string) => void;
+}) {
+  const intent = INTENT_STYLES[t.intent ?? "other"] ?? INTENT_STYLES.other;
+  return (
+    <li key={t.id}>
+      <button
+        onClick={() => onOpen(t.id)}
+        onPointerDown={() => onPrefetch(t.id)}
+        onMouseEnter={() => onPrefetch(t.id)}
+        onFocus={() => onPrefetch(t.id)}
+        className={cn(
+          "group block w-full border-b border-border px-3 py-3 text-left transition-colors hover:bg-accent/10",
+          active && "bg-accent/15",
+        )}
+      >
+        <div className="flex items-start gap-3">
+          <Avatar className="h-9 w-9 shrink-0">
+            <AvatarFallback className="text-[11px] font-semibold">
+              {contactInitials(t)}
+            </AvatarFallback>
+          </Avatar>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {t.pinned && <Pin className="h-3 w-3 shrink-0 text-amber-500" />}
+                <p className="truncate text-sm font-semibold">
+                  {contactDisplay(t)}
+                </p>
+                {((t as any)._mergedCount ?? 0) > 1 && (
+                  <span
+                    title={`${(t as any)._mergedCount} percakapan digabung`}
+                    className="flex items-center gap-0.5 shrink-0 rounded-full border border-border px-1 text-[9px] text-muted-foreground"
+                  >
+                    <GitMerge className="h-2.5 w-2.5" />
+                    {(t as any)._mergedCount}
+                  </span>
+                )}
+              </div>
+              <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                {timeAgo(t.last_message_at)}
+              </span>
+            </div>
+            <p
+              className={cn(
+                "mt-0.5 truncate text-xs",
+                (t.unread_count ?? 0) > 0
+                  ? "font-medium text-foreground"
+                  : "text-muted-foreground",
+              )}
+            >
+              {t.last_message_preview}
+            </p>
+            <div className="mt-1.5 flex items-center gap-1.5">
+              {t.intent && t.intent !== "other" && (
+                <Badge
+                  variant="outline"
+                  className={cn("h-4 px-1.5 text-[9px] font-medium", intent.className)}
+                >
+                  {intent.label}
+                </Badge>
+              )}
+              {(t as any).ai_auto === false ? (
+                <Badge
+                  variant="outline"
+                  className="h-4 px-1.5 text-[9px] border-amber-300 bg-amber-50 text-amber-700 dark:bg-amber-950/20 dark:text-amber-400 dark:border-amber-900/35"
+                >
+                  Human
+                </Badge>
+              ) : isBotPaused(t) ? (
+                <Badge
+                  variant="outline"
+                  className="h-4 px-1.5 text-[9px] border-rose-300 bg-rose-50 text-rose-700 dark:bg-rose-950/20 dark:text-rose-400 dark:border-rose-900/35"
+                  title="Bot dijeda — menunggu balasan admin"
+                >
+                  Perlu admin
+                </Badge>
+              ) : (
+                <Badge
+                  variant="outline"
+                  className="h-4 px-1.5 text-[9px] border-emerald-300 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/20 dark:text-emerald-400 dark:border-emerald-900/35"
+                >
+                  AI Auto
+                </Badge>
+              )}
+              {t.status === "closed" && (
+                <Badge variant="outline" className="h-4 px-1.5 text-[9px]">
+                  closed
+                </Badge>
+              )}
+              {(t.unread_count ?? 0) > 0 && (
+                <span className="ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground">
+                  {t.unread_count}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </button>
+    </li>
+  );
+});
+
+
+/** Bot dijeda sementara (handoff admin atau jeda setelah balasan staf). */
+function isBotPaused(t: unknown): boolean {
+  const until = (t as { ai_paused_until?: string | null } | null)?.ai_paused_until;
+  if (!until) return false;
+  const ts = Date.parse(until);
+  return Number.isFinite(ts) && ts > Date.now();
+}
+
+export function WhatsAppPage({
+  initialThreadId = null,
+  initialSearch = "",
+}: {
+  initialThreadId?: string | null;
+  initialSearch?: string;
+}) {
   const sendFn = useServerFn(sendMessage);
-  const draftFn = useServerFn(draftAiReply);
+  const sendBrochureFn = useServerFn(sendBrochure);
+  const [brochureSending, setBrochureSending] = useState(false);
+  const brochureInflight = useRef(false);
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
   const markReadFn = useServerFn(markRead);
   const pinFn = useServerFn(togglePinned);
 
   const aiModeFn = useServerFn(setAiMode);
   const simulateFn = useServerFn(simulateInbound);
-  const classifyFn = useServerFn(classifyIntent);
+  const canDeleteThread = useStaffAccess().data === "full";
   const deleteFn = useServerFn(deleteThread);
   const trainingFn = useServerFn(setTrainingExample);
   const updateSummaryFn = useServerFn(updateChatSummary);
   const summarizeFn = useServerFn(summarizeThread);
   const regenerateStructuredFn = useServerFn(regenerateStructuredSummary);
   const clearSummaryFn = useServerFn(clearChatSummary);
-  const alertsFn = useServerFn(getConversationAlerts);
-  const dismissFn = useServerFn(dismissConversationAlert);
   const manualAlertFn = useServerFn(triggerManualAlert);
   
   const qc = useQueryClient();
 
-  const { data: threadsData } = useQuery({ queryKey: ["wa-threads"], queryFn: () => listFn() });
-  const { data: aiLabConfig } = useQuery({ queryKey: ["ai-lab-config"], queryFn: () => getAiLabConfig() });
-  const { data: alertsData } = useQuery({ queryKey: ["conv-alerts"], queryFn: () => alertsFn() });
-  
-  const threads = threadsData?.threads ?? [];
-  const allAlerts = alertsData?.alerts ?? [];
-  const openAlerts = allAlerts.filter((a: any) => a.status === "open");
+  const isDesktop = useIsDesktop();
+  useKeyboardOpen(!isDesktop);
 
-  useRealtimeInvalidate(
-    "admin-wa-stream",
-    ["whatsapp_threads", "whatsapp_messages"],
-    [["wa-threads"], ["wa-thread"]],
+  const [search, setSearch] = useState(initialSearch);
+  useEffect(() => {
+    if (initialSearch) setSearch(initialSearch);
+  }, [initialSearch]);
+  const [filter, setFilter] = useState<"all" | "read" | "unread">("all");
+  const [threadLimit, setThreadLimit] = useState<number | null>(null);
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(search.trim()), 350);
+    return () => window.clearTimeout(t);
+  }, [search]);
+
+  const threadsParams = useMemo(() => {
+    const base = defaultThreadsParams(isDesktop);
+    return {
+      limit: threadLimit ?? base.limit,
+      q: debouncedSearch,
+      filter,
+    };
+  }, [isDesktop, threadLimit, debouncedSearch, filter]);
+
+  const waFixture = isWaChatFixtureRequest();
+  const threadsOptions = threadsQueryOptions(threadsParams);
+  const { data: threadsData, isPending: threadsPending } = useQuery(
+    waFixture
+      ? ({
+          ...threadsOptions,
+          queryFn: async () => waChatFixtureThreads(),
+          initialData: waChatFixtureThreads(),
+          staleTime: Infinity,
+        } as unknown as typeof threadsOptions)
+      : threadsOptions,
   );
+  const { data: aiLabConfig } = useQuery({
+    queryKey: ["ai-lab-config"],
+    queryFn: () => getAiLabConfig(),
+    staleTime: 5 * 60_000,
+    enabled: !waFixture,
+  });
+  const threads = threadsData?.threads ?? [];
+
+  // Realtime: satu channel, invalidasi dipersempit & di-debounce. Pesan baru hanya
+  // me-refetch percakapan terkait (bukan semua thread di cache) + daftar thread.
+  useEffect(() => {
+    if (isWaChatFixtureRequest()) return;
+    const pendingIds = new Set<string>();
+    let listDirty = false;
+    let timer: number | null = null;
+    const flush = () => {
+      timer = null;
+      if (listDirty) void qc.invalidateQueries({ queryKey: ["wa-threads"] });
+      for (const id of pendingIds) void qc.invalidateQueries({ queryKey: ["wa-thread", id] });
+      pendingIds.clear();
+      listDirty = false;
+    };
+    const schedule = () => {
+      if (timer == null) timer = window.setTimeout(flush, 400);
+    };
+    const onChange = (table: "whatsapp_threads" | "whatsapp_messages") => (payload: any) => {
+      listDirty = true;
+      const row = payload?.new ?? payload?.old ?? {};
+      const id: string | undefined = table === "whatsapp_messages" ? row.thread_id : row.id;
+      if (id) pendingIds.add(id);
+      else void qc.invalidateQueries({ queryKey: ["wa-thread"], refetchType: "active" });
+      schedule();
+    };
+    const ch = supabase
+      .channel("admin-wa-stream")
+      .on("postgres_changes" as any, { event: "*", schema: "public", table: "whatsapp_threads" }, onChange("whatsapp_threads"))
+      .on("postgres_changes" as any, { event: "*", schema: "public", table: "whatsapp_messages" }, onChange("whatsapp_messages"))
+      .subscribe();
+    return () => {
+      if (timer != null) window.clearTimeout(timer);
+      void supabase.removeChannel(ch);
+    };
+  }, [qc]);
   useRealtimeInvalidate(
     "admin-conv-alerts",
     ["conversation_alerts"],
@@ -276,24 +495,37 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
   );
 
   const navigate = useNavigate();
-  const [sidebarTab, setSidebarTab] = useState<"inbox" | "monitor">("inbox");
   const [activeId, setActiveId] = useState<string | null>(initialThreadId);
 
   useEffect(() => {
     setActiveId(initialThreadId);
   }, [initialThreadId]);
 
-  const openThread = (id: string) => {
-    setActiveId(id);
-    void navigate({ to: "/admin/whatsapp", search: { thread: id } });
-  };
+  const openThread = useCallback(
+    (id: string) => {
+      setActiveId(id);
+      void navigate({ to: "/admin/whatsapp", search: { thread: id } });
+    },
+    [navigate],
+  );
+  // Prefetch isi percakapan saat jari menyentuh / kursor di atas baris, sebelum
+  // klik selesai. Cache dipakai langsung oleh useQuery saat thread dibuka.
+  const prefetchThread = useCallback(
+    (id: string) => {
+      void qc.prefetchQuery(threadQueryOptions(id, isDesktop));
+    },
+    [qc, isDesktop],
+  );
   const closeThread = () => {
     setActiveId(null);
     void navigate({ to: "/admin/whatsapp", search: {}, replace: true });
   };
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<"all" | "unread" | "open" | "closed">("all");
-  const [draft, setDraft] = useState("");
+  const [outbox, setOutbox] = useState<OutboxItem[]>([]);
+  const inflightSends = useRef(new Set<string>());
+  const [attachment, setAttachment] = useState<ComposerAttachment | null>(null);
+  const attachmentRef = useRef<ComposerAttachment | null>(null);
+  const uploadAbortRef = useRef<(() => void) | null>(null);
+  const pickGenRef = useRef(0);
   const [manualAlertNote, setManualAlertNote] = useState("");
   const [rightOpen, setRightOpen] = useState(true);
 
@@ -341,62 +573,447 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
         filter === "all"
           ? true
           : filter === "unread"
-            ? (t.unread_count ?? 0) > 0
-            : t.status === filter;
+            ? !!t.awaiting_reply
+            : !t.awaiting_reply;
       return matchSearch && matchFilter;
     });
   }, [dedupedThreads, search, filter]);
 
-  const current = activeId ?? filteredThreads[0]?.id ?? null;
+  // Desktop: thread pertama otomatis terbuka (perilaku lama). HP: hanya thread yang
+  // benar-benar dibuka; dulu thread pertama ikut diunduh & ditandai terbaca walau
+  // yang tampil daftar.
+  const current = activeId ?? (isDesktop ? (filteredThreads[0]?.id ?? null) : null);
 
-  const { data: thread } = useQuery({
-    queryKey: ["wa-thread", current],
-    queryFn: () => getFn({ data: { id: current! } }),
+  useEffect(() => {
+    setInvoiceOpen(false);
+  }, [current]);
+
+  const threadOptions = threadQueryOptions(current ?? "", isDesktop);
+  const { data: thread, isPending: threadPending, dataUpdatedAt: threadUpdatedAt } = useQuery({
+    ...threadOptions,
     enabled: !!current,
+    ...(waFixture
+      ? ({
+          queryFn: async () => waChatFixtureThread(),
+          initialData: waChatFixtureThread(),
+          staleTime: Infinity,
+        } as unknown as Partial<typeof threadOptions>)
+      : {}),
   });
 
-  // Mark as read on open
+  // Pesan lama yang dimuat lewat "Muat pesan lebih lama" (di-reset saat ganti thread).
+  const [older, setOlder] = useState<{
+    threadId: string;
+    messages: any[];
+    hasMore: boolean | null;
+  } | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const olderForCurrent = older && older.threadId === current ? older : null;
+
+  const allMessages = useMemo(() => {
+    const latest = thread?.messages ?? [];
+    if (!olderForCurrent || olderForCurrent.messages.length === 0) return latest;
+    const seen = new Set(latest.map((m: any) => m.id));
+    return [...olderForCurrent.messages.filter((m) => !seen.has(m.id)), ...latest];
+  }, [thread?.messages, olderForCurrent]);
+  const visibleMessages = useMemo(
+    () => mergeOutboxMessages(allMessages, outbox, current),
+    [allMessages, outbox, current],
+  );
+  const hasOlder = olderForCurrent?.hasMore ?? thread?.hasMore ?? false;
+
   useEffect(() => {
-    if (!current) return;
-    const t = threads.find((x) => x.id === current);
-    if (t && (t.unread_count ?? 0) > 0) {
-      markReadFn({ data: { threadId: current } }).then(() => {
+    const server = thread?.messages ?? [];
+    setOutbox((prev) => {
+      const next = reconcileOutbox(prev, server);
+      if (next === prev) return prev;
+      for (const item of prev) {
+        if (next.includes(item)) continue;
+        const url = item.attachment?.previewUrl;
+        if (!url?.startsWith("blob:")) continue;
+        if (next.some((other) => other.attachment?.previewUrl === url)) continue;
+        URL.revokeObjectURL(url);
+      }
+      return next;
+    });
+  }, [thread?.messages]);
+
+  // Mark as read on open. Memakai unread_count dari detail thread (daftar hanya
+  // memuat sebagian thread), dan satu permintaan per thread dalam satu waktu.
+  const markingRef = useRef<string | null>(null);
+  const currentUnread =
+    thread?.thread?.unread_count ?? threads.find((x) => x.id === current)?.unread_count ?? 0;
+  useEffect(() => {
+    if (waFixture || !current || (currentUnread ?? 0) <= 0 || markingRef.current === current) return;
+    markingRef.current = current;
+    markReadFn({ data: { threadId: current } })
+      .then(() => {
         qc.invalidateQueries({ queryKey: ["wa-threads"] });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (markingRef.current === current) markingRef.current = null;
       });
-    }
-  }, [current, threads, markReadFn, qc]);
+  }, [waFixture, current, currentUnread, threadUpdatedAt, markReadFn, qc]);
 
-  // Auto scroll on new messages
+  // ── Posisi scroll percakapan ───────────────────────────────────────────────
+  // Buka thread -> langsung di pesan terbaru (tanpa animasi). Pesan baru ->
+  // tetap di dasar bila pengguna memang sedang di dasar. Muat pesan lama ->
+  // posisi baca tidak loncat.
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const initialScrolledRef = useRef<string | null>(null);
+  const lastMessageIdRef = useRef<string | null>(null);
+  const lastMessageCountRef = useRef(0);
+  const prependRef = useRef<{ height: number; top: number } | null>(null);
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (!smooth && gap < 2) return;
+    if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    else el.scrollTop = el.scrollHeight;
+  }, []);
+
+  // Scroll ke dasar dijadwalkan di frame berikutnya supaya commit tap Kirim
+  // tidak menunggu layout daftar pesan yang panjang.
+  const stickScrollRaf = useRef<number | null>(null);
+  const queueStickScroll = useCallback(() => {
+    if (stickScrollRaf.current != null) return;
+    stickScrollRaf.current = requestAnimationFrame(() => {
+      stickScrollRaf.current = null;
+      if (stickRef.current) scrollToBottom(false);
+    });
+  }, [scrollToBottom]);
+
+  const onScrollMessages = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
+
+  // Wadah scroll dibuat ulang saat thread ditutup/dibuka lagi atau saat data
+  // thread hilang sebentar (mis. layar lipat berganti ukuran): anggap "render pertama".
+  const threadReady = !!thread?.thread;
+  useLayoutEffect(() => {
+    if (!current || !threadReady) initialScrolledRef.current = null;
+  }, [current, threadReady]);
+
+  useLayoutEffect(() => {
+    if (!current || visibleMessages.length === 0) return;
+    const lastId = visibleMessages[visibleMessages.length - 1]?.id ?? null;
+    if (initialScrolledRef.current !== current) {
+      initialScrolledRef.current = current;
+      lastMessageIdRef.current = lastId;
+      lastMessageCountRef.current = visibleMessages.length;
+      stickRef.current = true;
+      scrollToBottom(false);
+      return;
+    }
+    const pending = prependRef.current;
+    if (pending) {
+      prependRef.current = null;
+      lastMessageCountRef.current = visibleMessages.length;
+      const el = scrollRef.current;
+      if (el) {
+        const expected = pending.top + (el.scrollHeight - pending.height);
+        // Chrome menggeser sendiri (scroll anchoring) kecuali scrollTop = 0.
+        if (Math.abs(el.scrollTop - expected) > 2) el.scrollTop = expected;
+      }
+      return;
+    }
+    const idChanged = lastId !== lastMessageIdRef.current;
+    const countChanged = visibleMessages.length !== lastMessageCountRef.current;
+    if (idChanged || countChanged) {
+      lastMessageIdRef.current = lastId;
+      lastMessageCountRef.current = visibleMessages.length;
+      if (stickRef.current) queueStickScroll();
+    }
+  }, [current, visibleMessages, scrollToBottom, queueStickScroll]);
+
+  // Gambar/lampiran yang selesai dimuat mengubah tinggi isi: tetap di dasar.
+  // Callback di-rAF supaya resize keyboard tidak memaksa layout sinkron saat tap.
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [thread?.messages?.length]);
+    const content = contentRef.current;
+    if (!content || typeof ResizeObserver === "undefined") return;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (!stickRef.current || raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (stickRef.current) scrollToBottom(false);
+      });
+    });
+    ro.observe(content);
+    if (scrollRef.current) ro.observe(scrollRef.current);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [current, thread?.thread?.id, scrollToBottom]);
 
-  const sendMut = useMutation({
-    mutationFn: () => sendFn({ data: { threadId: current!, body: draft } }),
-    onSuccess: () => {
-      setDraft("");
-      qc.invalidateQueries({ queryKey: ["wa-thread", current] });
-      qc.invalidateQueries({ queryKey: ["wa-threads"] });
+  // Ganti thread: render pertama thread baru dikenali lewat perbandingan id di
+  // useLayoutEffect di atas; di sini cukup reset status "menempel di dasar".
+  useEffect(() => {
+    stickRef.current = true;
+    setLoadingOlder(false);
+  }, [current]);
+
+  const loadOlder = useCallback(async () => {
+    if (!current || loadingOlder || allMessages.length === 0) return;
+    const before = allMessages[0]?.sent_at;
+    if (!before) return;
+    const el = scrollRef.current;
+    stickRef.current = false; // posisi baca dijaga, jangan tarik ke dasar
+    setLoadingOlder(true);
+    try {
+      const res = await fetchOlderMessages(current, before);
+      if (el) prependRef.current = { height: el.scrollHeight, top: el.scrollTop };
+      setOlder((prev) => {
+        const base = prev && prev.threadId === current ? prev.messages : [];
+        const seen = new Set(base.map((m) => m.id));
+        return {
+          threadId: current,
+          messages: [...res.messages.filter((m: any) => !seen.has(m.id)), ...base],
+          hasMore: res.hasMore,
+        };
+      });
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [current, loadingOlder, allMessages]);
+
+  const setComposerAttachment = (next: ComposerAttachment | null) => {
+    attachmentRef.current = next;
+    setAttachment(next);
+  };
+
+  const releaseAttachment = (att: ComposerAttachment | null, removeObject: boolean) => {
+    if (!att) return;
+    if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+    if (removeObject && att.path) void removeOutboundObject(att.path);
+  };
+
+  useEffect(() => {
+    return () => {
+      pickGenRef.current += 1;
+      uploadAbortRef.current?.();
+      uploadAbortRef.current = null;
+      const pending = attachmentRef.current;
+      attachmentRef.current = null;
+      setAttachment(null);
+      releaseAttachment(pending, true);
+    };
+  }, [current]);
+
+  const metaWindowClosed = useMemo(() => {
+    // Semua thread dilayani Meta Cloud API, jadi jendela 24 jam berlaku untuk semuanya.
+    // Pesan masuk terakhir dari server (bisa di luar jendela pesan terbaru yang dimuat).
+    const latestIn = thread?.lastInboundAt ?? null;
+    const local = lastInboundAt(allMessages);
+    const newest = latestIn && local ? (Date.parse(latestIn) >= Date.parse(local) ? latestIn : local) : (latestIn ?? local);
+    return metaCustomerWindowClosed(newest);
+  }, [thread, allMessages]);
+
+  const attachmentBusy = attachment?.phase === "processing" || attachment?.phase === "uploading";
+
+  const submitReply = useCallback(
+    (payload: ComposerSendPayload, replaceClientId?: string | null): boolean => {
+      if (!current || metaWindowClosed) return false;
+      const path = payload.attachment?.path ?? null;
+      const fingerprint = sendFingerprint(current, payload.body, path);
+      if (!claimSend(inflightSends.current, fingerprint)) return false;
+
+      const clientId = crypto.randomUUID();
+      const item = createOutboxItem({
+        clientId,
+        threadId: current,
+        body: payload.body,
+        attachment: payload.attachment,
+      });
+      const threadId = current;
+      // Daftar pesan boleh menyusul: input sudah dikosongkan di composer.
+      startTransition(() => {
+        setOutbox((prev) => {
+          const base = replaceClientId ? removeOutboxItem(prev, replaceClientId) : prev;
+          return [...base, item];
+        });
+      });
+      stickRef.current = true;
+
+      const pending = attachmentRef.current;
+      if (pending && path && pending.path === path) {
+        attachmentRef.current = null;
+        setAttachment(null);
+      }
+
+      void sendFn({
+        data: {
+          threadId,
+          body: payload.body,
+          clientId,
+          ...(payload.attachment
+            ? {
+                attachment: {
+                  path: payload.attachment.path,
+                  name: payload.attachment.name,
+                  mime: payload.attachment.mime,
+                  size: payload.attachment.size,
+                },
+              }
+            : {}),
+        },
+      })
+        .then((res) => {
+          if (!res.ok) {
+            setOutbox((prev) => markOutboxFailed(prev, clientId, res.error));
+            toast.error(res.error);
+          }
+          void qc.invalidateQueries({ queryKey: ["wa-thread", threadId] });
+          void qc.invalidateQueries({ queryKey: ["wa-threads"] });
+        })
+        .catch((e: unknown) => {
+          const message = e instanceof Error ? e.message : "Pesan gagal dikirim.";
+          setOutbox((prev) => markOutboxFailed(prev, clientId, message));
+          toast.error(message);
+        })
+        .finally(() => {
+          releaseSend(inflightSends.current, fingerprint);
+        });
+      return true;
     },
-    onError: (e) => toast.error((e as Error).message),
-  });
+    [current, metaWindowClosed, sendFn, qc],
+  );
 
-  const draftMut = useMutation({
-    mutationFn: () => draftFn({ data: { threadId: current! } }),
-    onSuccess: (res) => setDraft(res.draft),
-    onError: (e) => toast.error((e as Error).message),
-  });
+  const onSendBrochure = useCallback(() => {
+    if (
+      brochureInflight.current ||
+      !canSendBrochure({ hasThread: !!current, metaWindowClosed, sending: brochureSending })
+    ) {
+      return;
+    }
+    const threadId = current as string;
+    brochureInflight.current = true;
+    setBrochureSending(true);
+    stickRef.current = true;
+    void sendBrochureFn({ data: { threadId } })
+      .then((res) => {
+        if (res.ok) {
+          toast.success(res.delivery === "link" ? "Brosur terkirim (sebagai tautan)" : "Brosur terkirim");
+        } else {
+          toast.error(res.error);
+        }
+      })
+      .catch((e: unknown) => {
+        toast.error(e instanceof Error ? e.message : "Brosur gagal dikirim.");
+      })
+      .finally(() => {
+        brochureInflight.current = false;
+        setBrochureSending(false);
+        void qc.invalidateQueries({ queryKey: ["wa-thread", threadId] });
+        void qc.invalidateQueries({ queryKey: ["wa-threads"] });
+      });
+  }, [current, metaWindowClosed, brochureSending, sendBrochureFn, qc]);
 
-  const classifyMut = useMutation({
-    mutationFn: () => classifyFn({ data: { threadId: current! } }),
-    onSuccess: (res) => {
-      toast.success(`Dianalisis: ${INTENT_STYLES[res.intent]?.label ?? res.intent}`);
-      qc.invalidateQueries({ queryKey: ["wa-threads"] });
-      qc.invalidateQueries({ queryKey: ["wa-thread", current] });
-    },
-    onError: (e) => toast.error((e as Error).message),
-  });
+  const retryRef = useRef<(message: any) => void>(() => {});
+  retryRef.current = (message: any) => {
+    if (!canRetryMessage(message)) return;
+    const payload = retryPayloadFromMessage(message);
+    if (!payload) return;
+    const clientId = readClientId(message);
+    const local = (message.metadata as { local_outbox?: boolean } | null)?.local_outbox === true;
+    submitReply(payload, local ? clientId : null);
+  };
+  const onRetryMessage = useCallback((message: any) => {
+    retryRef.current(message);
+  }, []);
+
+  const clearAttachment = () => {
+    pickGenRef.current += 1;
+    uploadAbortRef.current?.();
+    uploadAbortRef.current = null;
+    const pending = attachmentRef.current;
+    setComposerAttachment(null);
+    releaseAttachment(pending, true);
+  };
+
+  const onPickFile = async (list: FileList | null) => {
+    const file = list?.[0];
+    if (!file || !current || metaWindowClosed) return;
+    const checked = validateClientPick(file);
+    if (!checked.ok) {
+      toast.error(checked.error);
+      return;
+    }
+
+    const gen = ++pickGenRef.current;
+    uploadAbortRef.current?.();
+    uploadAbortRef.current = null;
+    releaseAttachment(attachmentRef.current, true);
+
+    setComposerAttachment({
+      phase: "processing",
+      name: file.name,
+      size: file.size,
+      mime: file.type,
+      previewUrl: null,
+      progress: 0,
+      path: null,
+    });
+
+    try {
+      const prepared = await prepareOutboundFile(file);
+      if (pickGenRef.current !== gen) {
+        if (prepared.previewUrl) URL.revokeObjectURL(prepared.previewUrl);
+        return;
+      }
+      const path = buildOutboundObjectPath(current, prepared.name);
+      setComposerAttachment({
+        phase: "uploading",
+        name: prepared.name,
+        size: prepared.blob.size,
+        mime: prepared.mime,
+        previewUrl: prepared.previewUrl,
+        progress: 0,
+        path,
+      });
+      const upload = uploadOutboundObject(path, prepared.blob, prepared.mime, (pct) => {
+        if (pickGenRef.current !== gen) return;
+        const currentAtt = attachmentRef.current;
+        if (!currentAtt || currentAtt.path !== path) return;
+        setComposerAttachment({ ...currentAtt, progress: pct });
+      });
+      uploadAbortRef.current = upload.abort;
+      await upload.promise;
+      if (pickGenRef.current !== gen) {
+        if (prepared.previewUrl) URL.revokeObjectURL(prepared.previewUrl);
+        void removeOutboundObject(path);
+        return;
+      }
+      uploadAbortRef.current = null;
+      setComposerAttachment({
+        phase: "ready",
+        name: prepared.name,
+        size: prepared.blob.size,
+        mime: prepared.mime,
+        previewUrl: prepared.previewUrl,
+        progress: 100,
+        path,
+      });
+    } catch (error) {
+      if ((error as { name?: string }).name === "AbortError") return;
+      if (pickGenRef.current !== gen) return;
+      const pending = attachmentRef.current;
+      setComposerAttachment(null);
+      if (pending?.previewUrl) URL.revokeObjectURL(pending.previewUrl);
+      if (pending?.path) void removeOutboundObject(pending.path);
+      toast.error((error as Error).message);
+    }
+  };
 
   const trainingMut = useMutation({
     mutationFn: (value: boolean) =>
@@ -481,18 +1098,7 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
     onError: (e) => toast.error((e as Error).message),
   });
 
-  const totalUnread = threads.reduce((s, t) => s + (t.unread_count ?? 0), 0);
-
-  // ─── Monitor mutations ─────────────────────────────────────────────────────
-  const dismissMut = useMutation({
-    mutationFn: (p: { alertId: string; status: "handled" | "dismissed"; notes?: string }) =>
-      dismissFn({ data: p }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["conv-alerts"] });
-      toast.success("Alert diselesaikan");
-    },
-    onError: (e) => toast.error((e as Error).message),
-  });
+  const threadCounts = threadsData?.counts ?? { all: 0, read: 0, unread: 0 };
 
   const manualAlertMut = useMutation({
     mutationFn: (p: { threadId: string; note: string }) =>
@@ -500,250 +1106,126 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
     onSuccess: () => {
       setManualAlertNote("");
       qc.invalidateQueries({ queryKey: ["conv-alerts"] });
-      toast.success("Alert manual berhasil dikirim ke super admin via Telegram!");
+      toast.success("Alert manual tercatat untuk super admin di monitor percakapan.");
     },
     onError: (e) => toast.error((e as Error).message),
   });
 
   return (
     <div
-      className="flex h-full min-h-0 flex-1 bg-background lg:grid"
+      className="flex h-full min-h-0 flex-1 bg-background lg:grid lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden"
       style={{ gridTemplateColumns: `300px 1fr ${rightOpen ? "320px" : "44px"}` }}
     >
       {/* THREADS LIST */}
-      <aside className={cn("min-h-0 flex-col border-r border-border bg-white w-full lg:w-auto lg:flex", activeId ? "hidden lg:flex" : "flex")}>
-        <div className="border-b border-border p-4">
-          {/* Tab switcher: Inbox | Monitor */}
-          <div className="flex gap-1 mb-3">
-            <button
-              onClick={() => setSidebarTab("inbox")}
-              className={cn(
-                "flex-1 flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors",
-                sidebarTab === "inbox"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:bg-accent/10",
-              )}
-            >
-              <Inbox className="h-3.5 w-3.5" />
-              Inbox
-              {totalUnread > 0 && (
-                <span className="ml-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-foreground/20 px-1 text-[9px] font-bold">
-                  {totalUnread}
-                </span>
-              )}
-            </button>
-            <button
-              onClick={() => setSidebarTab("monitor")}
-              className={cn(
-                "flex-1 flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors",
-                sidebarTab === "monitor"
-                  ? "bg-rose-600 text-white"
-                  : "text-muted-foreground hover:bg-accent/10",
-              )}
-            >
-              <Bell className="h-3.5 w-3.5" />
-              Monitor
-              {openAlerts.length > 0 && (
-                <span className={cn(
-                  "ml-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold",
-                  sidebarTab === "monitor" ? "bg-white/20" : "bg-rose-100 text-rose-700"
-                )}>
-                  {openAlerts.length}
-                </span>
-              )}
-            </button>
+      <aside className={cn("min-h-0 flex-col border-r border-border bg-white dark:bg-card w-full lg:w-auto lg:flex", activeId ? "hidden lg:flex" : "flex")}>
+        <div className="shrink-0 border-b border-border p-4">
+          <div className="relative">
+            <SearchIcon className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, phone, message"
+              className="h-11 pl-8 text-base md:h-8 md:text-xs"
+            />
           </div>
-
-          {sidebarTab === "inbox" && (
-            <>
-              <div className="relative mt-1">
-                <SearchIcon className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search name, phone, message"
-                  className="h-11 pl-8 text-base md:h-8 md:text-xs"
-                />
-              </div>
-              <div className="mt-2 flex gap-1">
-                {(["all", "unread", "open", "closed"] as const).map((f) => (
-                  <button
-                    key={f}
-                    onClick={() => setFilter(f)}
-                    className={cn(
-                      "min-h-9 rounded-md border px-2.5 py-1 text-[11px] uppercase tracking-wider transition-colors md:min-h-0 md:px-2 md:py-0.5 md:text-[10px]",
-                      filter === f
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border text-muted-foreground hover:bg-accent/10",
-                    )}
-                  >
-                    {f}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
+          <div className="mt-2 grid grid-cols-3 gap-1">
+            {(
+              [
+                { f: "all", label: "Inbox", n: threadCounts.all },
+                { f: "read", label: "Read", n: threadCounts.read },
+                { f: "unread", label: "Unread", n: threadCounts.unread },
+              ] as const
+            ).map(({ f, label, n }) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setFilter(f)}
+                aria-pressed={filter === f}
+                className={cn(
+                  "flex min-h-9 min-w-0 items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[11px] uppercase tracking-wider transition-colors md:min-h-0 md:py-0.5 md:text-[10px]",
+                  filter === f
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border text-muted-foreground hover:bg-accent/10",
+                )}
+              >
+                <span className="truncate">{label}</span>
+                <span
+                  className={cn(
+                    "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[9px] font-bold tracking-normal",
+                    filter === f
+                      ? "bg-primary-foreground/20"
+                      : f === "unread" && n > 0
+                        ? "bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300"
+                        : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {n}
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
 
-        {sidebarTab === "inbox" ? (
-          <ScrollArea className="flex-1">
+          <ScrollArea className="min-h-0 flex-1">
           <ul>
-            {filteredThreads.map((t) => {
-              const intent = INTENT_STYLES[t.intent ?? "other"] ?? INTENT_STYLES.other;
-              const active = current === t.id;
-              return (
-                <li key={t.id}>
-                  <button
-                    onClick={() => openThread(t.id)}
-                    className={cn(
-                      "group block w-full border-b border-border px-3 py-3 text-left transition-colors hover:bg-accent/10",
-                      active && "bg-accent/15",
-                    )}
-                  >
-                    <div className="flex items-start gap-3">
-                      <Avatar className="h-9 w-9 shrink-0">
-                        <AvatarFallback className="text-[11px] font-semibold">
-                          {contactInitials(t)}
-                        </AvatarFallback>
-                      </Avatar>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            {t.pinned && <Pin className="h-3 w-3 shrink-0 text-amber-500" />}
-                            <p className="truncate text-sm font-semibold">
-                              {contactDisplay(t)}
-                            </p>
-                            {((t as any)._mergedCount ?? 0) > 1 && (
-                              <span
-                                title={`${(t as any)._mergedCount} percakapan digabung`}
-                                className="flex items-center gap-0.5 shrink-0 rounded-full border border-border px-1 text-[9px] text-muted-foreground"
-                              >
-                                <GitMerge className="h-2.5 w-2.5" />
-                                {(t as any)._mergedCount}
-                              </span>
-                            )}
-                          </div>
-                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                            {timeAgo(t.last_message_at)}
-                          </span>
-                        </div>
-                        <p
-                          className={cn(
-                            "mt-0.5 truncate text-xs",
-                            (t.unread_count ?? 0) > 0
-                              ? "font-medium text-foreground"
-                              : "text-muted-foreground",
-                          )}
-                        >
-                          {t.last_message_preview}
-                        </p>
-                        <div className="mt-1.5 flex items-center gap-1.5">
-                          {t.intent && t.intent !== "other" && (
-                            <Badge
-                              variant="outline"
-                              className={cn("h-4 px-1.5 text-[9px] font-medium", intent.className)}
-                            >
-                              {intent.label}
-                            </Badge>
-                          )}
-                          {(t as any).ai_auto === false ? (
-                            <Badge
-                              variant="outline"
-                              className="h-4 px-1.5 text-[9px] border-amber-300 bg-amber-50 text-amber-700 dark:bg-amber-950/20 dark:text-amber-400 dark:border-amber-900/35"
-                            >
-                              Human
-                            </Badge>
-                          ) : (
-                            <Badge
-                              variant="outline"
-                              className="h-4 px-1.5 text-[9px] border-emerald-300 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/20 dark:text-emerald-400 dark:border-emerald-900/35"
-                            >
-                              AI Auto
-                            </Badge>
-                          )}
-                          {t.status === "closed" && (
-                            <Badge variant="outline" className="h-4 px-1.5 text-[9px]">
-                              closed
-                            </Badge>
-                          )}
-                          {(t.unread_count ?? 0) > 0 && (
-                            <span className="ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground">
-                              {t.unread_count}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </button>
-                </li>
-              );
-            })}
-            {filteredThreads.length === 0 && (
+            {filteredThreads.map((t) => (
+              <ThreadRow
+                key={t.id}
+                t={t}
+                active={current === t.id}
+                onOpen={openThread}
+                onPrefetch={prefetchThread}
+              />
+            ))}
+            {threadsPending && filteredThreads.length === 0 && <ThreadListSkeleton />}
+            {!threadsPending && filteredThreads.length === 0 && (
               <li className="p-6 text-center text-xs text-muted-foreground">No conversations</li>
+            )}
+            {threadsData?.hasMore && (
+              <li className="p-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-10 w-full text-xs lg:h-8"
+                  onClick={() => setThreadLimit((n) => (n ?? threadsParams.limit) + WA_PAGE.threadsStep)}
+                >
+                  Muat percakapan lebih lama
+                </Button>
+              </li>
             )}
           </ul>
         </ScrollArea>
-        ) : (
-          /* ── MONITOR PANEL ───────────────────────────────────────────────── */
-          <ScrollArea className="flex-1">
-            <div className="p-3 space-y-2">
-              {openAlerts.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-12 text-center">
-                  <CheckCircle2 className="h-8 w-8 text-emerald-400 mb-2" />
-                  <p className="text-xs font-medium text-emerald-700">Semua percakapan aman</p>
-                  <p className="text-[10px] text-muted-foreground mt-1">Tidak ada alert aktif saat ini</p>
-                </div>
-              ) : (
-                openAlerts.map((alert: any) => (
-                  <AlertCard
-                    key={alert.id}
-                    alert={alert}
-                    onOpenThread={(threadId: string) => {
-                      setSidebarTab("inbox");
-                      openThread(threadId);
-                    }}
-                    onHandled={(id: string) => dismissMut.mutate({ alertId: id, status: "handled" })}
-                    onDismissed={(id: string) => dismissMut.mutate({ alertId: id, status: "dismissed" })}
-                    isPending={dismissMut.isPending}
-                  />
-                ))
-              )}
-              {allAlerts.filter((a: any) => a.status !== "open").length > 0 && (
-                <details className="mt-4">
-                  <summary className="cursor-pointer text-[10px] uppercase tracking-widest text-muted-foreground py-1">
-                    Riwayat ({allAlerts.filter((a: any) => a.status !== "open").length})
-                  </summary>
-                  <div className="mt-2 space-y-2">
-                    {allAlerts
-                      .filter((a: any) => a.status !== "open")
-                      .slice(0, 20)
-                      .map((alert: any) => (
-                        <AlertCard
-                          key={alert.id}
-                          alert={alert}
-                          onOpenThread={(threadId: string) => {
-                            setSidebarTab("inbox");
-                            openThread(threadId);
-                          }}
-                          onHandled={() => {}}
-                          onDismissed={() => {}}
-                          isPending={false}
-                          readonly
-                        />
-                      ))}
-                  </div>
-                </details>
-              )}
-            </div>
-          </ScrollArea>
-        )}
       </aside>
 
       {/* CONVERSATION */}
-      <section className={cn("min-h-0 flex-col flex-1 w-full lg:flex", activeId ? "flex" : "hidden lg:flex")}>
-        {current && thread?.thread ? (
+      <section className={cn("min-h-0 min-w-0 flex-col flex-1 w-full max-lg:overflow-x-hidden lg:flex", activeId ? "flex" : "hidden lg:flex")}>
+        {current && !thread?.thread && threadPending ? (
           <>
-            <header className="flex items-center justify-between gap-2 border-b border-border bg-card px-3 py-2 md:px-5 md:py-3">
+            <header className="flex items-center gap-2 border-b border-border bg-card px-3 py-2 md:px-5 md:py-3">
+              <button
+                type="button"
+                onClick={() => {
+                  if (initialThreadId && window.history.length > 1) window.history.back();
+                  else closeThread();
+                }}
+                className="lg:hidden -ml-1 inline-flex h-10 w-10 items-center justify-center rounded-md hover:bg-accent/10"
+                aria-label="Kembali ke daftar"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+              <Skeleton className="h-9 w-9 shrink-0 rounded-full md:h-10 md:w-10" />
+              <div className="space-y-1.5">
+                <Skeleton className="h-3.5 w-32" />
+                <Skeleton className="h-3 w-20" />
+              </div>
+            </header>
+            <div className="min-h-0 flex-1 overflow-hidden bg-[#efeae2] px-3 py-3 dark:bg-[#0b141a] md:px-6 md:py-4">
+              <MessageListSkeleton />
+            </div>
+          </>
+        ) : current && thread?.thread ? (
+          <>
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-2 md:px-5 md:py-3">
               <div className="flex items-center gap-2 md:gap-3 min-w-0">
                 <button
                   type="button"
@@ -751,7 +1233,7 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                     if (initialThreadId && window.history.length > 1) window.history.back();
                     else closeThread();
                   }}
-                  className="lg:hidden -ml-1 inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent/10"
+                  className="lg:hidden -ml-1 inline-flex h-10 w-10 items-center justify-center rounded-md hover:bg-accent/10"
                   aria-label="Kembali ke daftar"
                 >
                   <ArrowLeft className="h-4 w-4" />
@@ -807,7 +1289,7 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                   onClick={() => {
                     const t = thread.thread;
                     if (!t) return;
-                    const currentlyAi = (t as any).ai_auto !== false;
+                    const currentlyAi = (t as any).ai_auto !== false && !isBotPaused(t);
                     takeoverMut.mutate(currentlyAi);
                   }}
                   className={cn(
@@ -816,13 +1298,13 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                     "dark:border-cyan-500 dark:text-cyan-400 dark:hover:bg-cyan-950/20"
                   )}
                   title={
-                    (thread.thread as any).ai_auto === false
-                      ? "Human mengambil alih. Klik untuk menyerahkan kembali ke AI."
+                    (thread.thread as any).ai_auto === false || isBotPaused(thread.thread)
+                      ? "Bot dijeda / Human mengambil alih. Klik untuk menyerahkan kembali ke AI."
                       : "AI aktif membalas. Klik untuk mengambil alih ke Human (Matikan AI)."
                   }
                   disabled={takeoverMut.isPending}
                 >
-                  {(thread.thread as any).ai_auto === false ? (
+                  {(thread.thread as any).ai_auto === false || isBotPaused(thread.thread) ? (
                     <>
                       <ArrowUpRight className="h-3.5 w-3.5 stroke-[2.2] sm:h-4 sm:w-4" />
                       <span className="sm:hidden">Ke AI</span>
@@ -836,6 +1318,7 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                     </>
                   )}
                 </Button>
+                {canDeleteThread && (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -849,85 +1332,64 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
+                )}
               </div>
             </header>
 
-            <div ref={scrollRef} className="relative flex-1 overflow-y-auto bg-[#efeae2] px-3 py-3 dark:bg-[#0b141a] md:px-6 md:py-4">
-              <div className="absolute inset-0 opacity-[0.06] dark:opacity-[0.03] pointer-events-none" style={{ backgroundImage: 'url("https://w7.pngwing.com/pngs/396/505/png-transparent-whatsapp-pattern-black-and-white-floral.png")', backgroundSize: '400px', backgroundRepeat: 'repeat' }} />
-              <div className="relative z-10">
-                <MessageStream messages={thread.messages} aiLabConfig={aiLabConfig} />
+            <div
+              ref={scrollRef}
+              onScroll={onScrollMessages}
+              className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#efeae2] px-3 py-3 dark:bg-[#0b141a] md:px-6 md:py-4"
+            >
+              {/* Pola latar dari host luar: hanya desktop (di HP = 1 request + TLS tambahan tiap buka). */}
+              {isDesktop && (
+                <div className="absolute inset-0 opacity-[0.06] dark:opacity-[0.03] pointer-events-none" style={{ backgroundImage: 'url("https://w7.pngwing.com/pngs/396/505/png-transparent-whatsapp-pattern-black-and-white-floral.png")', backgroundSize: '400px', backgroundRepeat: 'repeat' }} />
+              )}
+              <div ref={contentRef} className="relative z-10">
+                {hasOlder && (
+                  <div className="mb-3 flex justify-center">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="h-10 rounded-full px-4 text-xs lg:h-8"
+                      disabled={loadingOlder}
+                      onClick={() => void loadOlder()}
+                    >
+                      {loadingOlder ? "Memuat…" : "Muat pesan lebih lama"}
+                    </Button>
+                  </div>
+                )}
+                <MessageStream messages={visibleMessages} aiLabConfig={aiLabConfig} onRetry={onRetryMessage} />
               </div>
             </div>
 
-            <footer className="border-t border-border bg-card p-3">
-              <div className="flex flex-wrap items-center gap-1.5 pb-2">
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="sm" className="h-7 px-2 text-xs">
-                      <MessagesSquare className="mr-1.5 h-3.5 w-3.5" /> Templates
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-72">
-                    <DropdownMenuLabel className="text-[10px] uppercase tracking-wider">
-                      Quick reply templates
-                    </DropdownMenuLabel>
-                    <DropdownMenuSeparator />
-                    {TEMPLATES.map((t) => (
-                      <DropdownMenuItem key={t.label} onClick={() => setDraft(t.body)}>
-                        <div>
-                          <p className="text-xs font-medium">{t.label}</p>
-                          <p className="line-clamp-1 text-[10px] text-muted-foreground">{t.body}</p>
-                        </div>
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 px-2 text-xs"
-                  disabled={draftMut.isPending}
-                  onClick={() => draftMut.mutate()}
-                >
-                  <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-                  {draftMut.isPending ? "Drafting…" : "AI draft"}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 px-2 text-xs"
-                  disabled={classifyMut.isPending}
-                  onClick={() => classifyMut.mutate()}
-                >
-                  <Wand2 className="mr-1.5 h-3.5 w-3.5" />
-                  {classifyMut.isPending ? "Menganalisis…" : "Auto-tag"}
-                </Button>
-              </div>
-              <Textarea
-                placeholder="Type a reply…  ⌘/Ctrl + Enter to send"
-                rows={2}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && draft.trim()) {
-                    sendMut.mutate();
-                  }
+            <ReplyComposer
+              key={current}
+              compact={!isDesktop}
+              metaWindowClosed={metaWindowClosed}
+              metaWindowMessage={META_WINDOW_CLOSED_MESSAGE}
+              attachment={attachment}
+              attachmentBusy={attachmentBusy}
+              onSend={submitReply}
+              onPickFile={(list) => void onPickFile(list)}
+              onClearAttachment={clearAttachment}
+              fileAccept={WA_FILE_INPUT_ACCEPT}
+              onSendBrochure={onSendBrochure}
+              brochureSending={brochureSending}
+              onSendInvoice={() => setInvoiceOpen(true)}
+              invoiceDisabled={!canSendThreadInvoice({ hasThread: !!current, metaWindowClosed, sending: false })}
+            />
+            {current && (
+              <SendInvoiceDialog
+                threadId={current}
+                open={invoiceOpen}
+                onOpenChange={setInvoiceOpen}
+                onSent={() => {
+                  void qc.invalidateQueries({ queryKey: ["wa-thread", current] });
+                  void qc.invalidateQueries({ queryKey: ["wa-threads"] });
                 }}
-                className="min-h-16 resize-none text-base md:text-sm"
               />
-              <div className="mt-2 flex items-center justify-between">
-                <p className="font-mono text-[10px] text-muted-foreground">{draft.length} chars</p>
-                <Button
-                  size="sm"
-                  className="h-11 px-4 md:h-8"
-                  disabled={!draft.trim() || sendMut.isPending}
-                  onClick={() => sendMut.mutate()}
-                >
-                  <Send className="mr-2 h-3.5 w-3.5" />
-                  {sendMut.isPending ? "Sending…" : "Send"}
-                </Button>
-              </div>
-            </footer>
+            )}
           </>
         ) : (
           <div className="flex flex-1 items-center justify-center">
@@ -941,11 +1403,11 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
 
       {/* GUEST CONTEXT */}
       {!rightOpen ? (
-        <aside className="hidden lg:flex min-h-0 flex-col items-center border-l border-[#E2E8F0] bg-[#F8FAFC] py-3">
+        <aside className="hidden lg:flex min-h-0 flex-col items-center border-l border-[#E2E8F0] dark:border-border bg-[#F8FAFC] dark:bg-muted py-3">
           <button
             type="button"
             onClick={() => setRightOpen(true)}
-            className="rounded-md p-1.5 text-[#64748B] hover:bg-white hover:text-[#0F172A]"
+            className="rounded-md p-1.5 text-[#64748B] dark:text-muted-foreground hover:bg-white dark:hover:bg-muted hover:text-[#0F172A] dark:hover:text-foreground"
             title="Buka panel tamu"
             aria-label="Buka panel tamu"
           >
@@ -953,15 +1415,15 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
           </button>
         </aside>
       ) : (
-      <aside className="hidden lg:flex min-h-0 flex-col border-l border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A]">
-        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-4 py-2">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+      <aside className="hidden lg:flex min-h-0 flex-col border-l border-[#E2E8F0] dark:border-border bg-[#F8FAFC] dark:bg-muted text-[#0F172A] dark:text-foreground">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#E2E8F0] dark:border-border px-4 py-2">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-muted-foreground">
             Panel Tamu
           </p>
           <button
             type="button"
             onClick={() => setRightOpen(false)}
-            className="rounded-md p-1 text-[#64748B] hover:bg-white hover:text-[#0F172A]"
+            className="rounded-md p-1 text-[#64748B] dark:text-muted-foreground hover:bg-white dark:hover:bg-muted hover:text-[#0F172A] dark:hover:text-foreground"
             title="Tutup panel tamu"
             aria-label="Tutup panel tamu"
           >
@@ -969,10 +1431,10 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
           </button>
         </div>
         {current && thread?.thread ? (
-          <ScrollArea className="flex-1">
+          <ScrollArea className="min-h-0 flex-1">
             <div className="space-y-4 p-4">
-              <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 shadow-[0_1px_3px_rgba(15,23,42,0.08)]">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+              <div className="rounded-xl border border-[#E2E8F0] dark:border-border bg-white dark:bg-card p-3 shadow-[0_1px_3px_rgba(15,23,42,0.08)]">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-muted-foreground">
                   Guest
                 </p>
                 <div className="mt-2 flex items-center gap-3">
@@ -982,10 +1444,10 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                     </AvatarFallback>
                   </Avatar>
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-[#0F172A]">
+                    <p className="truncate text-sm font-semibold text-[#0F172A] dark:text-foreground">
                       {conversationNameLabel(thread.thread)}
                     </p>
-                    <p className="flex items-center gap-1 font-mono text-[11px] text-[#64748B]">
+                    <p className="flex items-center gap-1 font-mono text-[11px] text-[#64748B] dark:text-muted-foreground">
                       <Phone className="h-3 w-3" /> {conversationPhoneLabel(thread.thread)}
                     </p>
                   </div>
@@ -1001,8 +1463,8 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                 )}
               </div>
 
-              <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 shadow-[0_1px_3px_rgba(15,23,42,0.08)]">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+              <div className="rounded-xl border border-[#E2E8F0] dark:border-border bg-white dark:bg-card p-3 shadow-[0_1px_3px_rgba(15,23,42,0.08)]">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-muted-foreground">
                   Profile
                 </p>
                 {thread.guest ? (
@@ -1015,47 +1477,47 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                       <Row icon={UserIcon} label="Country" value={thread.guest.country} />
                     )}
                     {thread.guest.notes && (
-                      <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2">
-                        <p className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                      <div className="rounded-md border border-[#E2E8F0] dark:border-border bg-[#F8FAFC] dark:bg-muted p-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-muted-foreground">
                           Notes
                         </p>
-                        <p className="mt-1 text-xs font-medium text-[#0F172A]">{thread.guest.notes}</p>
+                        <p className="mt-1 text-xs font-medium text-[#0F172A] dark:text-foreground">{thread.guest.notes}</p>
                       </div>
                     )}
                   </dl>
                 ) : (
-                  <p className="mt-2 text-xs text-[#64748B]">
+                  <p className="mt-2 text-xs text-[#64748B] dark:text-muted-foreground">
                     No guest profile linked to this number yet.
                   </p>
                 )}
               </div>
 
-              <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 shadow-[0_1px_3px_rgba(15,23,42,0.08)]">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+              <div className="rounded-xl border border-[#E2E8F0] dark:border-border bg-white dark:bg-card p-3 shadow-[0_1px_3px_rgba(15,23,42,0.08)]">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-muted-foreground">
                   Latest Booking
                 </p>
                 {thread.booking ? (
                   <div className="mt-2 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 font-medium text-[#0F172A]">
+                      <span className="flex items-center gap-1.5 font-medium text-[#0F172A] dark:text-foreground">
                         <CalendarDays className="h-3.5 w-3.5 text-primary" />
                         {formatDateID(thread.booking.check_in)} →{" "}
                         {formatDateID(thread.booking.check_out)}
                       </span>
                       <StatusBadge kind="booking" value={thread.booking.status} />
                     </div>
-                    <p className="mt-1.5 text-[11px] font-medium text-[#0F172A]">
+                    <p className="mt-1.5 text-[11px] font-medium text-[#0F172A] dark:text-foreground">
                       {thread.booking.adults} adult{thread.booking.adults !== 1 && "s"}
                       {thread.booking.children > 0 && `, ${thread.booking.children} child`}
                     </p>
                     {thread.booking.special_requests && (
-                      <p className="mt-2 border-t border-[#E2E8F0] pt-2 text-[11px] italic text-[#64748B]">
+                      <p className="mt-2 border-t border-[#E2E8F0] dark:border-border pt-2 text-[11px] italic text-[#64748B] dark:text-muted-foreground">
                         "{thread.booking.special_requests}"
                       </p>
                     )}
                   </div>
                 ) : (
-                  <p className="mt-2 text-xs text-[#64748B]">No booking on file.</p>
+                  <p className="mt-2 text-xs text-[#64748B] dark:text-muted-foreground">No booking on file.</p>
                 )}
               </div>
 
@@ -1073,19 +1535,20 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                 clearing={clearSummaryMut.isPending}
               />
 
-              {/* ── MANUAL ALERT TO TELEGRAM ───────────────────────── */}
-              <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 shadow-[0_1px_3px_rgba(15,23,42,0.08)]">
-                <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+              {/* ── MANUAL ALERT (dashboard monitor) ───────────────── */}
+              <div className="rounded-xl border border-[#E2E8F0] dark:border-border bg-white dark:bg-card p-3 shadow-[0_1px_3px_rgba(15,23,42,0.08)]">
+                <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-muted-foreground">
                   <ShieldAlert className="h-3 w-3 text-rose-500" />
                   Eskalasi ke Super Admin
                 </p>
-                <p className="mt-1 text-[11px] text-[#64748B]">
-                  Kirim alert langsung ke super admin via Telegram jika percakapan ini butuh perhatian segera.
+                <p className="mt-1 text-[11px] text-[#64748B] dark:text-muted-foreground">
+                  Catat alert di monitor percakapan jika chat ini butuh perhatian segera.
                 </p>
                 <textarea
-                  className="mt-2 w-full resize-none rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-2 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:outline-none focus:ring-1 focus:ring-rose-400"
+                  className="mt-2 w-full resize-none rounded-md border border-[#E2E8F0] dark:border-border bg-[#F8FAFC] dark:bg-muted p-2 text-xs text-[#0F172A] dark:text-foreground placeholder:text-[#64748B] dark:placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-rose-400"
                   rows={2}
                   placeholder="Catatan untuk super admin (wajib)…"
+                  {...WA_KEYBOARD_TEXT_PROPS}
                   value={manualAlertNote}
                   onChange={(e) => setManualAlertNote(e.target.value)}
                 />
@@ -1101,13 +1564,13 @@ export function WhatsAppPage({ initialThreadId = null }: { initialThreadId?: str
                   }}
                 >
                   <Bell className="h-3.5 w-3.5" />
-                  {manualAlertMut.isPending ? "Mengirim…" : "Kirim Alert ke Telegram"}
+                  {manualAlertMut.isPending ? "Menyimpan…" : "Catat Alert"}
                 </Button>
               </div>
             </div>
           </ScrollArea>
         ) : (
-          <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-[#64748B]">
+          <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-[#64748B] dark:text-muted-foreground">
             Guest context will appear here.
           </div>
         )}
@@ -1200,7 +1663,7 @@ function WhatsappSummary({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-6 px-2 text-[10px] text-rose-600 hover:text-rose-700"
+                className="h-6 px-2 text-[10px] text-rose-600 dark:text-rose-400 hover:text-rose-700"
                 disabled={clearing}
                 onClick={() => {
                   if (window.confirm("Hapus Context Summary untuk thread ini?")) {
@@ -1285,6 +1748,7 @@ function WhatsappSummary({
             placeholder="Belum ada ringkasan obrolan. Chatbot akan merangkum otomatis setelah obrolan idle 5 menit, atau Anda dapat menulis ringkasan manual di sini..."
             rows={4}
             value={summary}
+            {...WA_KEYBOARD_TEXT_PROPS}
             onChange={(e) => setSummary(e.target.value)}
             className="resize-none text-xs leading-relaxed"
           />
@@ -1348,18 +1812,18 @@ function StatusBadge({
   kind: "booking" | "payment";
   value: string | null | undefined;
 }) {
-  if (!value) return <span className="text-[11px] font-medium text-[#0F172A]">—</span>;
+  if (!value) return <span className="text-[11px] font-medium text-[#0F172A] dark:text-foreground">—</span>;
   const v = String(value).toLowerCase();
-  let cls = "bg-slate-100 text-slate-700 border-slate-200";
+  let cls = "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700";
   if (kind === "payment") {
-    if (/(lunas|paid|success|completed|settled)/.test(v)) cls = "bg-emerald-100 text-emerald-800 border-emerald-200";
-    else if (/(pending|menunggu|proses|processing|dp|partial)/.test(v)) cls = "bg-amber-100 text-amber-800 border-amber-200";
-    else if (/(gagal|failed|refund|cancel|batal)/.test(v)) cls = "bg-rose-100 text-rose-800 border-rose-200";
+    if (/(lunas|paid|success|completed|settled)/.test(v)) cls = "bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800";
+    else if (/(pending|menunggu|proses|processing|dp|partial)/.test(v)) cls = "bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800";
+    else if (/(gagal|failed|refund|cancel|batal)/.test(v)) cls = "bg-rose-100 dark:bg-rose-900/50 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800";
   } else {
-    if (/(confirmed|checked_?in|active|aktif|paid)/.test(v)) cls = "bg-emerald-100 text-emerald-800 border-emerald-200";
-    else if (/(pending|hold|menunggu|awaiting|inquiry)/.test(v)) cls = "bg-amber-100 text-amber-800 border-amber-200";
-    else if (/(cancel|batal|no_?show|failed)/.test(v)) cls = "bg-rose-100 text-rose-800 border-rose-200";
-    else if (/(checked_?out|completed|done|selesai)/.test(v)) cls = "bg-slate-100 text-slate-700 border-slate-200";
+    if (/(confirmed|checked_?in|active|aktif|paid)/.test(v)) cls = "bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800";
+    else if (/(pending|hold|menunggu|awaiting|inquiry)/.test(v)) cls = "bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800";
+    else if (/(cancel|batal|no_?show|failed)/.test(v)) cls = "bg-rose-100 dark:bg-rose-900/50 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800";
+    else if (/(checked_?out|completed|done|selesai)/.test(v)) cls = "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700";
   }
   return (
     <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide", cls)}>
@@ -1374,14 +1838,14 @@ function SummaryField({ label, value }: { label: string; value: string | null | 
   const isBooking = lower.includes("status booking") || lower === "status booking";
   const isPayment = lower.includes("pembayaran") || lower.includes("payment");
   return (
-    <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1.5">
-      <p className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">{label}</p>
+    <div className="rounded-md border border-[#E2E8F0] dark:border-border bg-[#F8FAFC] dark:bg-muted px-2 py-1.5">
+      <p className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-muted-foreground">{label}</p>
       {isBooking || isPayment ? (
         <div className="mt-1">
           <StatusBadge kind={isPayment ? "payment" : "booking"} value={value ?? null} />
         </div>
       ) : (
-        <p className="truncate text-[11px] font-medium text-[#0F172A]">{display}</p>
+        <p className="truncate text-[11px] font-medium text-[#0F172A] dark:text-foreground">{display}</p>
       )}
     </div>
   );
@@ -1399,10 +1863,10 @@ function Row({
   if (!value) return null;
   return (
     <div className="flex items-start gap-2">
-      <Icon className="mt-0.5 h-3 w-3 text-[#64748B]" />
+      <Icon className="mt-0.5 h-3 w-3 text-[#64748B] dark:text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <p className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">{label}</p>
-        <p className="truncate text-xs font-medium text-[#0F172A]">{value}</p>
+        <p className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-muted-foreground">{label}</p>
+        <p className="truncate text-xs font-medium text-[#0F172A] dark:text-foreground">{value}</p>
       </div>
     </div>
   );
@@ -1484,35 +1948,37 @@ function MessageBadges({
   );
 }
 
-type AttachmentInfo = { url: string; kind: "image" | "video" | "audio" | "file"; name: string; mime: string };
+function readOcrMatch(metadata: unknown): Partial<PaymentMatchResult> | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const match = (metadata as { ocr_match?: unknown }).ocr_match;
+  if (!match || typeof match !== "object") return null;
+  return match as Partial<PaymentMatchResult>;
+}
 
-/**
- * Extract an attachment (image/video/audio/file) from a message's
- * metadata. Supports several common webhook field shapes so incoming
- * WhatsApp media is rendered regardless of the exact key used.
- */
-function getAttachment(m: any): AttachmentInfo | null {
-  const meta = (m.metadata ?? {}) as Record<string, any>;
-  const media = (meta.media ?? meta.attachment ?? null) as Record<string, any> | null;
-  const url =
-    meta.media_url ?? meta.mediaUrl ?? meta.attachment_url ?? meta.file_url ??
-    meta.fileUrl ?? meta.url ?? media?.url ?? media?.link ?? null;
-  if (!url || typeof url !== "string") return null;
+function OcrMatchNote({ metadata }: { metadata: unknown }) {
+  const match = readOcrMatch(metadata);
+  if (!match?.status) return null;
+  const summary = formatPaymentProofSummary(match);
+  if (!summary) return null;
+  const matched = String(match.status).startsWith("matched");
+  const destinationFlag = match.destination_ok === false;
+  return (
+    <div
+      className={cn(
+        "mt-1 max-w-[min(85%,34rem)] rounded-md px-2 py-1 text-[11px] leading-snug",
+        matched && !destinationFlag
+          ? "bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100"
+          : "bg-amber-50 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100",
+      )}
+    >
+      <p>{summary}</p>
+      {destinationFlag && <p className="mt-0.5 font-medium">Rekening tujuan perlu dicek staf.</p>}
+    </div>
+  );
+}
 
-  const mime = String(
-    meta.mime_type ?? meta.mimetype ?? meta.media_type ?? meta.content_type ??
-    media?.mime_type ?? media?.type ?? "",
-  ).toLowerCase();
-  const name =
-    String(meta.file_name ?? meta.filename ?? meta.media_name ?? media?.file_name ?? media?.filename ?? "") ||
-    (url.split("?")[0].split("/").pop() ?? "file");
-  const ext = (url.split("?")[0].split(".").pop() ?? "").toLowerCase();
-
-  const isImg = mime.startsWith("image/") || mime === "image" || ["jpg", "jpeg", "png", "webp", "gif", "bmp", "svg"].includes(ext);
-  const isVid = mime.startsWith("video/") || mime === "video" || ["mp4", "webm", "mov", "avi", "mkv"].includes(ext);
-  const isAud = mime.startsWith("audio/") || mime === "audio" || ["mp3", "ogg", "opus", "wav", "m4a", "aac"].includes(ext);
-  const kind: AttachmentInfo["kind"] = isImg ? "image" : isVid ? "video" : isAud ? "audio" : "file";
-  return { url, kind, name, mime };
+function getAttachment(m: any) {
+  return getMessageAttachment(m);
 }
 
 /** Render an attachment inside a message bubble (image/video/audio/file card). */
@@ -1522,22 +1988,35 @@ function MessageAttachment({ m }: { m: any }) {
 
   if (a.kind === "image") {
     return (
-      <a href={a.url} target="_blank" rel="noopener noreferrer" className="mb-1 block">
-        <img src={a.url} alt={a.name} className="max-h-64 w-full max-w-[280px] rounded-md object-cover" />
+      <a href={a.url} target="_blank" rel="noopener noreferrer" className="mb-1 block max-w-full">
+        <img
+          src={a.url}
+          alt={a.name}
+          loading="lazy"
+          decoding="async"
+          className="max-h-52 w-full max-w-full rounded-md bg-black/5 object-cover min-[700px]:max-h-64 min-[700px]:max-w-[280px]"
+        />
       </a>
     );
   }
   if (a.kind === "video") {
-    return <video src={a.url} controls className="mb-1 max-h-64 w-full max-w-[280px] rounded-md" />;
+    return (
+      <video
+        src={a.url}
+        controls
+        preload="none"
+        className="mb-1 max-h-52 w-full max-w-full rounded-md min-[700px]:max-h-64 min-[700px]:max-w-[280px]"
+      />
+    );
   }
   if (a.kind === "audio") {
-    return <audio src={a.url} controls className="mb-1 w-[240px]" />;
+    return <audio src={a.url} controls preload="none" className="mb-1 w-full max-w-full min-[700px]:max-w-[240px]" />;
   }
   // Generic file (PDF, doc, etc.) — card with icon + name + download.
   const label = a.mime.includes("pdf") || a.name.toLowerCase().endsWith(".pdf") ? "PDF" : (a.mime || "Berkas");
   return (
     <a href={a.url} target="_blank" rel="noopener noreferrer"
-      className="mb-1 flex items-center gap-2.5 rounded-md bg-black/[0.06] px-2.5 py-2 transition hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/15">
+      className="mb-1 flex max-w-full items-center gap-2.5 rounded-md bg-black/[0.06] px-2.5 py-2 transition hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/15">
       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-red-500 text-white">
         <FileText className="h-4 w-4" />
       </span>
@@ -1550,10 +2029,161 @@ function MessageAttachment({ m }: { m: any }) {
   );
 }
 
-function MessageStream({ messages, aiLabConfig }: { messages: any[]; aiLabConfig?: { id: string | null; config: AiLabConfig } }) {
+function ThreadListSkeleton() {
+  return (
+    <>
+      {Array.from({ length: 7 }, (_, i) => (
+        <li key={i} className="flex items-start gap-3 border-b border-border px-3 py-3" aria-hidden>
+          <Skeleton className="h-9 w-9 shrink-0 rounded-full" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <Skeleton className="h-3.5 w-2/5" />
+            <Skeleton className="h-3 w-4/5" />
+          </div>
+        </li>
+      ))}
+    </>
+  );
+}
+
+function MessageListSkeleton() {
+  const rows = [
+    ["items-start", "w-44"],
+    ["items-end", "w-52"],
+    ["items-start", "w-56"],
+    ["items-end", "w-40"],
+    ["items-start", "w-48"],
+  ];
+  return (
+    <div className="space-y-3 px-1 py-2" aria-hidden>
+      {rows.map(([align, w], i) => (
+        <div key={i} className={cn("flex flex-col", align)}>
+          <Skeleton className={cn("h-9 max-w-[76%] rounded-md bg-black/10", w)} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const MessageBubble = memo(function MessageBubble({
+  m,
+  aiLabConfig,
+  onRetry,
+}: {
+  m: any;
+  aiLabConfig?: { id: string | null; config: AiLabConfig };
+  onRetry: (message: any) => void;
+}) {
+  const meta = (m.metadata ?? null) as {
+    send_status?: string;
+    file_name?: string;
+    local_outbox?: boolean;
+    media_url?: string;
+  } | null;
+  const failed = meta?.send_status === "failed";
+  const sending = meta?.send_status === "sending";
+  const localFile = meta?.local_outbox && !meta.media_url && meta.file_name ? meta.file_name : null;
+
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 max-w-full flex-col",
+        m.direction === "out" ? "items-end pl-6 min-[700px]:pl-16" : "items-start pr-6 min-[700px]:pr-16",
+      )}
+    >
+      <div
+        className={cn(
+          "relative flex min-w-0 max-w-[min(85%,34rem)] flex-col overflow-hidden whitespace-pre-wrap break-words rounded-md px-2 pb-1 pt-1 text-[13px] shadow-sm min-[700px]:max-w-[min(75%,36rem)]",
+          m.direction === "out"
+            ? "rounded-tr-none bg-[#d9fdd3] text-[#111b21] dark:bg-[#005c4b] dark:text-[#e9edef]"
+            : "rounded-tl-none bg-[#ffffff] text-[#111b21] dark:bg-[#202c33] dark:text-[#e9edef]",
+          failed && "ring-1 ring-red-400",
+          sending && "opacity-90",
+        )}
+      >
+        <div
+          className={cn(
+            "absolute top-0 h-2.5 w-1.5",
+            m.direction === "out"
+              ? "-right-1.5 bg-[#d9fdd3] dark:bg-[#005c4b] rounded-bl-full"
+              : "-left-1.5 bg-[#ffffff] dark:bg-[#202c33] rounded-br-full",
+          )}
+          style={{
+            clipPath: m.direction === "out" ? "polygon(0 0, 100% 0, 0 100%)" : "polygon(0 0, 100% 0, 100% 100%)",
+          }}
+        />
+        <MessageAttachment m={m} />
+        {localFile && <span className="mb-0.5 block text-[12px] font-medium">📎 {localFile}</span>}
+        {m.body && <span className="leading-[17px]">{m.body}</span>}
+        <div className="mt-px flex items-center gap-1 self-end font-sans text-[9px] text-[#667781] dark:text-[#8596a0]">
+          {formatTimeID(m.sent_at)}
+          {sending && <span className="font-medium">Mengirim</span>}
+          {failed && <span className="font-medium text-red-600 dark:text-red-300">Gagal</span>}
+        </div>
+      </div>
+      <ReactionPills metadata={m.metadata} out={m.direction === "out"} />
+      {m.direction !== "out" && <OcrMatchNote metadata={m.metadata} />}
+      <MessageBadges m={m} aiLabConfig={aiLabConfig} />
+      {canRetryMessage(m) && (
+        <button
+          type="button"
+          className="mt-0.5 inline-flex min-h-11 touch-manipulation items-center rounded-full px-3 text-xs font-semibold text-red-700 active:scale-95 dark:text-red-300"
+          style={{ touchAction: "manipulation" }}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            onRetry(m);
+          }}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          Coba lagi
+        </button>
+      )}
+    </div>
+  );
+});
+
+/** Reaction emoji menempel di tepi bawah bubble, seperti WhatsApp. */
+function ReactionPills({ metadata, out }: { metadata: unknown; out: boolean }) {
+  const pills = summarizeReactions(metadata);
+  if (!pills.length) return null;
+  const label = pills.map((p) => (p.count > 1 ? `${p.emoji} ${p.count}` : p.emoji)).join(" ");
+  return (
+    <div
+      className={cn(
+        "relative z-[1] -mt-1.5 mb-1 flex max-w-[min(85%,34rem)] flex-wrap gap-0.5",
+        out ? "mr-2 justify-end" : "ml-2 justify-start",
+      )}
+      aria-label={`Reaksi: ${label}`}
+      title={`Reaksi: ${label}`}
+    >
+      {pills.map((p) => (
+        <span
+          key={p.emoji}
+          className="inline-flex h-[22px] items-center gap-0.5 rounded-full border border-[#e9edef] bg-white px-1.5 text-[13px] leading-none shadow-sm dark:border-[#0b141a] dark:bg-[#202c33]"
+        >
+          <span>{p.emoji}</span>
+          {p.count > 1 && (
+            <span className="font-sans text-[10px] text-[#667781] dark:text-[#8596a0]">{p.count}</span>
+          )}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+const MessageStream = memo(function MessageStream({
+  messages,
+  aiLabConfig,
+  onRetry,
+}: {
+  messages: any[];
+  aiLabConfig?: { id: string | null; config: AiLabConfig };
+  onRetry: (message: any) => void;
+}) {
   const groups: { label: string; items: any[] }[] = [];
   let last = "";
   for (const m of messages) {
+    if (isLegacyReactionBubble(m)) continue;
     const lbl = dateLabel(m.sent_at);
     if (lbl !== last) {
       groups.push({ label: lbl, items: [] });
@@ -1573,91 +2203,12 @@ function MessageStream({ messages, aiLabConfig }: { messages: any[]; aiLabConfig
           </div>
           <div className="space-y-1 relative z-10">
             {g.items.map((m) => (
-              <div
-                key={m.id}
-                className={cn("flex flex-col group", m.direction === "out" ? "items-end pl-16" : "items-start pr-16")}
-              >
-                <div
-                  className={cn(
-                    "relative whitespace-pre-wrap rounded-md px-2 pb-1 pt-1 text-[13px] shadow-sm flex flex-col",
-                    m.direction === "out"
-                      ? "rounded-tr-none bg-[#d9fdd3] text-[#111b21] dark:bg-[#005c4b] dark:text-[#e9edef]"
-                      : "rounded-tl-none bg-[#ffffff] text-[#111b21] dark:bg-[#202c33] dark:text-[#e9edef]",
-                  )}
-                  style={{ maxWidth: '76%' }}
-                >
-                  {/* Tail for bubbles */}
-                  <div className={cn(
-                    "absolute top-0 h-2.5 w-1.5",
-                    m.direction === "out"
-                      ? "-right-1.5 bg-[#d9fdd3] dark:bg-[#005c4b] rounded-bl-full"
-                      : "-left-1.5 bg-[#ffffff] dark:bg-[#202c33] rounded-br-full"
-                  )} style={{ clipPath: m.direction === "out" ? 'polygon(0 0, 100% 0, 0 100%)' : 'polygon(0 0, 100% 0, 100% 100%)' }} />
-
-                  <MessageAttachment m={m} />
-                  {m.body && <span className="leading-[17px]">{m.body}</span>}
-                  <div
-                    className={cn(
-                      "mt-px self-end font-sans text-[9px] flex items-center gap-1",
-                      m.direction === "out"
-                        ? "text-[#667781] dark:text-[#8596a0]"
-                        : "text-[#667781] dark:text-[#8596a0]",
-                    )}
-                  >
-                    {formatTimeID(m.sent_at)}
-                  </div>
-                </div>
-                  <MessageBadges m={m} aiLabConfig={aiLabConfig} />
-              </div>
+              <MessageBubble key={m.id} m={m} aiLabConfig={aiLabConfig} onRetry={onRetry} />
             ))}
           </div>
         </div>
       ))}
     </div>
   );
-}
+});
 
-// ─── Conversation Monitor Alert Card ─────────────────────────────────────────
-// Stub minimal — full UI alert dapat diperluas kemudian.
-interface AlertCardProps {
-  alert: { id: string; thread_id?: string | null; title?: string | null; message?: string | null; severity?: string | null; status?: string | null; created_at?: string | null };
-  onOpenThread: (threadId: string) => void;
-  onHandled: (id: string) => void;
-  onDismissed: (id: string) => void;
-  isPending: boolean;
-  readonly?: boolean;
-}
-
-function AlertCard({ alert, onOpenThread, onHandled, onDismissed, isPending, readonly }: AlertCardProps) {
-  return (
-    <div className="rounded-lg border border-border bg-card p-3 text-xs space-y-2">
-      <div className="flex items-start gap-2">
-        <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
-        <div className="flex-1 min-w-0">
-          <div className="font-medium truncate">{alert.title ?? "Alert"}</div>
-          {alert.message && (
-            <p className="text-muted-foreground line-clamp-2 mt-0.5">{alert.message}</p>
-          )}
-          {alert.created_at && (
-            <div className="text-[10px] text-muted-foreground mt-1">{formatRelativeDateID(alert.created_at)}</div>
-          )}
-        </div>
-      </div>
-      {!readonly && (
-        <div className="flex gap-1.5">
-          {alert.thread_id && (
-            <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => onOpenThread(alert.thread_id!)}>
-              Buka
-            </Button>
-          )}
-          <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={isPending} onClick={() => onHandled(alert.id)}>
-            <CheckCircle2 className="h-3 w-3 mr-1" /> Ditangani
-          </Button>
-          <Button size="sm" variant="ghost" className="h-7 text-[11px]" disabled={isPending} onClick={() => onDismissed(alert.id)}>
-            <XCircle className="h-3 w-3 mr-1" /> Tutup
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}

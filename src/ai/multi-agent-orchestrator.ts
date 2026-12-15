@@ -1,3 +1,13 @@
+import { parseCompleteReply, isTruncatedFinish } from "./reply-integrity";
+import { findAcceptedOffer } from "./state-machine/offer-acceptance";
+import { fmtDateID, nextDay, todayWIB } from "@/lib/date";
+import { startBookingDetails } from "@/tools/start-booking.tool";
+import {
+  decideRoomSelection,
+  formatCheckoutOnlyQuestion,
+  resumePendingSelection,
+} from "@/ai/state-machine/room-selection";
+import { formatRoomQuoteText } from "@/services/pricing/price-quote";
 /**
  * Multi-Agent Orchestrator.
  *
@@ -23,15 +33,21 @@ import type {
   AgentKey,
   IntentCategory,
 } from "./agents/types";
-import { mentionsExplicitDateSignal } from "@/lib/id-date";
+import {
+  isRelativeDayResolution,
+  mentionsExplicitDateSignal,
+  nowForStayParsing,
+  resolveRelativeDayRange,
+} from "@/lib/id-date";
 import { classifyIntent } from "./router/intent-classifier";
 import { routeToAgent } from "./router/agent-router";
 import { getAgent } from "./agents/registry";
 import { ASK_AGENT_TOOL_NAME } from "./agents/manager.agent";
 import { executeTool } from "@/tools/executor";
-import { parseManagerCommand, formatManagerCommandResult, formatRoomRatesList } from "./manager-command-parser";
-import type { ToolContext } from "@/tools/types";
-import { getBookingState, processBookingState, isDataEntryState } from "./state-machine/booking-machine";
+import { dispatchManagerChat } from "@/services/manager-chat/dispatch";
+import type { ManagerRole } from "@/services/manager-chat/rbac";
+import type { ToolContext, ToolHandler } from "@/tools/types";
+import { getBookingState, processBookingState, isDataEntryState, ROOM_CHANGE_INTENT_RE } from "./state-machine/booking-machine";
 import { getMissingSlots, formatPartialBookingSummary, extractAllSlots } from "./state-machine/flexible-slot-extractor";
 import { resolveContext, seedEntityFromSummary } from "./router/context-resolver";
 import { rewriteQuery } from "./router/query-rewriter";
@@ -43,6 +59,7 @@ import {
 import { normalizeAssistantName } from "./agents/persona";
 import { runDeferred } from "@/lib/cf-context";
 import { burstWantsMedia, isMediaRequest } from "@/services/wa-autoreply/message-parsers";
+import { emptyMediaDelivery, noteMediaToolResult, type MediaDelivery } from "@/services/reply-postprocess";
 import { shouldSkipOrchestratorTrainingRetrieval } from "./router/message-gates";
 import { reportAiGatewayFailureAsync } from "@/services/ai-credit-alert";
 
@@ -137,9 +154,8 @@ function formatToolDraftReply(toolName: string, output: string): string | null {
         .map((r: any) => {
           const available = Number(r.kamar_tersedia ?? 0);
           const icon = available > 0 ? "✅" : "❌";
-          const price = Number(r.harga_per_malam ?? r.nightly_rate ?? 0).toLocaleString("id-ID");
           const stock = Number.isFinite(available) ? `${available} kamar tersedia` : "stok belum diatur";
-          return `${icon} ${r.nama}: ${stock}, Rp${price}/malam`;
+          return `${icon} ${r.nama}: ${stock}${formatRoomQuoteText(r)}`;
         })
         .join("\n");
       if (rows) {
@@ -218,6 +234,16 @@ function selectRecoveryClassifierQuery(lastUserMsg: string, unansweredMessages?:
  *     hasil + mengirim WhatsApp.
  *   - Retry hanya dijalankan bila sisa waktu memang cukup untuk satu
  *     panggilan penuh lagi (lihat `callLlm`).
+ *
+ * Timeout per panggilan TIDAK dinaikkan dari 10 detik. Worst case satu
+ * `callLlm` adalah 10s + 0,5s backoff + 10s retry = 20,5s, sementara
+ * `AI_TIMEOUT_MS` 22s dan `HANDLE_ONE_DEADLINE_MS` 26s. Menaikkan plafon
+ * ke 12s membuat worst case 24,5s — melewati anggaran AI dan mudah
+ * dipotong AbortController luar (gejala `ai_no_reply` yang sama). Insiden
+ * 6 Des 2026 (latensi 14320ms, "LLM gateway error") selesai di jalur
+ * deterministik rombongan, bukan dengan menunggu LLM lebih lama. Bila
+ * panggilan lanjutan gagal setelah tool sudah menghasilkan draf, draf
+ * itulah yang dikirim.
  */
 const LLM_CALL_TIMEOUT_MAX_MS = 10_000;
 /** Lantai timeout — di bawah ini panggilan hampir pasti sia-sia. */
@@ -228,9 +254,57 @@ const LLM_BUDGET_RESERVE_MS = 1_500;
 const LLM_MAX_RETRIES = 1;
 
 /**
- * Timeout efektif untuk satu panggilan LLM berdasarkan sisa anggaran.
- * `null` berarti sisa waktu sudah tidak cukup untuk memanggil sama sekali.
+ * Model untuk SATU retry sesudah timeout.
+ *
+ * Audit ai_retry_audit 7 Nov–6 Des 2026: setiap retry Front Office memakai
+ * model yang sama dengan prompt yang sama, tapi hanya mendapat sisa anggaran
+ * 3,9–7,4 detik setelah panggilan pertama habis 10 detik — dan SEMUANYA
+ * timeout lagi. Model lite di gateway yang sama menjawab prompt yang sama
+ * jauh lebih cepat, jadi retry punya peluang selesai.
+ *
+ * `AI_RETRY_MODEL=off` mematikan pergantian. Hanya berlaku untuk model
+ * `google/*` (gateway Lovable); model lain di-retry apa adanya.
  */
+export const DEFAULT_RETRY_MODEL = "google/gemini-2.5-flash-lite";
+let retryModelRejected = false;
+
+export function resolveRetryConfig(
+  config: AiClientConfig,
+  reason: string,
+  env: Record<string, string | undefined> = process.env,
+): AiClientConfig {
+  if (reason !== "timeout" || retryModelRejected) return config;
+  const raw = env.AI_RETRY_MODEL?.trim();
+  if (raw && /^(off|none|false|0)$/i.test(raw)) return config;
+  const model = raw || DEFAULT_RETRY_MODEL;
+  if (!config.model?.startsWith("google/") || model === config.model) return config;
+  return { ...config, model };
+}
+
+/** Untuk tes: pulihkan status "model retry ditolak gateway". */
+export function resetRetryModelState(): void {
+  retryModelRejected = false;
+}
+
+/** True bila sisa anggaran tidak cukup untuk satu panggilan LLM lagi. */
+export function shouldAbandonLlmRound(deadlineAt?: number): boolean {
+  return resolveCallTimeoutMs(deadlineAt) === null;
+}
+
+/**
+ * Panggilan LLM gagal. Kalau tool sudah menyusun balasan tamu, kirim itu
+ * — jangan buang jadi `ai_no_reply` / "LLM gateway error".
+ */
+export function recoverReplyAfterLlmFailure(draft: string | null): {
+  reply: string | null;
+  error?: string;
+} {
+  const text = draft?.trim() ?? "";
+  if (text) return { reply: text };
+  return { reply: null, error: "LLM gateway error" };
+}
+
+/** Timeout efektif satu panggilan. `null` = sisa waktu tidak cukup untuk memanggil. */
 function resolveCallTimeoutMs(deadlineAt?: number): number | null {
   if (!deadlineAt) return LLM_CALL_TIMEOUT_MAX_MS;
   const remaining = deadlineAt - Date.now() - LLM_BUDGET_RESERVE_MS;
@@ -263,10 +337,8 @@ async function callLlmOnce(
       body: JSON.stringify({
         model: config.model,
         temperature: 0.6,
-        // Balasan WhatsApp pendek; 800 token (~3000 karakter) cukup bahkan
-        // untuk daftar booking manager. Nilai lama 2000 memperpanjang tail
-        // latency saat model "kebablasan" menulis panjang.
-        max_tokens: 800,
+        // Allow complete quotes and JSON; reject truncated completions below.
+        max_tokens: 2000,
         messages,
         tools: tools.length > 0 ? tools : undefined,
         tool_choice: tools.length > 0 ? "auto" : undefined,
@@ -307,6 +379,7 @@ async function callLlm(
   deadlineAt?: number,
 ): Promise<{ response: LlmResponse | null; retries: Array<{ attempt: number; reason: string; latency_ms: number }> }> {
   const retries: Array<{ attempt: number; reason: string; latency_ms: number }> = [];
+  let callConfig = config;
   for (let attempt = 0; attempt <= LLM_MAX_RETRIES; attempt++) {
     const timeoutMs = resolveCallTimeoutMs(deadlineAt);
     if (timeoutMs === null) {
@@ -318,10 +391,17 @@ async function callLlm(
     }
 
     const t0 = Date.now();
-    const r = await callLlmOnce(config, messages, agent, tools, signal, timeoutMs);
+    const r = await callLlmOnce(callConfig, messages, agent, tools, signal, timeoutMs);
     if (r.ok) return { response: r.data, retries };
     const latency_ms = Date.now() - t0;
     retries.push({ attempt, reason: r.reason, latency_ms });
+    const onRetryModel = callConfig.model !== config.model;
+    if (onRetryModel && (r.reason === "http_400" || r.reason === "http_404")) {
+      // Gateway menolak model retry: jangan pakai lagi di isolate ini.
+      retryModelRejected = true;
+      console.warn(`[MultiAgent][${agent.key}] model retry ${callConfig.model} ditolak (${r.reason}) — dimatikan`);
+      return { response: null, retries };
+    }
     if (!r.retriable) {
       // ── Failover kredit: bila gateway Lovable menolak karena kredit
       // (402/403) dan OPENAI_API_KEY tersedia, coba SATU kali lewat OpenAI
@@ -363,7 +443,11 @@ async function callLlm(
         console.warn(`[MultiAgent][${agent.key}] lewati retry LLM — sisa anggaran tidak cukup`);
         return { response: null, retries };
       }
-      console.warn(`[MultiAgent][${agent.key}] retry LLM (attempt ${attempt + 1}) — reason: ${r.reason}`);
+      callConfig = resolveRetryConfig(config, r.reason);
+      console.warn(
+        `[MultiAgent][${agent.key}] retry LLM (attempt ${attempt + 1}) — reason: ${r.reason}` +
+          (callConfig.model !== config.model ? `, model ${callConfig.model}` : ""),
+      );
       await new Promise((res) => setTimeout(res, BACKOFF_MS));
     }
   }
@@ -429,8 +513,10 @@ async function runAgent(
   error?: string;
   retries?: Array<{ attempt: number; reason: string; latency_ms: number }>;
   loopAlert?: { toolName: string; repeatCount: number; lastArgs?: string; sampleOutput?: string };
+  mediaDelivery: MediaDelivery;
 }> {
   const toolsUsed = new Set<string>();
+  const mediaDelivery = emptyMediaDelivery();
   const allRetries: Array<{ attempt: number; reason: string; latency_ms: number }> = [];
   let emptyCompletionRetried = false;
   let lastToolDraftReply: string | null = null;
@@ -557,12 +643,18 @@ async function runAgent(
       `• Menginap: ${ab.checkIn} → ${ab.checkOut}\n` +
       `• Status: ${ab.status}${ab.paymentStatus ? ` / pembayaran: ${ab.paymentStatus}` : ""}\n` +
       (roomLines ? `• Kamar & harga yang sudah disepakati:\n${roomLines}\n` : "") +
-      `• Total: ${idr(ab.totalAmount)}` +
-      (ab.paidAmount && ab.paidAmount > 0 ? `, sudah dibayar ${idr(ab.paidAmount)}` : "") +
+      `• Total: ${idr(ab.totalAmount)}\n` +
+      `• Sudah dibayar: ${idr(Math.max(0, ab.paidAmount ?? 0))}\n` +
+      `• Sisa yang belum dibayar: ${idr(Math.max(0, ab.totalAmount - Math.max(0, ab.paidAmount ?? 0)))}` +
       `\nATURAN: Jika tamu bertanya soal harga/kamar untuk booking yang SAMA ini, ` +
       `pakai HARGA TERKUNCI di atas — JANGAN meng-quote ulang harga dinamis terbaru ` +
       `yang bisa berbeda. Jangan menaikkan harga yang sudah disepakati. Kalau tamu ` +
-      `minta tanggal/kamar BARU di luar booking ini, barulah cek harga terkini seperti biasa.`;
+      `minta tanggal/kamar BARU di luar booking ini, barulah cek harga terkini seperti biasa.\n` +
+      `ATURAN PINDAH/UPGRADE KAMAR: Bila tamu ingin mengganti tipe kamar booking ini, yang harus ` +
+      `dibayar = TOTAL BARU − SUDAH DIBAYAR (di atas), BUKAN sekadar selisih harga per malam. ` +
+      `Sebutkan total lama → total baru, tambahan biaya, sudah dibayar, dan sisa yang perlu ditransfer. ` +
+      `JANGAN memulai booking baru (start_booking/create_booking) untuk tanggal yang sama; ` +
+      `perubahan diproses staf.`;
   }
 
   if (agentCtx.bookingInProgress) {
@@ -585,7 +677,7 @@ async function runAgent(
     dynamicPrompt +=
       `\nJawab pertanyaan inti tamu secara langsung, ringkas, dan terpadu dalam satu balasan.` +
       ` Jika ada pesan yang hanya konteks sumber (mis. TikTok/Instagram/lampiran), boleh akui sangat singkat lalu kembali ke kebutuhan utama.` +
-      ` Jangan memakai preamble recovery seperti "Maaf Kak, saya bantu lanjutkan ya", jangan memperkenalkan diri ulang, dan jangan menambahkan "Ada yang bisa Rani bantu?" ketika kebutuhan tamu sudah jelas.` +
+      ` Jangan memakai preamble recovery seperti "Maaf Kak, saya bantu lanjutkan ya", jangan memperkenalkan diri ulang, dan jangan menambahkan "Ada yang bisa kami bantu?" ketika kebutuhan tamu sudah jelas.` +
       ` Untuk pertanyaan ketersediaan tanpa tanggal eksplisit, jangan panggil tool availability; cukup tanyakan tanggal check-in dan check-out secara singkat.`;
   }
 
@@ -609,11 +701,27 @@ async function runAgent(
 
 
   for (let turn = 0; turn < maxTurns; turn++) {
+    // Setelah tool sudah punya draf, jangan mulai panggilan yang tidak muat
+    // di sisa anggaran. Itu yang memotong balasan rombongan jadi ai_no_reply.
+    if (turn > 0 && lastToolDraftReply && shouldAbandonLlmRound(deadlineAt)) {
+      console.warn(
+        `[MultiAgent][${agent.key}] anggaran habis setelah tool — pakai draf, tanpa panggilan LLM lagi`,
+      );
+      const recovered = recoverReplyAfterLlmFailure(lastToolDraftReply);
+      return {
+        reply: recovered.reply,
+        toolsUsed: Array.from(toolsUsed),
+        mediaDelivery,
+        ...(recovered.error ? { error: recovered.error } : {}),
+        ...(allRetries.length ? { retries: allRetries } : {}),
+      };
+    }
+
     const { response: json, retries } = await callLlm(
       llmConfig,
       messages,
       agent,
-      agentTools,
+      emptyCompletionRetried ? [] : agentTools,
       signal,
       deadlineAt,
     );
@@ -622,47 +730,28 @@ async function runAgent(
     logTokenUsage(agent.key, turn, json);
 
     if (!json) {
+      const recovered = recoverReplyAfterLlmFailure(lastToolDraftReply);
+      if (recovered.reply) {
+        console.warn(
+          `[MultiAgent][${agent.key}] LLM gagal — mengirim draf tool, bukan fallback gateway`,
+        );
+      }
       return {
-        reply: null,
+        reply: recovered.reply,
         toolsUsed: Array.from(toolsUsed),
-        error: "LLM gateway error",
+        mediaDelivery,
+        ...(recovered.error ? { error: recovered.error } : {}),
         ...(allRetries.length ? { retries: allRetries } : {}),
       };
     }
 
     const assistantMsg = json.choices?.[0]?.message;
-    const toolCalls = assistantMsg?.tool_calls ?? [];
+    const toolCalls = isTruncatedFinish(json.choices?.[0]?.finish_reason)
+      ? [] : assistantMsg?.tool_calls ?? [];
 
     // ── Text reply — done ────────────────────────────────────────────────────
     if (toolCalls.length === 0) {
-      let reply = assistantMsg?.content?.trim() ?? null;
-      
-      // Parse JSON if present
-      if (reply) {
-        const raw = reply;
-        try {
-          const clean = raw.replace(/^```json\s*/i, "").replace(/\s*```$/i, "").trim();
-          const parsed = JSON.parse(clean);
-          if (typeof parsed.reply === "string") {
-            reply = parsed.reply;
-          }
-        } catch (e) {
-          // JSON.parse gagal (mis. JSON terpotong oleh max_tokens atau ada
-          // teks di sekitar objek). Jangan kirim raw JSON ke tamu — coba
-          // ekstrak nilai "reply" dengan regex dulu.
-          const m = raw.match(/"reply"\s*:\s*"((?:[^"\\]|\\.)*)/);
-          if (m) {
-            reply = m[1]
-              .replace(/\\n/g, "\n")
-              .replace(/\\"/g, '"')
-              .replace(/\\\\/g, "\\")
-              .trim();
-            console.warn(`[MultiAgent][${agent.key}] JSON reply malformed — extracted via regex`);
-          } else {
-            console.warn(`[MultiAgent][${agent.key}] Failed to parse JSON reply, using raw output:`, reply);
-          }
-        }
-      }
+      const reply = parseCompleteReply(assistantMsg?.content, json.choices?.[0]?.finish_reason);
 
       if (!reply) {
         if (!emptyCompletionRetried) {
@@ -671,7 +760,7 @@ async function runAgent(
           messages.push({
             role: "user",
             content:
-              "Balasan sebelumnya kosong. Jawab pesan tamu terakhir sekarang dalam Bahasa Indonesia yang singkat, ramah, dan langsung membantu. Jangan kosong.",
+              "Balasan sebelumnya kosong atau terpotong. Tulis ulang jawaban lengkap dan ringkas (maksimal 120 kata), dengan JSON valid {\"reply\":\"...\"}. Jangan memanggil ulang tool atau membuat booking baru. Jawab pertanyaan terakhir berdasarkan hasil tool yang sudah ada.",
           });
           continue;
         }
@@ -680,11 +769,12 @@ async function runAgent(
         return {
           reply: lastToolDraftReply,
           toolsUsed: Array.from(toolsUsed),
+          mediaDelivery,
           error: lastToolDraftReply ? `${detail}; returned tool draft` : detail,
           ...(allRetries.length ? { retries: allRetries } : {}),
         };
       }
-      return { reply, toolsUsed: Array.from(toolsUsed), ...(allRetries.length ? { retries: allRetries } : {}) };
+      return { reply, toolsUsed: Array.from(toolsUsed), mediaDelivery, ...(allRetries.length ? { retries: allRetries } : {}) };
     }
 
     // ── Tool calls ────────────────────────────────────────────────────────────
@@ -744,6 +834,7 @@ async function runAgent(
         const result = await executeTool(toolName, rawArgs, toolCtx);
         output = result.output;
         toolLabel = result.toolLabel;
+        noteMediaToolResult(mediaDelivery, toolName, output);
       }
 
       if (toolLabel) toolsUsed.add(toolLabel);
@@ -761,6 +852,7 @@ async function runAgent(
         return {
           reply: verbatimReply,
           toolsUsed: Array.from(toolsUsed),
+          mediaDelivery,
           ...(allRetries.length ? { retries: allRetries } : {}),
         };
       }
@@ -807,6 +899,7 @@ async function runAgent(
   return {
     reply: lastToolDraftReply ?? null,
     toolsUsed: Array.from(toolsUsed),
+    mediaDelivery,
     // If a tool produced a draft reply (e.g. formatted availability), treat as
     // success so the guest/admin gets useful data instead of a generic fallback.
     ...(lastToolDraftReply
@@ -824,6 +917,9 @@ export interface MultiAgentInput {
   phone: string;
   /** Is the user an authenticated property manager? */
   isManager?: boolean;
+  /** Role resmi property_managers; tidak diambil dari isi chat. */
+  managerRole?: ManagerRole;
+  managerId?: string;
   /** Full conversation history (ascending) */
   messages: Array<{ direction: string; body: string; isHuman?: boolean }>;
 
@@ -831,6 +927,10 @@ export interface MultiAgentInput {
   agentCtx: AgentContext;
   /** Supabase clients + room data for tool execution */
   toolCtx: ToolContext;
+  /** Test seam: ganti start_booking_details (default tool asli). */
+  startBookingImpl?: ToolHandler;
+  /** Test seam: ganti create_booking (default tool asli). */
+  createBookingImpl?: ToolHandler;
   /** AI gateway credentials */
   llmConfig: AiClientConfig;
   /** AI Lab Dashboard Configuration */
@@ -862,7 +962,14 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
   input.toolCtx.llmConfig = input.toolCtx.llmConfig ?? input.llmConfig;
   // Propagate the manager flag into tool context so privileged tools
   // (e.g. update_room_rate) can gate themselves to internal users only.
-  if (input.isManager) input.toolCtx.isManager = true;
+  if (input.isManager) {
+    input.toolCtx.isManager = true;
+    if (input.managerRole) {
+      input.toolCtx.managerRole = input.managerRole;
+      input.agentCtx.managerRole = input.managerRole;
+    }
+    if (input.managerId) input.toolCtx.managerId = input.managerId;
+  }
 
   // 1. Extract last user message for classification
   const lastUserMsg = [...input.messages].reverse().find((m) => m.direction === "in")?.body ?? "";
@@ -872,34 +979,19 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
   if (input.isManager) {
     console.info(`[MultiAgent] Manager authenticated — routing directly to Manager Agent`);
 
-    // Intercept deterministic commands
-    const parsedCommand = parseManagerCommand(lastUserMsg);
-    if (parsedCommand) {
-      console.info(`[MultiAgent][manager] Intercepted deterministic command: ${parsedCommand.label}`);
-
-      // list_room_rates is special: formats ctx.rooms directly, no tool call.
-      if (parsedCommand.toolName === "list_room_rates") {
-        const reply = formatRoomRatesList(input.toolCtx.rooms as any);
-        return {
-          status: "reply",
-          reply,
-          toolsUsed: [],
-          agentKey: "manager",
-          intent: "general",
-          routingConfidence: 1.0,
-          escalated: false,
-        };
-      }
-
-      const result = await executeTool(parsedCommand.toolName, parsedCommand.rawArgs, {
-        ...input.toolCtx,
-        isManager: true,
-      });
-      const reply = formatManagerCommandResult(parsedCommand, result.output);
+    const dispatched = await dispatchManagerChat({
+      phone: input.phone,
+      message: lastUserMsg,
+      toolCtx: { ...input.toolCtx, isManager: true, managerRole: input.managerRole ?? input.toolCtx.managerRole },
+      role: input.managerRole ?? input.toolCtx.managerRole ?? null,
+      rooms: input.toolCtx.rooms as any,
+    });
+    if (dispatched.handled) {
+      console.info(`[MultiAgent][manager] Deterministic dispatch: ${dispatched.intent}`);
       return {
         status: "reply",
-        reply,
-        toolsUsed: [parsedCommand.toolName],
+        reply: dispatched.reply,
+        toolsUsed: dispatched.toolsUsed,
         agentKey: "manager",
         intent: "general",
         routingConfidence: 1.0,
@@ -962,12 +1054,31 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
   // 3. State Machine Interception
   const stateRecord = await getBookingState(input.toolCtx.supabaseAdmin, input.phone);
 
-  if (stateRecord.state !== "IDLE" || /^\[FORM_SUBMITTED:[^\]]+\]\s*$/i.test(lastUserMsg)) {
+  if (
+    stateRecord.state !== "IDLE" ||
+    /^\[FORM_SUBMITTED:[^\]]+\]\s*$/i.test(lastUserMsg) ||
+    // Tamu dengan booking aktif minta ganti kamar: quote deterministik
+    // (total baru, sudah dibayar, sisa) dari state machine, bukan hitungan LLM.
+    (input.agentCtx.activeBooking?.referenceCode && ROOM_CHANGE_INTENT_RE.test(lastUserMsg))
+  ) {
     console.info(`[MultiAgent] Intercepted by Booking State Machine | State: ${stateRecord.state}`);
     const stateResult = await processBookingState(input.toolCtx, input.phone, lastUserMsg, stateRecord, {
       knownGuestName: input.agentCtx.chatSummaryJson?.guest_name ?? null,
       knownGuestCount: input.agentCtx.chatSummaryJson?.guest_count ?? null,
+      ...(input.createBookingImpl ? { createBookingImpl: input.createBookingImpl } : {}),
     });
+
+    if (stateResult.handled && stateResult.silent) {
+      return {
+        status: "noop",
+        reply: null,
+        toolsUsed: ["booking_state_machine"],
+        agentKey: "front-office",
+        intent: "general",
+        routingConfidence: 1.0,
+        escalated: false,
+      };
+    }
 
     if (stateResult.handled && stateResult.reply) {
       let combinedReply = stateResult.reply;
@@ -995,9 +1106,15 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
         ]
           .filter(Boolean)
           .join("\n");
-        const synthesized = refCode
-          ? `Mohon kirimkan detail invoice dan info pembayaran untuk booking berikut:\n${ctxLines}`
-          : `Mohon kirimkan detail invoice dan info pembayaran untuk booking saya yang baru.`;
+        const payAtProperty = bookingCtx.paymentType === "onsite";
+        const synthesized = payAtProperty
+          ? `Booking ini bayar di tempat, bukan transfer. Mohon kirimkan detail invoice. ` +
+            `Salin guest_payment_text. Jangan tulis menunggu pembayaran, pembayaran ditunggu, ` +
+            `mohon segera transfer, batas waktu, batal otomatis, atau nomor rekening. ` +
+            `Tetap sebut total.\n${ctxLines}`
+          : refCode
+            ? `Mohon kirimkan detail invoice dan info pembayaran untuk booking berikut:\n${ctxLines}`
+            : `Mohon kirimkan detail invoice dan info pembayaran untuk booking saya yang baru.`;
         const financeAgent = getAgent("finance");
         const financeResult = await runAgent(
           financeAgent,
@@ -1053,6 +1170,71 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
     }
   }
 
+  // 3b. Tamu menyetujui tawaran booking terakhir ("iya", "oke bayar lunas
+  //     Sabtu", "saya ingin bayar hari ini") → mulai booking dari kamar +
+  //     tanggal di tawaran itu, bukan dari slot lama (insiden Azzra 1 Nov).
+  if (stateRecord.state === "IDLE" && !input.agentCtx.activeBooking?.referenceCode) {
+    const offer = findAcceptedOffer(input.messages, input.toolCtx.rooms ?? [], input.toolCtx.today || todayWIB());
+    if (offer) {
+      try {
+        const raw = await startBookingDetails(
+          {
+            check_in: offer.checkIn,
+            check_out: offer.checkOut,
+            rooms: [{ room_type: offer.roomName, quantity: offer.quantity }],
+          },
+          input.toolCtx,
+        );
+        const parsed = JSON.parse(raw) as { ok?: boolean; message?: string };
+        if (parsed.ok && parsed.message) {
+          console.info(`[MultiAgent] Offer accepted → start_booking ${offer.roomName} ${offer.checkIn}..${offer.checkOut}`);
+          return {
+            status: "reply",
+            reply: parsed.message,
+            toolsUsed: ["offer_acceptance", "start_booking_details"],
+            agentKey: "front-office",
+            intent: "booking_inquiry",
+            routingConfidence: 1.0,
+            escalated: false,
+          };
+        }
+      } catch (e) {
+        console.warn("[MultiAgent] offer acceptance start_booking gagal (lanjut ke AI):", e);
+      }
+    }
+  }
+
+  // 3c. Tamu MEMILIH kombinasi kamar sendiri ("1 family room + 1 kamar
+  //     deluxe boleh") saat tanggal & jumlah tamu sudah ada di slot (kasus
+  //     Sofiah 8 Nov 2026). Deterministik — tidak bergantung LLM, tidak
+  //     menanyakan check-in lagi; checkout asumsi → tanya checkout SAJA.
+  //     Booking tetap baru dibuat setelah ringkasan disetujui eksplisit.
+  if (stateRecord.state === "IDLE" && !input.agentCtx.activeBooking?.referenceCode) {
+    try {
+      const selectionReply = await handleGuestRoomSelection({
+        lastUserMsg,
+        messages: input.messages,
+        slots: (stateRecord.slots ?? {}) as Record<string, unknown>,
+        toolCtx: input.toolCtx,
+        phone: input.phone,
+        startBooking: input.startBookingImpl ?? startBookingDetails,
+      });
+      if (selectionReply) {
+        return {
+          status: "reply",
+          reply: selectionReply.reply,
+          toolsUsed: selectionReply.toolsUsed,
+          agentKey: "front-office",
+          intent: "booking_inquiry",
+          routingConfidence: 1.0,
+          escalated: false,
+        };
+      }
+    } catch (e) {
+      console.warn("[MultiAgent] room selection path gagal (lanjut ke AI):", e);
+    }
+  }
+
   // 4. Context resolver + query rewriter (deterministic; no LLM).
   //    Lets short follow-ups like "kalau deluxe" inherit the prior topic/entity
   //    so the classifier sees a self-contained query instead of guessing.
@@ -1100,11 +1282,15 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
   const partialRoomType = typeof priorSlots.partialRoomType === "string" ? priorSlots.partialRoomType : undefined;
   const partialAdults = typeof priorSlots.partialAdults === "number" ? priorSlots.partialAdults : undefined;
   const partialChildren = typeof priorSlots.partialChildren === "number" ? priorSlots.partialChildren : undefined;
-  if (partialRoomType || partialAdults !== undefined || partialChildren !== undefined) {
+  const partialChildAges = Array.isArray(priorSlots.childAges)
+    ? priorSlots.childAges.filter((n): n is number => typeof n === "number" && Number.isFinite(n))
+    : undefined;
+  if (partialRoomType || partialAdults !== undefined || partialChildren !== undefined || partialChildAges?.length) {
     input.agentCtx.partialBooking = {
       roomType: partialRoomType,
       adults: partialAdults,
       children: partialChildren,
+      childAges: partialChildAges?.length ? partialChildAges : undefined,
     };
   }
 
@@ -1152,14 +1338,20 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
 
 
   // Tipe kamar / jumlah tamu: merge live extraction di atas nilai prior.
+  // Pesan usia saja tidak menimpa jumlah anak yang sudah diketahui.
   const mergedRoomType = liveSlots.room_type ?? input.agentCtx.partialBooking?.roomType;
   const mergedAdults = liveSlots.adults ?? input.agentCtx.partialBooking?.adults;
-  const mergedChildren = liveSlots.children ?? input.agentCtx.partialBooking?.children;
-  if (mergedRoomType || mergedAdults !== undefined || mergedChildren !== undefined) {
+  let mergedChildren = liveSlots.children ?? input.agentCtx.partialBooking?.children;
+  const mergedChildAges = liveSlots.childAges ?? input.agentCtx.partialBooking?.childAges;
+  if (mergedChildren === undefined && liveSlots.childAges?.length) {
+    mergedChildren = liveSlots.childAges.length;
+  }
+  if (mergedRoomType || mergedAdults !== undefined || mergedChildren !== undefined || mergedChildAges?.length) {
     input.agentCtx.partialBooking = {
       roomType: mergedRoomType,
       adults: mergedAdults,
       children: mergedChildren,
+      childAges: mergedChildAges,
     };
   }
 
@@ -1242,6 +1434,19 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
     lastTopic: resolved.topic ?? stateRecord.last_topic ?? null,
     roomTypeNames: input.toolCtx.rooms.map((r) => r.name),
   });
+  const stayForIntent = resolveRelativeDayRange(
+    lastUserMsg,
+    nowForStayParsing(typeof input.toolCtx.today === "string" ? input.toolCtx.today : undefined),
+  );
+  if (
+    classified.category === "general" &&
+    stayForIntent &&
+    isRelativeDayResolution(stayForIntent.reason)
+  ) {
+    classified.category = "availability_check";
+    classified.confidence = Math.max(classified.confidence, 0.85);
+    classified.matchedTerms = [...classified.matchedTerms, stayForIntent.reason ?? "day-name"];
+  }
   console.info(
     `[MultiAgent] Intent: ${classified.category} (confidence: ${classified.confidence.toFixed(2)}) ` +
       `| terms: ${classified.matchedTerms.slice(0, 3).join(", ")}`,
@@ -1312,10 +1517,10 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
 
   // Payment-proof override: a guest who sends a transfer screenshot with NO
   // caption arrives as the attachment marker "[Lampiran image]", which carries
-  // no payment keywords and would misroute to Front Office — so the OCR →
-  // update_payment_status (mark invoice LUNAS) flow never runs. During the
-  // post-booking PAYMENT_PENDING window an incoming image is overwhelmingly a
-  // payment proof, so force it to the Finance Agent.
+  // no payment keywords and would misroute to Front Office — so the OCR match
+  // summary never reaches the guest. Payment status is not changed here.
+  // During the post-booking PAYMENT_PENDING window an incoming image is
+  // overwhelmingly a payment proof, so force it to the Finance Agent.
   const isAttachmentMarker = /\[\s*lampiran\b/i.test(lastUserMsg);
   if (
     isAttachmentMarker &&
@@ -1448,6 +1653,11 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
   }
   // Persist partial booking slots (tipe kamar / jumlah tamu) hasil merge live
   // extraction, supaya turn berikutnya tidak menanyakan ulang.
+  if (liveSlots.checkout_assumed) {
+    finalSlots.checkoutAssumed = true;
+  } else if (shouldAcceptLiveDates && liveSlots.check_in && liveSlots.check_out) {
+    finalSlots.checkoutAssumed = false;
+  }
   if (input.agentCtx.partialBooking) {
     if (input.agentCtx.partialBooking.roomType !== undefined)
       finalSlots.partialRoomType = input.agentCtx.partialBooking.roomType;
@@ -1455,6 +1665,8 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
       finalSlots.partialAdults = input.agentCtx.partialBooking.adults;
     if (input.agentCtx.partialBooking.children !== undefined)
       finalSlots.partialChildren = input.agentCtx.partialBooking.children;
+    if (input.agentCtx.partialBooking.childAges?.length)
+      finalSlots.childAges = input.agentCtx.partialBooking.childAges;
   }
   // Fire-and-forget — failure here must not break the reply path.
   if (resolved.topic || resolved.entity || Object.keys(finalSlots).length) {
@@ -1494,6 +1706,7 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
       status: foResult.reply ? "reply" : "error",
       reply: foResult.reply,
       toolsUsed: foResult.toolsUsed,
+      mediaDelivery: foResult.mediaDelivery,
       agentKey: "front-office",
       intent: classified.category,
       routingConfidence: routing.confidence,
@@ -1512,6 +1725,7 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
     status: agentResult.reply ? "reply" : "error",
     reply: agentResult.reply,
     toolsUsed: agentResult.toolsUsed,
+    mediaDelivery: agentResult.mediaDelivery,
     agentKey: routing.agentKey,
     intent: classified.category,
     routingConfidence: routing.confidence,
@@ -1540,4 +1754,86 @@ export function deriveAgentLabelFromKey(agentKey: string): string {
     manager: "Manager Agent",
   };
   return labels[agentKey] ?? "Front Office Agent";
+}
+
+/**
+ * Jalur deterministik pilihan kamar (3c). Return null bila tidak berlaku.
+ * Side effect: start_booking_details (state COLLECTING_DATA) atau simpan
+ * `pendingRoomSelection` di slots saat menunggu checkout.
+ */
+export async function handleGuestRoomSelection(params: {
+  lastUserMsg: string;
+  messages: Array<{ direction: string; body?: string | null }>;
+  slots: Record<string, unknown>;
+  toolCtx: ToolContext;
+  phone: string;
+  startBooking: ToolHandler;
+}): Promise<{ reply: string; toolsUsed: string[] } | null> {
+  const today = params.toolCtx.today || todayWIB();
+  const rooms = (params.toolCtx.rooms ?? []) as Array<{ id: string; name: string }>;
+  const recentBot = params.messages
+    .filter((m) => m.direction === "out")
+    .slice(-6)
+    .map((m) => m.body ?? "");
+  const saveSlots = async (patch: Record<string, unknown>) => {
+    const { error } = await (params.toolCtx.supabaseAdmin as any).rpc("update_conversation_topic", {
+      p_phone: params.phone, p_last_topic: "booking", p_last_entity: null, p_slots: patch,
+    });
+    if (error) console.warn("[MultiAgent] simpan pendingRoomSelection gagal:", error.message ?? error);
+  };
+
+  let decision = decideRoomSelection({ message: params.lastUserMsg, rooms, slots: params.slots, today, recentBotTexts: recentBot });
+  let resumed = false;
+  if (!decision && params.slots.pendingRoomSelection) {
+    decision = resumePendingSelection({ pending: params.slots.pendingRoomSelection, message: params.lastUserMsg, slots: params.slots, today });
+    resumed = !!decision;
+    if (!decision && /\b(tidak|gak|nggak|batal|ganti|ubah|bukan)\b/i.test(params.lastUserMsg)) {
+      await saveSlots({ pendingRoomSelection: null });
+    }
+  }
+  if (!decision) return null;
+
+  // Ketersediaan sesuai tanggal di slot — kurang → biarkan agent menawarkan alternatif.
+  const avail = await (params.toolCtx.supabasePublic as any).rpc("room_type_availability_detail", {
+    p_check_in: decision.checkIn,
+    p_check_out: decision.checkOut ?? nextDay(decision.checkIn),
+  });
+  if (avail?.error) return null;
+  const availMap = new Map(((avail?.data ?? []) as any[]).map((r) => [r.room_type_id, Number(r.available ?? 0)]));
+  for (const item of decision.rooms) {
+    const rt = rooms.find((r) => r.name === item.roomName);
+    if (!rt || (availMap.get(rt.id) ?? 0) < item.quantity) return null;
+  }
+
+  if (decision.kind === "ask_checkout") {
+    await saveSlots({
+      pendingRoomSelection: { rooms: decision.rooms, checkIn: decision.checkIn, checkOut: decision.checkOut },
+    });
+    return {
+      reply: formatCheckoutOnlyQuestion(
+        decision.rooms,
+        fmtDateID(decision.checkIn),
+        decision.checkOut ? fmtDateID(decision.checkOut) : null,
+      ),
+      toolsUsed: ["room_selection", "checkout_clarification"],
+    };
+  }
+
+  const raw = await params.startBooking(
+    {
+      check_in: decision.checkIn,
+      check_out: decision.checkOut,
+      adults: decision.adults,
+      children: decision.children,
+      rooms: decision.rooms.map((r) => ({ room_type: r.roomName, quantity: r.quantity })),
+    },
+    params.toolCtx,
+  );
+  const parsed = JSON.parse(raw) as { ok?: boolean; message?: string };
+  if (!parsed.ok || !parsed.message) return null;
+  await saveSlots({ pendingRoomSelection: null, checkoutAssumed: false });
+  console.info(
+    `[MultiAgent] room selection${resumed ? " (resumed)" : ""} → start_booking ${decision.rooms.map((r) => `${r.quantity}x ${r.roomName}`).join(" + ")} ${decision.checkIn}..${decision.checkOut}`,
+  );
+  return { reply: parsed.message, toolsUsed: ["room_selection", "start_booking_details"] };
 }

@@ -7,7 +7,7 @@
  * must stay free of server-only imports.
  */
 
-import { normalizeNearbyList } from "@/public/content/approved-seo";
+import { APPROVED_HOME, normalizeNearbyList } from "@/public/content/approved-seo";
 import { HOME_SEO } from "@/public/lib/public-seo";
 
 export interface NavLink {
@@ -305,7 +305,7 @@ export const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
         imageUrl: "",
         videoUrl: "",
         heading: "Selamat Datang Di Pomah Guesthouse",
-        subheading: "Penginapan Murah di Kota Semarang",
+        subheading: APPROVED_HOME.heroSubheading,
       },
     ],
     autoplayMs: 5000,
@@ -359,7 +359,7 @@ export const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
     fontStyle: "bold",
     color: "#7c4a21",
     items: [
-      { iconName: "Star", title: "Rating Google", desc: "76 ulasan" },
+      { iconName: "Star", title: "Rating Google", desc: "{jumlah} ulasan" },
       { iconName: "BedDouble", title: "Kamar Bersih", desc: "Nyaman & terawat" },
       { iconName: "Users", title: "Cocok untuk", desc: "Keluarga" },
       { iconName: "MapPin", title: "Lokasi Strategis", desc: "Dekat kampus & kota" },
@@ -403,7 +403,7 @@ export const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
     subheading: "Temukan kami di lokasi strategis yang mudah diakses",
     nearbyTitle: "Lokasi Terdekat (Radius 5km)",
     nearby: [
-      { name: "Unnes Sekaran", type: "Universitas", distance: "4,7 km", time: "~10–12 menit" },
+      { name: "Unnes Sekaran", type: "Universitas", distance: "4,5 km", time: "~10–15 menit" },
       { name: "Unnes Sampangan (Kelud Utara III)", type: "Universitas", distance: "3,5 km", time: "~8–10 menit" },
       { name: "Unwahas Menoreh", type: "Universitas", distance: "1.3 km", time: "~5 menit" },
       { name: "Jatidiri GOR", type: "Olahraga", distance: "3.7 km", time: "~10 menit" },

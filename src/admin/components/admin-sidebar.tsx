@@ -18,7 +18,6 @@ import {
   View,
   AlertTriangle,
   Bell,
-  Send,
   Newspaper,
   TrendingUp,
   LifeBuoy,
@@ -30,6 +29,8 @@ import {
   GripVertical,
   Users,
   Wallet,
+ Wifi,
+  GraduationCap,
 } from "lucide-react";
 import {
   DndContext,
@@ -53,6 +54,8 @@ import { toast } from "sonner";
 
 import { getBrandingSettings } from "@/admin/modules/settings/settings.functions";
 import { getGlobalAutoReply, setGlobalAutoReply } from "@/admin/modules/ai-lab/ai-lab.functions";
+import { isManagerAllowedPath } from "@/admin/lib/staff-access";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
 import { Switch } from "@/components/ui/switch";
 import {
   Sidebar,
@@ -99,9 +102,10 @@ const DEFAULT_GROUPS: NavGroup[] = [
     items: [
       { to: "/admin/contacts", label: "Contacts", icon: Users },
       { to: "/admin/whatsapp", label: "WhatsApp", icon: MessageCircle },
-      { to: "/admin/telegram", label: "Telegram", icon: Send },
       { to: "/admin/complaints", label: "Komplain", icon: AlertTriangle },
       { to: "/admin/handoff", label: "Human Handoff", icon: LifeBuoy },
+      { to: "/admin/facility-kb", label: "Info Fasilitas", icon: Wifi },
+      { to: "/admin/training-suggestions", label: "Belajar dari Staf", icon: GraduationCap },
       { to: "/admin/booking-form-logs", label: "Log Form Booking", icon: Link2 },
       { to: "/admin/notifications", label: "Log Notifikasi", icon: Bell },
       { to: "/admin/ai-lab", label: "AI Lab", icon: FlaskConical },
@@ -267,7 +271,7 @@ function SortableNavRow({
         tooltip={item.label}
         className="group/item relative"
       >
-        <Link to={item.to}>
+        <Link to={item.to} preload="intent">
           {active && (
             <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-r-full bg-accent" />
           )}
@@ -307,6 +311,15 @@ export function AdminSidebar({ propertyName }: { propertyName?: string | null })
   const [groups, setGroups] = useState<NavGroup[]>(() =>
     mergeWithDefaults(readStored(), DEFAULT_GROUPS),
   );
+
+  // Manager hanya melihat menu yang boleh dibukanya.
+  const { data: staffAccess } = useStaffAccess();
+  const managerOnly = staffAccess === "manager";
+  const visibleGroups = managerOnly
+    ? groups
+        .map((group) => ({ ...group, items: group.items.filter((item) => isManagerAllowedPath(item.to)) }))
+        .filter((group) => group.items.length > 0)
+    : groups;
 
   useEffect(() => {
     setGroups((previous) => {
@@ -407,7 +420,7 @@ export function AdminSidebar({ propertyName }: { propertyName?: string | null })
       <SidebarContent>
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           <SortableContext items={allIds} strategy={verticalListSortingStrategy}>
-            {groups.map((group) => (
+            {visibleGroups.map((group) => (
               <SidebarGroup key={group.label}>
                 <SidebarGroupLabel className="font-mono text-[10px] uppercase tracking-[0.18em]">
                   {group.label}
@@ -432,7 +445,7 @@ export function AdminSidebar({ propertyName }: { propertyName?: string | null })
       </SidebarContent>
 
       <SidebarFooter>
-        <AutoReplyToggle collapsed={collapsed} />
+        {!managerOnly && <AutoReplyToggle collapsed={collapsed} />}
       </SidebarFooter>
     </Sidebar>
   );

@@ -1,28 +1,92 @@
 import { SupabaseClient } from "@supabase/supabase-js";
-import { sendWhatsAppMessage } from "./whatsapp.service";
+import { readStaffPropertyProfile } from "@/admin/lib/staff-property";
+import { guestNameSafeForThreadDisplay } from "@/ai/state-machine/booking-summary-text";
+import { isOnsitePaymentMethod, requiresFullPayment } from "@/lib/deposit-policy";
+import { buildOnsiteInvoicePaymentLines, formatGuestRupiah, ONSITE_GUEST_PAYMENT_LINE, ONSITE_STATUS_LABEL } from "@/lib/guest-payment-copy";
 import { fmtDateID } from "@/lib/date";
+import { formatTransferAccountLine, resolveBotTransferAccount, type PropertyPaymentFields } from "@/lib/payment-account";
 import { findNotificationThreadId } from "./notification-thread-resolver";
+import {
+  CHANNEL_UNAVAILABLE_ERROR,
+  guestWhatsAppAvailable,
+  sendGuestWhatsApp,
+} from "./guest-whatsapp.service";
+import { toMetaRecipient } from "./whatsapp-meta.service";
 
-async function resolveOrCreateNotificationThread({
+/** Teks status pembayaran di pesan invoice. Bayar di tempat: tanpa batas waktu & tanpa info transfer wajib. */
+export function buildInvoicePaymentLines(opts: {
+  paymentStatus: string;
+  paidAmount: number;
+  totalAmount: number;
+  nights: number;
+  expiresAt?: string | null;
+  bankDetails?: string;
+  paymentMethod?: string | null;
+}): string {
+  if (opts.paymentStatus !== "paid" && isOnsitePaymentMethod(opts.paymentMethod)) {
+    if (opts.paymentStatus === "partial" && opts.paidAmount > 0) {
+      const remainingAmount = Math.max(0, opts.totalAmount - opts.paidAmount);
+      return (
+        `• Status Pembayaran: ${ONSITE_STATUS_LABEL}\n` +
+        `• DP Dibayar: Rp ${opts.paidAmount.toLocaleString("id-ID")}\n` +
+        `• Sisa saat check-in: ${formatGuestRupiah(remainingAmount)}\n` +
+        `• ${ONSITE_GUEST_PAYMENT_LINE}\n` +
+        `• Total: ${formatGuestRupiah(opts.totalAmount)}`
+      );
+    }
+    return buildOnsiteInvoicePaymentLines(opts.totalAmount);
+  }
+  const isDP = opts.paymentStatus === "partial" && opts.paidAmount > 0;
+  const remainingAmount = Math.max(0, opts.totalAmount - opts.paidAmount);
+  if (isDP) {
+    return (
+      `• Status Pembayaran: SUDAH DP 🔄\n` +
+      `• DP Dibayar: Rp ${opts.paidAmount.toLocaleString("id-ID")}\n` +
+      `• Sisa Pelunasan: Rp ${remainingAmount.toLocaleString("id-ID")}` +
+      (opts.bankDetails ?? "")
+    );
+  }
+  if (opts.paymentStatus === "paid") return `• Status Pembayaran: LUNAS ✅`;
+  const deadlineText = opts.expiresAt
+    ? `\n⏰ Batas waktu pembayaran: 1 jam sejak booking dibuat (${new Date(opts.expiresAt).toLocaleString("id-ID", {
+        timeZone: "Asia/Jakarta",
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      })} WIB). Booking otomatis dibatalkan jika belum dibayar.`
+    : "";
+  const fullLine = requiresFullPayment(opts.nights)
+    ? `\n• Jumlah yang harus dibayar: Rp ${Math.max(0, opts.totalAmount).toLocaleString("id-ID")} (lunas via transfer, tanpa DP — atau bisa bayar di tempat saat check-in)`
+    : "";
+  return `• Status Pembayaran: Menunggu pembayaran ⏳` + fullLine + deadlineText + (opts.bankDetails ?? "");
+}
+
+export async function resolveOrCreateNotificationThread({
   supabase,
   phone,
   displayName,
   guestId,
+  provider,
 }: {
   supabase: SupabaseClient;
   phone: string;
   displayName: string;
   guestId?: string | null;
+  /** Set `meta` hanya saat thread baru dibuat untuk kiriman Meta. */
+  provider?: "meta" | null;
 }): Promise<string | null> {
+  // Jangan timpa nama profil WhatsApp dengan hasil parser yang masih
+  // berisi label template ("lengkap tamu HUSNI HARIS").
+  const safeName = guestNameSafeForThreadDisplay(displayName);
   const existingId = await findNotificationThreadId(supabase, phone);
   if (existingId) {
-    await (supabase as any)
-      .from("whatsapp_threads")
-      .update({
-        display_name: displayName,
-        ...(guestId ? { guest_id: guestId } : {}),
-      })
-      .eq("id", existingId);
+    const patch: Record<string, unknown> = {};
+    if (safeName) patch.display_name = safeName;
+    if (guestId) patch.guest_id = guestId;
+    if (Object.keys(patch).length > 0) {
+      await (supabase as any).from("whatsapp_threads").update(patch).eq("id", existingId);
+    }
     return existingId;
   }
 
@@ -31,10 +95,11 @@ async function resolveOrCreateNotificationThread({
     .insert({
       phone,
       canonical_phone: phone,
-      display_name: displayName,
+      display_name: safeName,
       ...(guestId ? { guest_id: guestId } : {}),
       status: "open",
       unread_count: 0,
+      ...(provider === "meta" ? { provider: "meta" } : {}),
     })
     .select("id")
     .single();
@@ -66,8 +131,8 @@ export interface InvoiceResult {
  * (`/book/confirmation/{id}`), which renders and downloads the invoice
  * client-side (browser react-pdf) and always works.
  *
- * - The message is sent only when a WhatsApp gateway token is configured; the function
- *   still returns ok=true if WA is skipped (wa_sent=false).
+ * - WhatsApp goes out through the guest helper on Meta Cloud API.
+ *   `wpp_token` is not required.
  * - `skipWhatsApp` keeps the `invoices` record in sync (e.g. after a payment
  *   update) without re-messaging the guest.
  */
@@ -101,6 +166,7 @@ export async function generateAndSendInvoiceNotification({
         payment_status,
         paid_amount,
         expires_at,
+        payment_method,
         guests (
           id,
           full_name,
@@ -112,7 +178,6 @@ export async function generateAndSendInvoiceNotification({
           phone,
           whatsapp_number,
           public_domain,
-          wpp_token,
           payment_bank_name,
           payment_account_number,
           payment_account_holder
@@ -132,7 +197,7 @@ export async function generateAndSendInvoiceNotification({
     }
 
     const guest = booking.guests as any;
-    const property = booking.properties as any;
+    const property = (booking.properties ?? await readStaffPropertyProfile(supabase)) as any;
 
     if (!skipWhatsApp && !guest?.phone) {
       return { ok: false, error: "Guest has no phone number, cannot send notification", pdf_url: null, wa_sent: false };
@@ -208,53 +273,37 @@ export async function generateAndSendInvoiceNotification({
 
     // ── 5. WhatsApp send (optional, skipped gracefully) ─────────────────
     let waSent = false;
-    const wpp_token = property?.wpp_token;
 
     if (skipWhatsApp) {
       return { ok: true, error: null, pdf_url: invoiceUrl, wa_sent: false };
     }
 
-    if (!wpp_token) {
-      console.warn("[InvoiceNotification] WhatsApp gateway token not configured — WhatsApp skipped");
-      return { ok: true, error: null, pdf_url: invoiceUrl, wa_sent: false };
+    const cleanedPhone = toMetaRecipient(String(guest.phone ?? ""));
+    if (!/^\d{8,15}$/.test(cleanedPhone)) {
+      return {
+        ok: false,
+        error: `Nomor tidak valid: ${guest.phone}`,
+        pdf_url: invoiceUrl,
+        wa_sent: false,
+      };
     }
-
-    let cleanedPhone = guest.phone.replace(/\D/g, "");
-    if (cleanedPhone.startsWith("0")) cleanedPhone = "62" + cleanedPhone.slice(1);
 
     const totalFormatted = `Rp ${Number(booking.total_amount ?? 0).toLocaleString("id-ID")}`;
     const paidAmount = Number((booking as any).paid_amount ?? 0);
     const paymentStatus: string = (booking as any).payment_status ?? "unpaid";
-    const isDP = paymentStatus === "partial" && paidAmount > 0;
-    const remainingAmount = Math.max(0, Number(booking.total_amount ?? 0) - paidAmount);
-
-    let bankDetails = "";
-    if (property.payment_bank_name && property.payment_account_number) {
-      bankDetails = `\n\nTransfer Pembayaran:\n🏦 Bank: ${property.payment_bank_name}\n💳 No. Rekening: ${property.payment_account_number}\n👤 Atas Nama: ${property.payment_account_holder ?? "-"}`;
-    }
-
-    let paymentLines = "";
-    if (isDP) {
-      paymentLines =
-        `• Status Pembayaran: SUDAH DP 🔄\n` +
-        `• DP Dibayar: Rp ${paidAmount.toLocaleString("id-ID")}\n` +
-        `• Sisa Pelunasan: Rp ${remainingAmount.toLocaleString("id-ID")}` +
-        bankDetails;
-    } else if (paymentStatus === "paid") {
-      paymentLines = `• Status Pembayaran: LUNAS ✅`;
-    } else {
-      const expiresAt = (booking as any).expires_at as string | null | undefined;
-      const deadlineText = expiresAt
-        ? `\n⏰ Batas waktu pembayaran: 1 jam sejak booking dibuat (${new Date(expiresAt).toLocaleString("id-ID", {
-            timeZone: "Asia/Jakarta",
-            day: "2-digit",
-            month: "2-digit",
-            hour: "2-digit",
-            minute: "2-digit",
-          })} WIB). Booking otomatis dibatalkan jika belum dibayar.`
-        : "";
-      paymentLines = `• Status Pembayaran: Menunggu pembayaran ⏳` + deadlineText + bankDetails;
-    }
+    const account = resolveBotTransferAccount(property as PropertyPaymentFields);
+    const bankDetails = `\n\nTransfer Pembayaran:\n🏦 Bank: ${account.bankName}\n💳 No. Rekening: ${account.accountNumber}\n👤 Atas Nama: ${account.accountHolder}`;
+    const stayNights =
+      Number.isFinite(ciMs) && Number.isFinite(coMs) ? Math.round((coMs - ciMs) / 86_400_000) : 1;
+    const paymentLines = buildInvoicePaymentLines({
+      paymentStatus,
+      paidAmount,
+      totalAmount: Number(booking.total_amount ?? 0),
+      nights: stayNights,
+      expiresAt: (booking as any).expires_at as string | null | undefined,
+      bankDetails,
+      paymentMethod: (booking as any).payment_method as string | null | undefined,
+    });
 
     const messageBody = `Halo ${guest.full_name},
 
@@ -272,6 +321,11 @@ Untuk melihat dan mengunduh invoice resmi serta memantau status pembayaran, sila
 ${invoiceUrl}
 
 Terima kasih.`;
+
+    if (!guestWhatsAppAvailable()) {
+      console.warn(`[InvoiceNotification] ${CHANNEL_UNAVAILABLE_ERROR}`);
+      return { ok: false, error: CHANNEL_UNAVAILABLE_ERROR, pdf_url: invoiceUrl, wa_sent: false };
+    }
 
     // ── Atomic claim ────────────────────────────────────────────────────
     // Idempotency key = invoices.booking_id. Set wa_sent_at HANYA jika
@@ -310,7 +364,16 @@ Terima kasih.`;
 
 
     console.log(`[InvoiceNotification] Sending invoice link via WhatsApp to ${cleanedPhone}…`);
-    const { ok: sent, error: sendErr } = await sendWhatsAppMessage(wpp_token, cleanedPhone, messageBody);
+    const sendResult = await sendGuestWhatsApp(cleanedPhone, messageBody, {
+      invoiceTemplate: {
+        guestName: String(guest.full_name ?? "Tamu"),
+        bookingCode: String(booking.reference_code ?? booking.id.slice(0, 8)),
+        total: totalFormatted,
+        invoiceUrl,
+      },
+    });
+    const sent = sendResult.ok;
+    const sendErr = sendResult.error;
 
     if (sent) {
       waSent = true;
@@ -322,12 +385,14 @@ Terima kasih.`;
         phone: cleanedPhone,
         displayName: guest.full_name,
         guestId: guest.id,
+        provider: sendResult.channel === "meta" ? "meta" : null,
       });
 
       if (threadId) {
         await supabase.from("whatsapp_messages").insert({
           thread_id: threadId,
           direction: "out",
+          from_me: true,
           body: messageBody,
           // Tag metadata pipeline-standar supaya invoice muncul di
           // /admin/routing-debug (sebelumnya invoice tidak terlacak karena
@@ -399,7 +464,7 @@ export async function sendExtraBedUpdateSummary({
         id, reference_code, check_in, check_out, total_amount,
         payment_status, paid_amount,
         guests ( id, full_name, phone ),
-        properties ( name, wpp_token, public_domain )
+        properties ( name, public_domain )
         `,
       )
       .eq("id", bookingId)
@@ -408,15 +473,10 @@ export async function sendExtraBedUpdateSummary({
       return { ok: false, wa_sent: false, error: bErr?.message ?? "Booking not found" };
     }
     const guest = (booking as any).guests;
-    const property = (booking as any).properties;
+    const property = (booking as any).properties ?? await readStaffPropertyProfile(supabase);
     if (!guest?.phone) {
       return { ok: false, wa_sent: false, error: "Guest tanpa nomor HP" };
     }
-    const wpp_token = property?.wpp_token;
-    if (!wpp_token) {
-      return { ok: true, wa_sent: false, error: null };
-    }
-
     const { data: brs } = await supabase
       .from("booking_rooms")
       .select("nightly_rate, extra_bed_count, extra_bed_rate, room_types(name)")
@@ -471,14 +531,14 @@ ${summary}
 
 Terima kasih.`;
 
-    let cleanedPhone = String(guest.phone).replace(/\D/g, "");
-    if (cleanedPhone.startsWith("0")) cleanedPhone = "62" + cleanedPhone.slice(1);
+    const cleanedPhone = toMetaRecipient(String(guest.phone ?? ""));
+    if (!/^\d{8,15}$/.test(cleanedPhone)) {
+      return { ok: false, wa_sent: false, error: `Nomor tidak valid: ${guest.phone}` };
+    }
 
-    const { ok: sent, error: sendErr } = await sendWhatsAppMessage(
-      wpp_token,
-      cleanedPhone,
-      messageBody,
-    );
+    const sendResult = await sendGuestWhatsApp(cleanedPhone, messageBody);
+    const sent = sendResult.ok;
+    const sendErr = sendResult.error;
 
     if (sent) {
       try {
@@ -487,11 +547,13 @@ Terima kasih.`;
           phone: cleanedPhone,
           displayName: guest.full_name,
           guestId: guest.id,
+          provider: sendResult.channel === "meta" ? "meta" : null,
         });
         if (threadId) {
           await supabase.from("whatsapp_messages").insert({
             thread_id: threadId,
             direction: "out",
+            from_me: true,
             body: messageBody,
             metadata: {
               agent: "System",

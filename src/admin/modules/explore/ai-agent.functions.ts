@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import Parser from "rss-parser";
 import { generateObject } from "ai";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -15,7 +15,7 @@ function db(client: unknown): SupabaseClient {
 }
 
 export const syncExploreFromAI = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     // 1. Get Gemini API Key
     const { data: propData } = await db(context.supabase)
@@ -156,7 +156,7 @@ ${rssText}
       // Untuk news, karena diupdate tiap 2 hari, kita bisa replace langsung dengan hasil AI terbaru.
       news: object.news.length > 0 ? object.news : (currentConfig.news || []),
       events: filterPublicExploreEvents(
-        object.events.length > 0 ? object.events : (currentConfig.events || []),
+        (object.events.length > 0 ? object.events : (currentConfig.events || [])).map((e) => ({ ...e, label: e.label ?? "" })),
       ),
     };
 

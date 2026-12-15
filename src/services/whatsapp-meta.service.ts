@@ -1,16 +1,16 @@
 /**
  * Kanal WhatsApp Business resmi (Meta) lewat connector gateway Lovable.
  *
- * Nomor resmi dipakai untuk melayani tamu; nomor Evolution tetap aktif untuk
- * fungsi internal. Thread yang pesan terakhirnya masuk lewat Meta ditandai
- * `whatsapp_threads.provider = 'meta'`, dan balasan otomatis ikut kanal itu.
+ * Ini satu-satunya kanal WhatsApp. Thread tamu ditandai
+ * `whatsapp_threads.provider = 'meta'`.
  */
-import { phoneVariants } from "@/lib/phone";
 import { runDeferred } from "@/lib/cf-context";
 import { isUnsupportedMetaImage, prepareMetaImageForSend } from "@/services/meta-media";
+import { bytesToDataUri, classifyMetaMediaLookupFailure } from "@/services/wa-inbound-media";
 
 const GATEWAY_URL = "https://connector-gateway.lovable.dev/whatsapp";
-const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
+/** Batas unduh media masuk. Selaras dengan bucket `wa-inbound` (~16 MB). */
+const MAX_MEDIA_BYTES = 16 * 1024 * 1024;
 
 export interface MetaSendResult {
   ok: boolean;
@@ -54,29 +54,7 @@ async function getAdmin(): Promise<AdminClient> {
   return supabaseAdmin as unknown as AdminClient;
 }
 
-/** Cek apakah nomor ini sedang dilayani lewat kanal Meta. */
-export async function resolveThreadProvider(phone: string): Promise<"meta" | "evolution"> {
-  if (!isMetaConfigured()) return "evolution";
-  const variants = phoneVariants(String(phone ?? "").replace(/@.*$/, ""));
-  if (variants.length === 0) return "evolution";
-  try {
-    const admin = await getAdmin();
-    const { data } = await admin
-      .from("whatsapp_threads")
-      .select("provider")
-      .or(
-        `phone.in.(${variants.map((v) => `"${v}"`).join(",")}),canonical_phone.in.(${variants.map((v) => `"${v}"`).join(",")})`,
-      )
-      .order("last_message_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    return (data as { provider?: string } | null)?.provider === "meta" ? "meta" : "evolution";
-  } catch {
-    return "evolution";
-  }
-}
-
-function guessMediaType(url: string, filename?: string): "image" | "video" | "audio" | "document" {
+export function guessMediaType(url: string, filename?: string): "image" | "video" | "audio" | "document" {
   const src = `${url} ${filename ?? ""}`.toLowerCase();
   if (/\.(jpe?g|png|webp)(\?|$)/.test(src)) return "image";
   if (/\.(mp4|3gp)(\?|$)/.test(src)) return "video";
@@ -84,51 +62,51 @@ function guessMediaType(url: string, filename?: string): "image" | "video" | "au
   return "document";
 }
 
-/** Kirim teks/media lewat Meta dan catat id pesan untuk pelacakan status. */
-export async function sendMetaMessage(
-  phone: string,
-  message: string,
-  fileUrl?: string,
-  filename?: string,
+/** Parameter body template: tanpa baris baru, tidak kosong, batas Cloud API. */
+export function sanitizeTemplateParam(value: string): string {
+  const cleaned = String(value ?? "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/ {5,}/g, "    ")
+    .trim()
+    .slice(0, 1024);
+  return cleaned || "-";
+}
+
+/** Payload template Utility. `bodyParams` urut sesuai variabel {{1}}… di template. */
+export function buildMetaTemplatePayload(
+  to: string,
+  name: string,
+  languageCode: string,
+  bodyParams: string[],
+): Record<string, unknown> {
+  return {
+    messaging_product: "whatsapp",
+    to,
+    type: "template",
+    template: {
+      name,
+      language: { code: languageCode || "id" },
+      components: [
+        {
+          type: "body",
+          parameters: bodyParams.map((text) => ({
+            type: "text",
+            text: sanitizeTemplateParam(text),
+          })),
+        },
+      ],
+    },
+  };
+}
+
+/** POST ke gateway Meta dan catat baris whatsapp_meta_outbound (sukses maupun gagal). */
+async function deliverMetaPayload(
+  to: string,
+  payload: Record<string, unknown>,
+  outboundBody: string,
 ): Promise<MetaSendResult> {
   const headers = gatewayHeaders();
   if (!headers) return { ok: false, error: "WhatsApp Business belum terhubung" };
-  const to = toMetaRecipient(phone);
-  if (!/^\d{8,15}$/.test(to)) return { ok: false, error: `Nomor tidak valid: ${phone}` };
-
-  let payload: Record<string, unknown>;
-  const outboundBody = message;
-  if (fileUrl) {
-    let link = fileUrl;
-    let name = filename;
-    if (isUnsupportedMetaImage(fileUrl, filename)) {
-      const { createMetaImageDeps } = await import("./meta-image-runtime");
-      const prepared = await prepareMetaImageForSend(fileUrl, filename, createMetaImageDeps());
-      if (!prepared) {
-        return {
-          ok: false,
-          error: "Format gambar tidak didukung WhatsApp (perlu JPEG/PNG, WebP ditolak)",
-        };
-      }
-      link = prepared.url;
-      name = prepared.filename;
-    }
-    if (/\.webp(\?|#|$)/i.test(link)) {
-      return { ok: false, error: "WebP tidak didukung WhatsApp Cloud API (131053)" };
-    }
-    const type = guessMediaType(link, name);
-    const media: Record<string, unknown> = { link };
-    if (type !== "audio" && message) media.caption = message;
-    if (type === "document") media.filename = name ?? "file";
-    payload = { messaging_product: "whatsapp", to, type, [type]: media };
-  } else {
-    payload = {
-      messaging_product: "whatsapp",
-      to,
-      type: "text",
-      text: { body: message, preview_url: true },
-    };
-  }
 
   const admin = await getAdmin();
   try {
@@ -159,14 +137,12 @@ export async function sendMetaMessage(
     const messageId =
       (json as { messages?: Array<{ id?: string }> } | null)?.messages?.[0]?.id ?? null;
     noteMetaChannelHealth(true, null);
-    const { error: insErr } = await admin
-      .from("whatsapp_meta_outbound")
-      .insert({
-        provider_message_id: messageId,
-        recipient: to,
-        body: outboundBody,
-        status: "accepted",
-      });
+    const { error: insErr } = await admin.from("whatsapp_meta_outbound").insert({
+      provider_message_id: messageId,
+      recipient: to,
+      body: outboundBody,
+      status: "accepted",
+    });
     if (insErr) console.error("[WhatsAppMeta] outbound record failed:", insErr.message);
     // Status yang sempat datang lebih dulu akan diproses ulang oleh drain inbox.
     if (messageId) {
@@ -185,6 +161,126 @@ export async function sendMetaMessage(
       .insert({ recipient: to, body: outboundBody, status: "failed", error: { exception: msg } });
     return { ok: false, error: msg };
   }
+}
+
+/**
+ * Payload "sedang mengetik…" + tanda dibaca (centang biru) untuk satu pesan
+ * masuk. Dokumentasi Meta: indikator hilang saat balasan terkirim atau setelah
+ * 25 detik; `message_id` harus wamid dari webhook pesan masuk.
+ */
+export function buildTypingIndicatorPayload(wamid: string): Record<string, unknown> {
+  return {
+    messaging_product: "whatsapp",
+    status: "read",
+    message_id: wamid,
+    typing_indicator: { type: "text" },
+  };
+}
+
+/**
+ * Tampilkan "sedang mengetik…" ke tamu. Best-effort: tidak mencatat outbound,
+ * tidak melempar, batas waktu pendek supaya tidak menahan balasan.
+ * True hanya bila Meta menjawab sukses.
+ */
+export async function sendMetaTypingIndicator(wamid: string, timeoutMs = 4_000): Promise<boolean> {
+  const headers = gatewayHeaders();
+  if (!headers || !/^wamid\./.test(String(wamid ?? ""))) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${GATEWAY_URL}/messages`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(buildTypingIndicatorPayload(wamid)),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      console.warn(`[WhatsAppMeta] typing indicator ditolak [${res.status}]: ${(await res.text()).slice(0, 200)}`);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.warn("[WhatsAppMeta] typing indicator gagal (non-fatal):", e instanceof Error ? e.message : e);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Kirim teks/media lewat Meta dan catat id pesan untuk pelacakan status. */
+export async function sendMetaMessage(
+  phone: string,
+  message: string,
+  fileUrl?: string,
+  filename?: string,
+  mediaType?: "image" | "video" | "audio" | "document",
+): Promise<MetaSendResult> {
+  const headers = gatewayHeaders();
+  if (!headers) return { ok: false, error: "WhatsApp Business belum terhubung" };
+  const to = toMetaRecipient(phone);
+  if (!/^\d{8,15}$/.test(to)) return { ok: false, error: `Nomor tidak valid: ${phone}` };
+
+  let payload: Record<string, unknown>;
+  const outboundBody = message;
+  if (fileUrl) {
+    let link = fileUrl;
+    let name = filename;
+    if (isUnsupportedMetaImage(fileUrl, filename)) {
+      const { createMetaImageDeps } = await import("./meta-image-runtime");
+      const prepared = await prepareMetaImageForSend(fileUrl, filename, createMetaImageDeps());
+      if (!prepared) {
+        return {
+          ok: false,
+          error: "Format gambar tidak didukung WhatsApp (perlu JPEG/PNG, WebP ditolak)",
+        };
+      }
+      link = prepared.url;
+      name = prepared.filename;
+    }
+    if (/\.webp(\?|#|$)/i.test(link)) {
+      return { ok: false, error: "WebP tidak didukung WhatsApp Cloud API (131053)" };
+    }
+    const type = mediaType ?? guessMediaType(link, name);
+    const media: Record<string, unknown> = { link };
+    if (type !== "audio" && message) media.caption = message;
+    if (type === "document") media.filename = name ?? "file";
+    payload = { messaging_product: "whatsapp", to, type, [type]: media };
+  } else {
+    payload = {
+      messaging_product: "whatsapp",
+      to,
+      type: "text",
+      text: { body: message, preview_url: true },
+    };
+  }
+
+  return deliverMetaPayload(to, payload, outboundBody);
+}
+
+/**
+ * Kirim template Utility yang sudah disetujui Meta.
+ * Dipakai saat pesan bebas ditolak karena jendela 24 jam (131047 / 131026 / 470).
+ */
+export async function sendMetaTemplateMessage(
+  phone: string,
+  templateName: string,
+  languageCode: string,
+  bodyParams: string[],
+  logBody?: string,
+): Promise<MetaSendResult> {
+  const headers = gatewayHeaders();
+  if (!headers) return { ok: false, error: "WhatsApp Business belum terhubung" };
+  const to = toMetaRecipient(phone);
+  if (!/^\d{8,15}$/.test(to)) return { ok: false, error: `Nomor tidak valid: ${phone}` };
+  const name = templateName.trim();
+  if (!name) return { ok: false, error: "Nama template WhatsApp kosong" };
+  const lang = languageCode.trim() || "id";
+  const payload = buildMetaTemplatePayload(to, name, lang, bodyParams);
+  const paramSummary = bodyParams.map((param) => sanitizeTemplateParam(param)).join(" | ");
+  const outboundBody = logBody?.trim()
+    ? `[template:${name}] ${logBody.trim()}`
+    : `[template:${name}] ${paramSummary}`;
+  return deliverMetaPayload(to, payload, outboundBody);
 }
 
 /** Catat kesehatan kanal Meta tanpa menahan jalur kirim (termasuk quick-ack). */
@@ -207,44 +303,100 @@ function noteMetaChannelHealth(ok: boolean, error: string | null): void {
   });
 }
 
-/** Unduh media masuk (mis. bukti transfer) sebagai data URI, dengan batas ukuran. */
-export async function fetchMetaMediaDataUri(mediaId: string): Promise<string | null> {
-  const headers = gatewayHeaders();
-  if (!headers || !mediaId) return null;
-  const metaRes = await fetch(`${GATEWAY_URL}/media/${encodeURIComponent(mediaId)}`, { headers });
-  if (!metaRes.ok) {
-    console.warn(
-      `[WhatsAppMeta] media lookup [${metaRes.status}]: ${(await metaRes.text()).slice(0, 200)}`,
-    );
-    return null;
-  }
-  const meta = (await metaRes.json()) as { url?: string; mime_type?: string; file_size?: number };
-  if (!meta.url) return null;
-  if (typeof meta.file_size === "number" && meta.file_size > MAX_MEDIA_BYTES) return null;
+export interface MetaMediaBytes {
+  ok: true;
+  bytes: Uint8Array;
+  mime: string;
+  size: number;
+}
 
-  const dl = await fetch(`${GATEWAY_URL}/media_download`, {
-    headers: { ...headers, "X-WhatsApp-Media-URL": meta.url },
-  });
-  if (!dl.ok || !dl.body) return null;
-  const reader = dl.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > MAX_MEDIA_BYTES) {
-      await reader.cancel();
-      return null;
+export type MetaMediaBytesResult =
+  | MetaMediaBytes
+  | { ok: false; reason: string };
+
+/** Batas tiap panggilan gateway saat mengunduh media masuk. */
+export const META_MEDIA_FETCH_TIMEOUT_MS = 10_000;
+
+function isFetchTimeout(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = "name" in error ? String((error as { name: unknown }).name) : "";
+  if (name === "TimeoutError" || name === "AbortError") return true;
+  const message = "message" in error ? String((error as { message: unknown }).message) : "";
+  return /timeout|aborted/i.test(message);
+}
+
+/**
+ * Unduh byte media masuk sekali (bukti transfer, dokumen, audio, video, stiker).
+ * `reason` singkat: `expired` bila Meta sudah menghapus media, `timeout` bila
+ * gateway tidak menjawab, selain itu kode kegagalan.
+ */
+export async function fetchMetaMediaBytes(
+  mediaId: string,
+  maxBytes = MAX_MEDIA_BYTES,
+  timeoutMs = META_MEDIA_FETCH_TIMEOUT_MS,
+): Promise<MetaMediaBytesResult> {
+  if (!mediaId) return { ok: false, reason: "empty_media_id" };
+  const headers = gatewayHeaders();
+  if (!headers) return { ok: false, reason: "not_configured" };
+
+  try {
+    const metaRes = await fetch(`${GATEWAY_URL}/media/${encodeURIComponent(mediaId)}`, {
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!metaRes.ok) {
+      const body = (await metaRes.text()).slice(0, 200);
+      const reason = classifyMetaMediaLookupFailure(metaRes.status, body);
+      console.warn(`[WhatsAppMeta] media lookup [${metaRes.status}] ${reason}: ${body}`);
+      return { ok: false, reason };
     }
-    chunks.push(value);
+    const meta = (await metaRes.json()) as { url?: string; mime_type?: string; file_size?: number };
+    if (!meta.url) return { ok: false, reason: "no_url" };
+    if (typeof meta.file_size === "number" && meta.file_size > maxBytes) {
+      return { ok: false, reason: "too_large" };
+    }
+
+    const dl = await fetch(`${GATEWAY_URL}/media_download`, {
+      headers: { ...headers, "X-WhatsApp-Media-URL": meta.url },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!dl.ok || !dl.body) {
+      const reason = classifyMetaMediaLookupFailure(dl.status, "");
+      return { ok: false, reason: dl.ok ? "empty_body" : reason === "expired" ? reason : `download_${dl.status}` };
+    }
+    const reader = dl.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return { ok: false, reason: "too_large" };
+      }
+      chunks.push(value);
+    }
+    if (total === 0) return { ok: false, reason: "empty_body" };
+    const buf = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      buf.set(c, off);
+      off += c.byteLength;
+    }
+    const mime = meta.mime_type ?? dl.headers.get("content-type") ?? "image/jpeg";
+    return { ok: true, bytes: buf, mime, size: total };
+  } catch (error) {
+    if (isFetchTimeout(error)) return { ok: false, reason: "timeout" };
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn("[WhatsAppMeta] media fetch failed:", message);
+    return { ok: false, reason: "fetch_failed" };
   }
-  const buf = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    buf.set(c, off);
-    off += c.byteLength;
-  }
-  const mime = meta.mime_type ?? dl.headers.get("content-type") ?? "image/jpeg";
-  return `data:${mime};base64,${Buffer.from(buf).toString("base64")}`;
+}
+
+/** Unduh media masuk sebagai data URI. Memakai byte yang sama dengan `fetchMetaMediaBytes`. */
+export async function fetchMetaMediaDataUri(mediaId: string): Promise<string | null> {
+  const fetched = await fetchMetaMediaBytes(mediaId);
+  if (!fetched.ok) return null;
+  return bytesToDataUri(fetched.bytes, fetched.mime);
 }

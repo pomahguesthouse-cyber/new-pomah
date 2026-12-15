@@ -8,8 +8,12 @@
  * replaced so the approved sentences show before the SQL file is run.
  */
 import {
+  AKPELNI_LP_CONTENT_UPDATED_AT,
   APPROVED_HOME,
+  formatRupiah,
   approvedRoomSeo,
+  fillRoomPrices,
+  containsPublicHotWaterClaim,
   isLegacyHomepageH1,
   isLegacyHomepageMeta,
   isLegacyHomepageTitle,
@@ -30,10 +34,23 @@ export function resolveHomepageTitle(stored?: string | null): string {
   return value;
 }
 
-export function resolveHomepageMeta(stored?: string | null): string {
+/**
+ * Stored homepage meta. The homepage meta carries no static price any more
+ * (prices come from the PMS on room cards / booking), so stored copy that
+ * still says "mulai RpX" is treated as legacy and replaced in full by the
+ * approved meta. `minBaseRate` is kept for call-site compatibility.
+ */
+export function resolveHomepageMeta(stored?: string | null, _minBaseRate?: number | null): string {
   const value = stored?.trim() ?? "";
   if (!value || isLegacyHomepageMeta(value)) return HOME_SEO.description;
   return value;
+}
+
+/** Cheapest positive base_rate among listed rooms, or null. */
+export function minRoomBaseRate(rooms: ReadonlyArray<{ base_rate?: number | string | null; today_rate?: number | null }> | null | undefined): number | null {
+  // Pakai tarif efektif hari ini bila tersedia, jika tidak base_rate.
+  const rates = (rooms ?? []).map((r) => Number(r.today_rate ?? r.base_rate)).filter((n) => Number.isFinite(n) && n > 0);
+  return rates.length ? Math.min(...rates) : null;
 }
 
 export const HOME_SEO = {
@@ -84,6 +101,29 @@ function firstNonEmpty(...values: Array<string | null | undefined>): string {
   return "";
 }
 
+/**
+ * City Guide place pages. Title, meta description, Open Graph, and Twitter
+ * cards use the same sentences.
+ */
+export function explorePlaceSeoMeta(input: {
+  title: string;
+  description: string;
+  ogImageUrl?: string | null;
+}): PublicSeoMetaTag[] {
+  const title = input.title.trim();
+  const description = input.description.trim();
+  return publicSeoMeta(
+    {
+      title,
+      description,
+      twitterTitle: title,
+      twitterDescription: description,
+      ogImageUrl: input.ogImageUrl,
+    },
+    { title, description },
+  );
+}
+
 /** Build title / description / OG / Twitter tags from saved SEO fields. */
 export function publicSeoMeta(
   input: PublicSeoInput,
@@ -120,6 +160,8 @@ export type RoomSeoSource = {
   seo_title?: string | null;
   meta_description?: string | null;
   hero_image_url?: string | null;
+  base_rate?: number | string | null;
+  today_rate?: number | null;
 };
 
 const LEGACY_ROOM_TITLE = /penginapan dekat unnes/i;
@@ -131,9 +173,28 @@ function roomSeoField(value: string | null | undefined): string {
   return trimmed;
 }
 
+/** Stored SEO that still claims hot water falls through to the approved sentence. */
+function withoutHotWaterClaim(value: string | null | undefined): string {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed || containsPublicHotWaterClaim(trimmed)) return "";
+  return trimmed;
+}
+
 /** Default document title when a room has no custom SEO title yet. */
 export function defaultRoomSeoTitle(name: string): string {
   return `${name} – Pomah Guesthouse Semarang`;
+}
+
+const FROM_PRICE_RE = /\b(mulai)\s+Rp\s?\d{1,3}(?:[.,]\d{3})+/gi;
+
+/**
+ * Samakan "mulai RpX" (literal tersimpan atau penanda {harga:slug}) dengan harga live.
+ * Bila harga tidak tersedia, frasa harga dihapus — tanpa angka cadangan.
+ */
+export function syncFromPrice(text: string, baseRate: number | string | null | undefined): string {
+  if (!text) return text;
+  const normalized = text.replace(FROM_PRICE_RE, (_m, word: string) => `${word} {harga:room}`);
+  return fillRoomPrices(normalized, () => baseRate);
 }
 
 /** Resolve a room page's H1 / title / meta from saved room_types SEO columns. */
@@ -147,13 +208,16 @@ export function resolveRoomPublicSeo(room: RoomSeoSource): {
 } {
   const name = firstNonEmpty(room.name, "Kamar");
   const approved = approvedRoomSeo(room.slug);
-  const title = firstNonEmpty(roomSeoField(room.seo_title), approved?.title, defaultRoomSeoTitle(name));
-  const description = firstNonEmpty(
-    room.meta_description,
-    approved?.meta,
-    room.description,
-    `${name} di Pomah Guesthouse Semarang.`,
+  const title = syncFromPrice(
+    firstNonEmpty(withoutHotWaterClaim(roomSeoField(room.seo_title)), approved?.title, defaultRoomSeoTitle(name)),
+    room.today_rate ?? room.base_rate,
   );
+  const description = syncFromPrice(firstNonEmpty(
+    withoutHotWaterClaim(room.meta_description),
+    approved?.meta,
+    withoutHotWaterClaim(room.description),
+    `${name} di Pomah Guesthouse Semarang.`,
+  ), room.today_rate ?? room.base_rate);
   return {
     h1: firstNonEmpty(roomSeoField(room.seo_h1), approved?.h1, name),
     title,
@@ -164,8 +228,37 @@ export function resolveRoomPublicSeo(room: RoomSeoSource): {
   };
 }
 
+/** Room listing page (also the "Kamar" breadcrumb item). */
+export const ROOMS_INDEX_PATH = "/rooms";
+
 /** Apex host. Canonicals, Open Graph, sitemap, and robots must use this origin. */
 export const CANONICAL_ORIGIN = "https://pomahguesthouse.com";
+
+/**
+ * Share card for the homepage and landing pages. The stored asset is a
+ * ~1.9 MB PNG; crawlers do not need that file.
+ */
+export const SHARE_OG_IMAGE = {
+  url: `${CANONICAL_ORIGIN}/og/pomah-1200x630.jpg`,
+  width: "1200",
+  height: "630",
+  type: "image/jpeg",
+} as const;
+
+/** Original Supabase object PNGs. Render URLs are already transformed. */
+export function isUnoptimizedSharePng(url: string | null | undefined): boolean {
+  return /\/storage\/v1\/object\/public\/[^?\s]+\.png(?:$|\?)/i.test((url ?? "").trim());
+}
+
+export function shareOgImageTags(): PublicSeoMetaTag[] {
+  return [
+    { property: "og:image", content: SHARE_OG_IMAGE.url },
+    { property: "og:image:width", content: SHARE_OG_IMAGE.width },
+    { property: "og:image:height", content: SHARE_OG_IMAGE.height },
+    { property: "og:image:type", content: SHARE_OG_IMAGE.type },
+    { name: "twitter:image", content: SHARE_OG_IMAGE.url },
+  ];
+}
 
 /**
  * Homepage keeps a trailing slash. Every other public path does not.
@@ -241,7 +334,20 @@ export function isIndexableSitemapPath(pathname: string): boolean {
   // Staff MCP setup page. The route stays live, but it is not a public URL.
   if (path === "/connect" || path.startsWith("/connect/")) return false;
   if (path === "/explore-semarang" || path.startsWith("/explore-semarang/")) return false;
-  if (path === "/" || path === "/book" || path === "/explore") return true;
+  // Rows left in seo_generated_pages. No public route serves them.
+  if (
+    path === "/guesthouse-dekat-unnes" ||
+    path === "/dekat-akpol-semarang" ||
+    path === "/lp/dekat-akpol-semarang" ||
+    path === "/hotel-rombongan-semarang" ||
+    path.startsWith("/faq/")
+  ) {
+    return false;
+  }
+  if (path === "/book" || path.startsWith("/book/") || path === "/booking" || path.startsWith("/booking/")) {
+    return false;
+  }
+  if (path === "/" || path === "/explore" || path === "/rooms") return true;
   if (BARE_ROOMS_LISTING.test(path)) return false;
   if (ROOM_PATH.test(path)) return true;
   if (LANDING_PATH.test(path)) return true;
@@ -260,7 +366,7 @@ export function collectSitemapPaths(input: {
   landingSlugs?: Array<string | null | undefined>;
   exploreSlugs?: Array<string | null | undefined>;
 }): string[] {
-  const urls = new Set<string>(["/", "/book", "/explore"]);
+  const urls = new Set<string>(["/", "/explore", "/promo", ROOMS_INDEX_PATH]);
   const consider = (path: string | null) => {
     if (!path || !isIndexableSitemapPath(path)) return;
     const normalized = path.length > 1 ? path.replace(/\/+$/, "") : path;
@@ -307,8 +413,56 @@ function stampForSlug(rows: SitemapStamp[] | undefined, slug: string): string | 
 }
 
 /**
- * lastmod from stored updated_at. Missing dates are omitted so the sitemap
- * does not pretend the page changed at request time.
+ * Last code edit that changed the public homepage (`src/routes/index.tsx`,
+ * commit e58a888f, 2026-11-20T01:13:09Z: removed the "Area & kebutuhan"
+ * section). Earlier in that window: SEO refresh #150 and the promo
+ * section, both on 2026-11-18.
+ *
+ * Bump this when homepage copy, sections, or code-managed SEO change.
+ * Sitemap `<lastmod>` reads it. Never substitute `new Date()`.
+ *
+ * 2026-11-28: Dewi's homepage title, meta description, and H1.
+ */
+export const HOMEPAGE_CONTENT_UPDATED_AT = "2026-11-28T09:00:00.000Z";
+
+/**
+ * Last code edit of `/promo` (commit 5570252e, 2026-11-18T11:55:22Z:
+ * promo section and the promo page). Kept here so `promos.ts` stays free
+ * of digits. Bump when that copy changes. Never substitute `new Date()`.
+ */
+export const PROMO_CONTENT_UPDATED_AT = "2026-11-18T11:55:22.000Z";
+
+/** Code-only landing copy. Keyed by slug, without the `/lp/` prefix. */
+const CODE_LANDING_CONTENT_UPDATED_AT: Record<string, string> = {
+  "penginapan-dekat-akpelni": AKPELNI_LP_CONTENT_UPDATED_AT,
+};
+
+/** Code-managed pages that are not property, room, or landing rows. */
+const CODE_PAGE_CONTENT_UPDATED_AT: Record<string, string> = {
+  "/promo": PROMO_CONTENT_UPDATED_AT,
+};
+
+/**
+ * Newer of two stored timestamps. The original string is kept so a database
+ * `updated_at` is not rewritten. Unparseable values lose to a parseable one.
+ * Missing values are omitted — this never falls back to the current time.
+ */
+function laterSitemapStamp(stored?: string | null, code?: string | null): string | undefined {
+  const left = stored?.trim() || "";
+  const right = code?.trim() || "";
+  if (!left) return right || undefined;
+  if (!right) return left;
+  const at = Date.parse(left);
+  const bt = Date.parse(right);
+  if (Number.isNaN(at)) return Number.isNaN(bt) ? left : right;
+  if (Number.isNaN(bt)) return left;
+  return at >= bt ? left : right;
+}
+
+/**
+ * lastmod from stored updated_at, or for code-managed pages the newer of that
+ * timestamp and an explicit content date. Missing dates are omitted so the
+ * sitemap does not pretend the page changed at request time.
  */
 export function sitemapLastmodForPath(
   path: string,
@@ -319,13 +473,22 @@ export function sitemapLastmodForPath(
     pages?: SitemapStamp[];
   },
 ): string | undefined {
-  if (path === "/" || path === "/book" || path === "/explore") {
+  if (path === "/") {
+    return laterSitemapStamp(input.propertyUpdatedAt, HOMEPAGE_CONTENT_UPDATED_AT);
+  }
+  if (path === "/book" || path === "/explore" || path === ROOMS_INDEX_PATH) {
     return input.propertyUpdatedAt?.trim() || undefined;
   }
   const room = path.match(/^\/rooms\/([^/]+)$/);
   if (room) return stampForSlug(input.rooms, room[1]);
   const landing = path.match(/^\/lp\/([^/]+)$/);
-  if (landing) return stampForSlug(input.landings, landing[1]);
+  if (landing) {
+    return laterSitemapStamp(
+      stampForSlug(input.landings, landing[1]),
+      CODE_LANDING_CONTENT_UPDATED_AT[landing[1]],
+    );
+  }
   const pageSlug = path.replace(/^\//, "");
-  return stampForSlug(input.pages, pageSlug) || stampForSlug(input.pages, path);
+  const storedPage = stampForSlug(input.pages, pageSlug) || stampForSlug(input.pages, path);
+  return laterSitemapStamp(storedPage, CODE_PAGE_CONTENT_UPDATED_AT[path]);
 }

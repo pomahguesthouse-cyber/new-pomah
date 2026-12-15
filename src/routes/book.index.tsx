@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { Suspense, useEffect, useMemo, useState, useRef } from "react";
+import { FULL_PAYMENT_POLICY_TEXT, requiresFullPayment } from "@/lib/deposit-policy";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -7,6 +8,7 @@ import { getPublicSiteData, submitCartBooking, checkRoomTypeAvailability } from 
 import { PomahNav, PomahFooter, HeroSlider, type Pb } from "@/public/components/public-shell";
 import { mergeHomepageConfig } from "@/admin/modules/homepage/homepage.config";
 import { canonicalHeadTags, resolveBookH1 } from "@/public/lib/public-seo";
+import { kamarMandiLabel, kamarTidurLabel } from "@/lib/room-layout";
 import { buildStorageImageUrl, heroPreloadLinks } from "@/lib/storage-image";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,7 +22,7 @@ import {
   CarouselNext,
   CarouselPrevious,
 } from "@/components/ui/carousel";
-import { DateRangePickerID, addDaysIso as isoAddDays } from "@/components/ui/date-range-picker";
+import { DateRangePickerID } from "@/public/components/lazy-public-widgets";
 import { 
   Users, 
   CalendarDays, 
@@ -88,6 +90,12 @@ type CartItem = {
   quantity: number;
   extraBeds: number;
 };
+
+function isoAddDays(iso: string, n: number): string {
+  const d = new Date(`${iso}T00:00:00`);
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
 
 function BookPage() {
   const loaderData = Route.useLoaderData();
@@ -257,6 +265,7 @@ function BookPage() {
 
           {/* Search Bar — 1 kolom vertikal */}
           <div className="mt-10 bg-white rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col gap-3 w-full max-w-md mx-auto">
+            <Suspense fallback={<div className="h-14 w-full rounded-xl border border-stone-200 bg-white" />}>
             <DateRangePickerID
               checkIn={form.checkIn || null}
               checkOut={form.checkOut || null}
@@ -294,6 +303,7 @@ function BookPage() {
                 </button>
               }
             />
+            </Suspense>
 
             <div className="w-full flex items-center gap-3 rounded-xl border border-stone-200 bg-white px-4 py-3">
               <Users className="w-5 h-5 text-stone-400 shrink-0" />
@@ -383,11 +393,11 @@ function BookPage() {
                               </div>
                               <div className="flex flex-col items-center gap-2 flex-1 border-r border-stone-100 last:border-r-0 px-1">
                                 <Bath className="w-5 h-5 text-stone-700" strokeWidth={1.5} />
-                                <span className="text-[10px] text-stone-500 text-center">1 K. Mandi</span>
+                                <span className="text-[10px] text-stone-500 text-center">{kamarMandiLabel(room.bathrooms)}</span>
                               </div>
                               <div className="flex flex-col items-center gap-2 flex-1 border-r border-stone-100 last:border-r-0 px-1">
                                 <BedDouble className="w-5 h-5 text-stone-700" strokeWidth={1.5} />
-                                <span className="text-[10px] text-stone-500 text-center">1 K. Tidur</span>
+                                <span className="text-[10px] text-stone-500 text-center">{kamarTidurLabel(room.bedrooms)}</span>
                               </div>
                               <div className="flex flex-col items-center gap-2 flex-1 px-1">
                                 <Users className="w-5 h-5 text-stone-700" strokeWidth={1.5} />
@@ -660,6 +670,11 @@ function BookPage() {
                     <span className="text-stone-600 font-medium">Total pembayaran</span>
                     <span className="font-serif text-2xl font-semibold text-stone-900">Rp{grandTotal.toLocaleString("id-ID")}</span>
                   </div>
+                  {requiresFullPayment(nights) && (
+                    <p className="-mt-4 mb-6 text-xs text-amber-700">
+                      Mohon diperhatikan: {FULL_PAYMENT_POLICY_TEXT} (tanpa DP).
+                    </p>
+                  )}
                   
                   <div className="space-y-3">
                     <Button 

@@ -72,10 +72,14 @@ export interface ToolContext {
   lastDates?: { checkIn: string; checkOut: string };
   /**
    * True when the caller is in managerial/admin mode (e.g. running pricing
-   * tools from the admin Telegram bot). Tools that mutate property data check
+   * tools from the managerial WhatsApp channel). Tools that mutate property data check
    * this before running.
    */
   isManager?: boolean;
+  /** Role dari property_managers. Hanya diisi bila isManager=true. */
+  managerRole?: "super_admin" | "booking_manager" | "viewer";
+  /** UUID baris property_managers, untuk audit. */
+  managerId?: string;
 }
 
 /** A tool handler: receives raw args (from LLM JSON), returns JSON string. */

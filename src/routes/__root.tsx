@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import {
   Outlet,
@@ -25,13 +25,17 @@ import { siteIdentityGraph } from "@/public/lib/structured-data";
 import { NativeAdminRuntime } from "@/lib/native-admin-runtime";
 import { StaffOAuthReturn } from "@/public/components/staff-oauth-return";
 import appCss from "../styles.css?url";
+import { isNotFoundRender, NOT_FOUND_TITLE } from "@/public/lib/not-found-head";
+import {
+  PUBLIC_HTML_CACHE_CONTROL,
+  isPublicCachePath,
+  searchRecordIsSensitive,
+} from "@/public/lib/public-cache";
 
 function NotFoundComponent() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-stone-50 px-4 text-center">
-      {/* noindex — halaman ini tidak boleh terindeks mesin pencari */}
-      <meta name="robots" content="noindex, follow" />
-      <title>404 – Halaman Tidak Ditemukan | Pomah Guesthouse</title>
+      {/* Title + noindex come from the root head (one <title> only). */}
 
       {/* Angka 404 berlapis */}
       <div className="relative mb-4 select-none">
@@ -131,13 +135,25 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       return { faviconUrl: null, logoUrl: null };
     }
   },
-  head: ({ loaderData }) => ({
+  // Route headers are merged into the SSR document (same path as Content-Type).
+  // Only Cache-Control is set here. CDN-Cache-Control is added later by
+  // request middleware, which can still see Set-Cookie and refuse the cache.
+  headers: ({ matches }) => {
+    const leaf = matches[matches.length - 1];
+    const pathname = leaf?.pathname ?? "/";
+    if (!isPublicCachePath(pathname) || searchRecordIsSensitive(leaf?.search)) return undefined;
+    return { "Cache-Control": PUBLIC_HTML_CACHE_CONTROL };
+  },
+  head: ({ loaderData, matches }) => ({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
       // Fallback title only. Page routes set title, description, and Twitter
       // cards from saved SEO fields so this root copy cannot leak onto them.
-      { title: HOME_SEO.title },
+      // A 404 gets exactly one <title> (the 404 one) plus noindex.
+      ...(isNotFoundRender(matches)
+        ? [{ title: NOT_FOUND_TITLE }, { name: "robots", content: "noindex, follow" }]
+        : [{ title: HOME_SEO.title }]),
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -173,10 +189,24 @@ function RootShell({ children }: { children: React.ReactNode }) {
 function AuthSync() {
   const router = useRouter();
   const qc = useQueryClient();
+  const knownUserId = useRef<string | null>(null);
   useEffect(() => {
-    const { data } = supabase.auth.onAuthStateChange((event) => {
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
       // TOKEN_REFRESHED fires every jam pada auto-refresh — skip agar tidak reload.
-      if (event === "TOKEN_REFRESHED" || event === "INITIAL_SESSION") return;
+      if (event === "INITIAL_SESSION") {
+        knownUserId.current = session?.user?.id ?? null;
+        return;
+      }
+      if (event === "TOKEN_REFRESHED") return;
+      // Resuming the app (WebView back to foreground) re-emits SIGNED_IN for the
+      // same user. Nothing changed, so keep the cache instead of refetching
+      // every page; a different user or first sign-in still invalidates.
+      if (event === "SIGNED_IN") {
+        const uid = session?.user?.id ?? null;
+        if (uid && uid === knownUserId.current) return;
+        knownUserId.current = uid;
+      }
+      if (event === "SIGNED_OUT") knownUserId.current = null;
       // Saat sign-out: kosongkan cache & arahkan ke /login. JANGAN invalidate
       // (akan memicu refetch serverFn tanpa token -> 401 blank screen).
       if (event === "SIGNED_OUT") {
@@ -188,6 +218,9 @@ function AuthSync() {
         router.navigate({ to: "/login", search: { next: undefined } });
         return;
       }
+      // USER_UPDATED / MFA / PASSWORD_RECOVERY keep the same user: re-running every
+      // loader there re-rendered the page like a refresh. Only a new sign-in does.
+      if (event !== "SIGNED_IN") return;
       router.invalidate();
       qc.invalidateQueries();
     });

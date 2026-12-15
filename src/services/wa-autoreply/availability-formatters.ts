@@ -1,12 +1,16 @@
+import { formatRoomQuoteText } from "@/services/pricing/price-quote";
 import {
   messageOpensWithGreeting,
   type ParsedGuestCount,
 } from "@/services/wa-autoreply/message-parsers";
+import { formatOptionalExtraBedOffer } from "@/ai/state-machine/extra-bed-parser";
+import { withLargeGroupHandoff } from "@/services/wa-autoreply/large-group-availability";
 
 type FastFaqResult = {
   reply: string;
   intent: string;
-  dates?: { checkIn: string; checkOut: string };
+  dates?: { checkIn: string; checkOut: string; checkoutAssumed?: boolean };
+  guests?: ParsedGuestCount;
 };
 
 type RoomCombinationOption = {
@@ -24,6 +28,7 @@ type ToolCombinationRoom = {
   nama?: unknown;
   jumlah_kamar?: unknown;
   kapasitas_maksimal?: unknown;
+  kapasitas_ditawarkan?: unknown;
   extra_bed?: unknown;
   tarif_extra_bed_per_malam?: unknown;
   subtotal_per_malam?: unknown;
@@ -33,6 +38,7 @@ type ToolCombination = {
   label?: unknown;
   total_kamar?: unknown;
   total_kapasitas_maksimal?: unknown;
+  total_kapasitas_ditawarkan?: unknown;
   total_extra_bed?: unknown;
   total_per_malam?: unknown;
   kamar?: unknown;
@@ -46,13 +52,13 @@ function topLevelReply(data: Record<string, unknown>, fallbackIntent: string): F
   const reply = typeof data.reply_to_guest === "string" ? data.reply_to_guest.trim() : "";
   if (!reply) return null;
   if (data.relay_verbatim === true) {
-    return {
-      intent:
-        data.availability_status === "sold_out"
-          ? "deterministic_availability_full"
-          : fallbackIntent,
-      reply,
-    };
+    const intent =
+      data.availability_status === "sold_out"
+        ? "deterministic_availability_full"
+        : data.large_group_handoff === true
+          ? "deterministic_large_group_availability"
+          : fallbackIntent;
+    return { intent, reply };
   }
   return null;
 }
@@ -76,15 +82,18 @@ function buildCombinationOptions(
       const capacity = Math.max(
         0,
         Math.floor(
-          Number(
-            room.kapasitas_per_kamar ??
-              room.kapasitas_maksimal_dengan_extra_bed ??
-              room.kapasitas_tamu ??
-              0,
-          ),
+          // Jalur fallback tidak mengalokasikan/menagih extra bed → hanya
+          // kapasitas standar yang boleh diklaim cukup.
+          Number(room.kapasitas_standar_per_kamar ?? room.kapasitas_tamu ?? 0),
         ),
       );
-      const price = Math.max(0, Number(room.harga_per_malam ?? room.nightly_rate ?? 0));
+      // Kalender harga bisa beda per malam → bandingkan rata-rata menginap.
+      const nights = Number(room.malam ?? 0);
+      const total = Number(room.total_rate ?? 0);
+      const price = Math.max(
+        0,
+        nights > 0 && total > 0 ? total / nights : Number(room.harga_per_malam ?? room.nightly_rate ?? 0),
+      );
       return { name, available, capacity, price };
     })
     .filter((room) => room.available > 0 && room.capacity > 0);
@@ -147,7 +156,11 @@ function formatToolCombinationRecommendations(
     const roomLines = rooms.map((room) => {
       const quantity = Math.max(0, Math.floor(Number(room.jumlah_kamar ?? 0)));
       const name = String(room.nama ?? "Kamar");
-      const capacity = Math.max(0, Math.floor(Number(room.kapasitas_maksimal ?? 0)));
+      // Kutip kapasitas yang ditawarkan (standar + extra bed teralokasi), bukan kapasitas maksimal teoretis.
+      const capacity = Math.max(
+        0,
+        Math.floor(Number(room.kapasitas_ditawarkan ?? room.kapasitas_maksimal ?? 0)),
+      );
       const extraBeds = Math.max(0, Math.floor(Number(room.extra_bed ?? 0)));
       const extraRate = Math.max(0, Number(room.tarif_extra_bed_per_malam ?? 0));
       const subtotal = Math.max(0, Number(room.subtotal_per_malam ?? 0));
@@ -162,12 +175,27 @@ function formatToolCombinationRecommendations(
     });
     const total = Math.max(0, Number(combo.total_per_malam ?? 0));
     const totalText = total > 0 ? `Total ${formatRp(total)}/malam.` : "";
-    const capacity = Math.max(0, Math.floor(Number(combo.total_kapasitas_maksimal ?? 0)));
+    const capacity = Math.max(
+      0,
+      Math.floor(Number(combo.total_kapasitas_ditawarkan ?? combo.total_kapasitas_maksimal ?? 0)),
+    );
     const capacityText = capacity > 0 ? `Kapasitas sampai ${capacity} tamu.` : "";
     return [`${label}:`, ...roomLines, [totalText, capacityText].filter(Boolean).join(" ")].filter(Boolean).join("\n");
   });
 
   return blocks.join("\n\n");
+}
+
+/**
+ * Tambahkan catatan asumsi checkout (1 malam) supaya tamu bisa mengoreksi
+ * sebelum booking final. Tanggal ditulis DD/MM/YYYY.
+ */
+export function appendCheckoutAssumedNote(reply: string, checkOutIso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(checkOutIso);
+  if (!match) return reply;
+  const display = `${match[3]}/${match[2]}/${match[1]}`;
+  const note = `Catatan: saya hitung 1 malam dengan checkout ${display}. Kalau checkout-nya berbeda, kabari saya ya, Kak.`;
+  return reply.includes(note) ? reply : `${reply}\n\n${note}`;
 }
 
 export function buildAvailabilityNeedDatesReply(
@@ -186,7 +214,7 @@ export function buildAvailabilityNeedDatesReply(
   return {
     intent: "deterministic_availability_need_dates",
     reply:
-      `${prefix}Untuk cek ketersediaan kamar, boleh tahu rencana menginap tanggal berapa sampai tanggal berapa?`,
+      `${prefix}${prefix.endsWith(", ") ? "supaya" : "Supaya"} kami bisa cek kamar yang kosong, boleh tahu rencana check-in dan check-out tanggal berapa, Kak?`,
   };
 }
 
@@ -208,8 +236,8 @@ function unknownAvailabilityReply(data: any): FastFaqResult | null {
   const reply =
     typeof data?.reply_to_guest === "string" && data.reply_to_guest.trim()
       ? data.reply_to_guest.trim()
-      : "Mohon maaf Kak, sistem ketersediaan kami sedang tersendat sebentar. " +
-        "Boleh saya cek ulang dalam beberapa saat ya? 🙏";
+      : "Mohon maaf, sistem cek kamar kami sedang lambat 🙏 " +
+        "Kami cek terlebih dahulu ya, Kak, lalu segera kami kabari.";
 
   console.warn("[availability-formatters] status ketersediaan tidak diketahui — tidak mengklaim penuh");
   return { intent: "deterministic_availability_unknown", reply };
@@ -241,7 +269,11 @@ export function formatAvailabilityReply(
   raw: string,
   greet = false,
   focusRoomName?: string | null,
+  knownGuests?: ParsedGuestCount | null,
 ): FastFaqResult | null {
+  if (knownGuests && knownGuests.total >= 1) {
+    return formatAvailabilityForGuestCount(raw, knownGuests);
+  }
   let data: any;
   try {
     data = JSON.parse(raw);
@@ -266,8 +298,8 @@ export function formatAvailabilityReply(
     return {
       intent: "deterministic_availability_full",
       reply:
-        `${greet ? "Halo Kak, mohon" : "Mohon"} maaf Kak, untuk tanggal ${period} kamar kami sudah penuh.\n\n` +
-        "Kalau Kakak berkenan, kirim tanggal alternatif ya, nanti saya cek lagi.",
+        `${greet ? "Halo Kak, mohon" : "Mohon"} maaf, untuk tanggal ${period} semua kamar kami sudah penuh 🙏\n\n` +
+        "Kalau tanggalnya bisa digeser, kabari tanggal lain, nanti kami cek terlebih dahulu ya, Kak.",
     };
   }
 
@@ -277,14 +309,14 @@ export function formatAvailabilityReply(
     const focus = rooms.find((room) => String(room.nama ?? "").toLowerCase() === focusLower);
     if (focus) {
       const count = Number(focus.kamar_tersedia ?? 0);
-      const price = Number(focus.harga_per_malam ?? focus.nightly_rate ?? 0);
-      const priceText = price > 0 ? ` Harganya Rp${price.toLocaleString("id-ID")}/malam.` : "";
+      const quote = formatRoomQuoteText(focus).replace(/^, /, "");
+      const priceText = quote ? ` Harganya ${quote}.` : "";
       if (count > 0 && focus.tidak_tersedia !== true) {
         return {
           intent: "deterministic_availability_focus",
           reply:
-            `Masih ada Kak, untuk tanggal ${period} ${focusRoomName} tersisa ${count} unit.${priceText}\n\n` +
-            "Kakak rencana untuk berapa orang, biar saya siapkan bookingnya?",
+            `Masih ada, Kak. Untuk tanggal ${period}, ${focusRoomName} tersisa ${count} unit.${priceText}\n\n` +
+            "Rencananya untuk berapa orang? Biar kami siapkan bookingnya.",
         };
       }
       const others = available
@@ -292,16 +324,15 @@ export function formatAvailabilityReply(
         .slice(0, 4)
         .map((room) => {
           const c = Number(room.kamar_tersedia ?? 0);
-          const p = Number(room.harga_per_malam ?? room.nightly_rate ?? 0);
-          return `- ${String(room.nama ?? "Kamar")}: ${c} unit${p > 0 ? `, Rp${p.toLocaleString("id-ID")}/malam` : ""}`;
+          return `- ${String(room.nama ?? "Kamar")}: ${c} unit${formatRoomQuoteText(room)}`;
         });
       return {
         intent: "deterministic_availability_focus_full",
         reply:
           `Mohon maaf Kak, untuk tanggal ${period} ${focusRoomName} sudah penuh.` +
           (others.length > 0
-            ? `\n\nYang masih tersedia:\n${others.join("\n")}\n\nMau saya bantu amankan salah satunya?`
-            : "\n\nKalau Kakak berkenan, kirim tanggal alternatif ya, nanti saya cek lagi."),
+            ? `\n\nPilihan yang masih tersedia:\n${others.join("\n")}\n\nMau kami bantu amankan salah satunya?`
+            : "\n\nKalau tanggalnya bisa digeser, kabari tanggal lain, nanti kami cek terlebih dahulu ya, Kak."),
       };
     }
   }
@@ -309,16 +340,50 @@ export function formatAvailabilityReply(
   const lines = available.slice(0, 5).map((room) => {
     const count = Number(room.kamar_tersedia ?? 0);
     const price = Number(room.harga_per_malam ?? room.nightly_rate ?? 0);
-    const priceText = price > 0 ? `, Rp${price.toLocaleString("id-ID")}/malam` : "";
+    const priceText = price > 0 ? formatRoomQuoteText(room) : "";
     return `- ${String(room.nama ?? "Kamar")}: ${count} kamar tersedia${priceText}`;
   });
 
   return {
     intent: "deterministic_availability",
     reply:
-      `${greet ? "Halo Kak, untuk" : "Untuk"} tanggal ${period}, masih tersedia:\n${lines.join("\n")}\n\n` +
-      "Kakak rencana untuk berapa orang?",
+      `${greet ? "Halo Kak, untuk" : "Untuk"} tanggal ${period}, kamar yang masih tersedia:\n${lines.join("\n")}\n\n` +
+      "Rencananya untuk berapa orang, Kak? Nanti kami bantu pilihkan yang pas.",
   };
+}
+
+/**
+ * True bila `reply` (hampir) sama dengan balasan bot terakhir di riwayat.
+ *
+ * Insiden 16 Sep 2026: tamu bertanya jumlah tempat tidur, harga 2 kamar
+ * 2 malam, ruang tamu, dan cara booking — keempatnya dibalas daftar
+ * ketersediaan yang IDENTIK. Dedup pra-kirim sengaja tidak memblokir ini
+ * (jendelanya dipotong di inbound terakhir supaya pertanyaan ulang tetap
+ * terjawab). Fast-path deterministik lah yang harus mundur: bila jawabannya
+ * sama persis dengan yang barusan dikirim, pesan tamu jelas meminta hal lain
+ * → serahkan ke agent.
+ */
+export function repeatsLastBotReply(
+  reply: string,
+  messages: Array<{ direction: string; body?: string }>,
+): boolean {
+  const norm = (v: string) => v.toLowerCase().replace(/\s+/g, " ").trim();
+  const target = norm(reply ?? "");
+  if (target.length < 40) return false;
+  const lastOutbound = [...messages]
+    .reverse()
+    .find((m) => m.direction === "out" && norm(m.body ?? "").length > 0);
+  if (!lastOutbound) return false;
+  const prev = norm(lastOutbound.body ?? "");
+  if (prev === target) return true;
+  // Sapaan pembuka bisa berbeda ("Halo Kak, untuk" vs "Untuk"); bandingkan
+  // badan balasan setelah sapaan.
+  const stripGreeting = (v: string) => v.replace(/^halo kak,?\s*/, "");
+  const a = stripGreeting(prev);
+  const b = stripGreeting(target);
+  if (a === b) return true;
+  const prefix = b.slice(0, 120);
+  return prefix.length >= 60 && a.startsWith(prefix);
 }
 
 export function lastBotAskedGuestCount(
@@ -370,14 +435,18 @@ export function formatAvailabilityForGuestCount(
       );
       const extraBeds = Number(room.extra_bed_dibutuhkan ?? 0);
       const extraBedRate = Number(room.tarif_extra_bed_per_malam ?? 0);
-      const priceText = price > 0 ? `, Rp${price.toLocaleString("id-ID")}/malam` : "";
+      const priceText = price > 0 ? formatRoomQuoteText(room) : "";
       const capacityText = maxGuests > 0 ? `, maks ${maxGuests} tamu/kamar` : "";
-      const extraBedText =
-        extraBeds > 0
-          ? extraBedRate > 0
-            ? `, butuh ${extraBeds} extra bed @ Rp${extraBedRate.toLocaleString("id-ID")}/malam`
-            : `, butuh ${extraBeds} extra bed`
-          : "";
+      const catatanExtraBed = typeof room.catatan_extra_bed === "string" ? room.catatan_extra_bed.trim() : "";
+      const extraBedText = catatanExtraBed
+        ? `, ${catatanExtraBed}`
+        : extraBeds > 0 && room.melewati_kapasitas !== true
+          ? `, ${formatOptionalExtraBedOffer(extraBeds, extraBedRate)}`
+          : extraBeds > 0
+            ? extraBedRate > 0
+              ? `, butuh ${extraBeds} extra bed @ Rp${extraBedRate.toLocaleString("id-ID")}/malam`
+              : `, butuh ${extraBeds} extra bed`
+            : "";
       return `- ${String(room.nama ?? "Kamar")}: ${count} kamar tersedia${priceText}${capacityText}${extraBedText}`;
     });
 
@@ -391,7 +460,7 @@ export function formatAvailabilityForGuestCount(
       const maxGuests = Number(
         room.kapasitas_maksimal_dengan_extra_bed ?? room.kapasitas_tamu ?? 0,
       );
-      const priceText = price > 0 ? `, Rp${price.toLocaleString("id-ID")}/malam` : "";
+      const priceText = price > 0 ? formatRoomQuoteText(room) : "";
       const capacityText = maxGuests > 0 ? `, maks ${maxGuests} tamu/kamar` : "";
       return `- ${String(room.nama ?? "Kamar")}: ${count} kamar tersedia${priceText}${capacityText}`;
     });
@@ -422,10 +491,12 @@ export function formatAvailabilityForGuestCount(
   if (toolCombinationText) {
     return {
       intent: "deterministic_availability_multi_room_combination",
-      reply:
+      reply: withLargeGroupHandoff(
         `Untuk ${period} dengan ${guestLabel}, tidak ada satu kamar yang cukup sendiri. Saran saya pakai kombinasi kamar berikut:\n\n` +
-        `${toolCombinationText}\n\n` +
-        "Mau saya bantu proses opsi ini, Kak?",
+          `${toolCombinationText}\n\n` +
+          "Mau saya bantu proses opsi ini, Kak?",
+        guests.total,
+      ),
     };
   }
 
@@ -435,15 +506,32 @@ export function formatAvailabilityForGuestCount(
     const lines = combination.picks.map((pick) => {
       const totalPrice = pick.price * pick.quantity;
       const priceText = totalPrice > 0 ? `, total ${formatRp(totalPrice)}/malam` : "";
-      return `- ${pick.quantity} kamar ${pick.name}: kapasitas sampai ${pick.quantity * pick.capacity} tamu${priceText}`;
+      return `- ${pick.quantity} kamar ${pick.name}${priceText}`;
     });
+
+    // Hasil "kombinasi" berisi 1 kamar saja berarti kamar itu memang cukup
+    // sendiri. Log 7 Des 2026: "tidak ada satu kamar yang cukup sendiri, tapi
+    // ... kombinasi: - 1 kamar Family Room 222" — kalimatnya bertentangan.
+    if (combination.rooms === 1) {
+      return {
+        intent: "deterministic_availability_multi_room_combination",
+        reply: withLargeGroupHandoff(
+          `Untuk ${period} dengan ${guestLabel}, masih tersedia:\n` +
+            `${lines.join("\n")}\n\n` +
+            `Kamar ini cukup untuk ${guests.total} tamu. Kakak mau saya bantu proses?`,
+          guests.total,
+        ),
+      };
+    }
 
     return {
       intent: "deterministic_availability_multi_room_combination",
-      reply:
+      reply: withLargeGroupHandoff(
         `Untuk ${period} dengan ${guestLabel}, tidak ada satu kamar yang cukup sendiri, tapi masih bisa pakai kombinasi beberapa kamar:\n` +
-        `${lines.join("\n")}\n\n` +
-        `Total kapasitas kombinasi ini sampai ${combination.capacity} tamu. Kakak mau saya bantu proses opsi ${combination.rooms} kamar ini?`,
+          `${lines.join("\n")}\n\n` +
+          `Kombinasi ini cukup untuk ${guests.total} tamu. Kakak mau saya bantu proses opsi ${combination.rooms} kamar ini?`,
+        guests.total,
+      ),
     };
   }
 

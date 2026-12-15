@@ -1,3 +1,4 @@
+import type { StatusBarPlugin, Style } from "@capacitor/status-bar";
 import { supabase } from "@/integrations/supabase/client";
 import { canRegisterStaffPush } from "@/lib/native-push";
 import { loginDestination } from "@/lib/auth-return";
@@ -102,10 +103,44 @@ async function finishNativeOAuth(rawUrl: string): Promise<void> {
   window.location.assign(next);
 }
 
-function openNotificationTarget(data: Record<string, unknown> | undefined): void {
+/**
+ * Navigate inside the SPA when the router is available. A full document load
+ * re-downloads and re-hydrates the whole admin, which doubled the startup cost
+ * when the app was opened from a notification. Falls back to a full load.
+ */
+export type NativeNavigate = (href: string) => void;
+
+function openNotificationTarget(
+  data: Record<string, unknown> | undefined,
+  navigate?: NativeNavigate,
+): void {
   const url = typeof data?.url === "string" ? data.url : "";
   if (!url.startsWith("/admin")) return;
+  if (navigate) {
+    try {
+      navigate(url);
+      return;
+    } catch (error) {
+      console.info("[push] in-app navigation failed, reloading", error);
+    }
+  }
   window.location.assign(url);
+}
+
+type IdleWindow = Window & {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  cancelIdleCallback?: (id: number) => void;
+};
+
+/** Run `task` once the first screen is idle (or after `timeout` ms at the latest). */
+function runWhenIdle(task: () => void, timeout = 3000): Stop {
+  const w = window as IdleWindow;
+  if (w.requestIdleCallback) {
+    const id = w.requestIdleCallback(task, { timeout });
+    return () => w.cancelIdleCallback?.(id);
+  }
+  const id = window.setTimeout(task, Math.min(timeout, 1500));
+  return () => window.clearTimeout(id);
 }
 
 async function registerPushToken(token: string): Promise<void> {
@@ -154,52 +189,119 @@ function scrollableAncestor(target: EventTarget | null): HTMLElement | null {
   return null;
 }
 
+/** Pull-to-refresh must never throw away a form, dialog, or menu in progress. */
+function hasUnsafeUi(): boolean {
+  if (typeof document === "undefined") return true;
+  if (
+    document.querySelector(
+      '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-state="open"][data-radix-popper-content-wrapper], [data-vaul-drawer]',
+    )
+  ) {
+    return true;
+  }
+  const active = document.activeElement as HTMLElement | null;
+  if (active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return true;
+  const selection = window.getSelection?.();
+  return !!selection && selection.toString().length > 0;
+}
+
+/** Gestures that start in a sideways scroller (calendar grid, chips) are not pulls. */
+function insideHorizontalScroller(target: EventTarget | null): boolean {
+  let el = target instanceof HTMLElement ? target : null;
+  while (el) {
+    if (el.dataset.noPullRefresh !== undefined) return true;
+    const style = window.getComputedStyle(el);
+    const sideways = style.overflowX === "auto" || style.overflowX === "scroll";
+    if (sideways && el.scrollWidth > el.clientWidth + 2) return true;
+    el = el.parentElement;
+  }
+  return false;
+}
+
+const PULL_MIN_DISTANCE = 140;
+
 function attachPullToRefresh(): Stop {
   let startY = 0;
+  let startX = 0;
   let tracking = false;
   let scroller: HTMLElement | null = null;
   const onStart = (event: TouchEvent) => {
+    tracking = false;
+    if (event.touches.length !== 1) return;
+    if (hasUnsafeUi() || insideHorizontalScroller(event.target)) return;
     scroller = scrollableAncestor(event.target);
     if (scroller && scroller.scrollTop > 2) return;
     if (!scroller && window.scrollY > 2) return;
     startY = event.touches[0]?.clientY ?? 0;
+    startX = event.touches[0]?.clientX ?? 0;
     tracking = true;
   };
   const onEnd = (event: TouchEvent) => {
     if (!tracking) return;
     tracking = false;
     const endY = event.changedTouches[0]?.clientY ?? startY;
-    if (endY - startY < 90) return;
+    const endX = event.changedTouches[0]?.clientX ?? startX;
+    const dy = endY - startY;
+    const dx = Math.abs(endX - startX);
+    // Long, clearly vertical pull only. Diagonal drags (calendar, swipes) used to reload.
+    if (dy < PULL_MIN_DISTANCE || dy < dx * 2.5) return;
     if (scroller && scroller.scrollTop > 2) return;
     if (!scroller && window.scrollY > 2) return;
+    if (hasUnsafeUi()) return;
     window.location.reload();
+  };
+  const onCancel = () => {
+    tracking = false;
   };
   window.addEventListener("touchstart", onStart, { passive: true });
   window.addEventListener("touchend", onEnd, { passive: true });
+  window.addEventListener("touchcancel", onCancel, { passive: true });
   return () => {
     window.removeEventListener("touchstart", onStart);
     window.removeEventListener("touchend", onEnd);
+    window.removeEventListener("touchcancel", onCancel);
   };
 }
 
 /** Native-only listeners. Safe to call on the website: it returns immediately. */
-export async function startNativeAdmin(): Promise<{ stop: Stop }> {
+export async function startNativeAdmin(
+  options: { navigate?: NativeNavigate } = {},
+): Promise<{ stop: Stop }> {
   const { Capacitor } = await import("@capacitor/core");
   if (!Capacitor.isNativePlatform()) return { stop: () => {} };
+  // Same marker src/client.tsx sets at boot; repeated here in case the bridge
+  // object was injected after the entry script ran.
+  document.documentElement.classList.add("native-app");
 
-  const { App } = await import("@capacitor/app");
-  const { SplashScreen } = await import("@capacitor/splash-screen");
-  const { StatusBar, Style } = await import("@capacitor/status-bar");
+  // Fetch the three plugin chunks together instead of one round trip each.
+  const [{ App }, { SplashScreen }, { StatusBar, Style }] = await Promise.all([
+    import("@capacitor/app"),
+    import("@capacitor/splash-screen"),
+    import("@capacitor/status-bar"),
+  ]);
+
+  // The first screen is already mounted. Drop the splash before any other
+  // bridge call so the listeners below never delay it.
+  void SplashScreen.hide().catch(() => {
+    // Splash may already be hidden.
+  });
+  // Match the admin header. Edge-to-edge (Android 15+, targetSdk 36) draws the
+  // WebView under a transparent status bar; the header background shows through
+  // once CSS padding is applied. These colors cover the gap on older WebViews,
+  // where SystemBars pads the WebView and the window background is visible.
+  const stopTheme = watchStatusBarTheme(StatusBar, Style);
 
   const handles: Array<{ remove: () => Promise<void> }> = [];
 
   handles.push(
-    await App.addListener("backButton", ({ canGoBack }) => {
-      if (canGoBack) window.history.back();
-      else void App.exitApp();
-    }),
+    ...(await Promise.all([
+      App.addListener("backButton", ({ canGoBack }) => {
+        if (canGoBack) window.history.back();
+        else void App.exitApp();
+      }),
+      App.addListener("appUrlOpen", ({ url }) => void finishNativeOAuth(url)),
+    ])),
   );
-  handles.push(await App.addListener("appUrlOpen", ({ url }) => void finishNativeOAuth(url)));
 
   try {
     const launch = await App.getLaunchUrl();
@@ -208,28 +310,53 @@ export async function startNativeAdmin(): Promise<{ stop: Stop }> {
     // No launch URL.
   }
 
-  try {
-    await StatusBar.setStyle({ style: Style.Light });
-    await StatusBar.setBackgroundColor({ color: "#fafaf9" });
-  } catch {
-    // Status bar styling is optional.
-  }
-  try {
-    await SplashScreen.hide();
-  } catch {
-    // Splash may already be hidden.
-  }
-
   const stopPull = attachPullToRefresh();
-  const stopPush = await startStaffPush();
+  const stopPush = await startStaffPush(options.navigate);
 
   return {
     stop: () => {
+      stopTheme();
       stopPull();
       stopPush();
       for (const handle of handles) void handle.remove();
     },
   };
+}
+
+/** Light header #F7FBF8 (admin --background). Dark header is the .dark admin surface. */
+const HEADER_LIGHT = "#F7FBF8";
+const HEADER_DARK = "#1A2823";
+
+function watchStatusBarTheme(
+  StatusBar: StatusBarPlugin,
+  Style: { readonly Light: Style; readonly Dark: Style },
+): Stop {
+  let generation = 0;
+  const apply = () => {
+    const id = ++generation;
+    const root = document.documentElement;
+    const aiLab = root.classList.contains("status-bar-light");
+    const drawer = root.classList.contains("status-bar-on-dark");
+    const lightIcons = aiLab || drawer || root.classList.contains("dark");
+    const color = aiLab ? "#090F1C" : drawer ? "#243830" : lightIcons ? HEADER_DARK : HEADER_LIGHT;
+    void (async () => {
+      try {
+        await StatusBar.setStyle({ style: lightIcons ? Style.Dark : Style.Light });
+        await StatusBar.setBackgroundColor({ color });
+        const { SystemBars, SystemBarsStyle } = await import("@capacitor/core");
+        if (id !== generation) return;
+        await SystemBars.setStyle({
+          style: lightIcons ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+        });
+      } catch {
+        // Status bar styling is optional. SystemBars ships with Capacitor 8.
+      }
+    })();
+  };
+  apply();
+  const observer = new MutationObserver(apply);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  return () => observer.disconnect();
 }
 
 async function isFirebasePushConfigured(): Promise<boolean> {
@@ -247,7 +374,7 @@ async function isFirebasePushConfigured(): Promise<boolean> {
 }
 
 /** Listeners and register() run only when Firebase is packaged. Failures are logged. */
-async function startStaffPush(): Promise<Stop> {
+async function startStaffPush(navigate?: NativeNavigate): Promise<Stop> {
   try {
     const configured = await isFirebasePushConfigured();
     if (!configured) {
@@ -256,6 +383,17 @@ async function startStaffPush(): Promise<Stop> {
     }
     const { PushNotifications } = await import("@capacitor/push-notifications");
     const handles: Array<{ remove: () => Promise<void> }> = [];
+    try {
+      await PushNotifications.createChannel({
+        id: "pomah-staff",
+        name: "Pesan & booking",
+        importance: 4,
+        sound: "default",
+        vibration: true,
+      });
+    } catch (error) {
+      console.info("[push] notification channel skipped", error);
+    }
     const syncPush = async () => {
       try {
         const { data } = await supabase.auth.getSession();
@@ -279,14 +417,29 @@ async function startStaffPush(): Promise<Stop> {
     );
     handles.push(
       await PushNotifications.addListener("pushNotificationActionPerformed", (action) => {
-        openNotificationTarget(action.notification.data as Record<string, unknown> | undefined);
+        openNotificationTarget(
+          action.notification.data as Record<string, unknown> | undefined,
+          navigate,
+        );
+      }),
+    );
+    handles.push(
+      await PushNotifications.addListener("pushNotificationReceived", (notification) => {
+        const title = notification.title?.trim() || "Pomah Admin";
+        const body = notification.body?.trim() || "";
+        void import("sonner").then(({ toast }) => {
+          toast(title, body ? { description: body } : undefined);
+        });
       }),
     );
     const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_IN" && session) void syncPush();
     });
-    void syncPush();
+    // Permission prompt + token registration are not needed to paint the first
+    // screen. Listeners above stay immediate so a tapped notification is never missed.
+    const cancelIdleSync = runWhenIdle(() => void syncPush());
     return () => {
+      cancelIdleSync();
       authSub.subscription.unsubscribe();
       for (const handle of handles) void handle.remove();
     };

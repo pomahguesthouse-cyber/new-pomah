@@ -10,6 +10,7 @@ import {
   placeSlugMatches,
   resolveDeluxeRoomPath,
   resolveExploreLegacyTarget,
+  shouldResolveSeoRedirect,
 } from "../src/public/lib/seo-redirects";
 
 const places = [
@@ -76,6 +77,16 @@ assert.equal(
   "https://pomahguesthouse.com/explore",
 );
 assert.match(location("https://pomahguesthouse.com/explore/")?.reason ?? "", /trailing-slash/);
+assert.equal(shouldResolveSeoRedirect("https://pomahguesthouse.com/rooms/"), true);
+assert.equal(shouldResolveSeoRedirect("https://pomahguesthouse.com/explore/"), true);
+assert.equal(shouldResolveSeoRedirect("https://pomahguesthouse.com/rooms/deluxe/"), true);
+assert.equal(shouldResolveSeoRedirect("https://pomahguesthouse.com/rooms"), false);
+assert.equal(shouldResolveSeoRedirect("https://pomahguesthouse.com/admin/"), false);
+assert.equal(shouldResolveSeoRedirect("https://pomahguesthouse.com/login/"), false);
+assert.equal(shouldResolveSeoRedirect("https://pomahguesthouse.com/api/public/hook/"), false);
+assert.equal(shouldResolveSeoRedirect("https://www.pomahguesthouse.com/rooms"), true);
+assert.equal(shouldResolveSeoRedirect("https://id-preview--abc.lovable.app/rooms/"), true);
+assert.equal(shouldResolveSeoRedirect("https://id-preview--abc.lovable.app/rooms"), false);
 assert.equal(
   location("https://www.pomahguesthouse.com/book/")?.location,
   "https://pomahguesthouse.com/book",
@@ -122,7 +133,6 @@ assert.equal(
 );
 
 assert.equal(location("https://www.pomahguesthouse.com/api/public/whatsapp/webhook"), null);
-assert.equal(location("http://pomahguesthouse.com/api/evolution"), null);
 assert.equal(location("https://www.pomahguesthouse.com/api/cron/process-wa-queue"), null);
 
 assert.equal(location("http://localhost:5173/explore"), null);
@@ -203,6 +213,22 @@ assert.match(
   /legacy-url/,
 );
 assert.match(location("https://www.pomahguesthouse.com/")?.reason ?? "", /host-canonical/);
+
+assert.equal(
+  location("https://pomahguesthouse.com/guesthouse-dekat-unnes")?.location,
+  "https://pomahguesthouse.com/lp/penginapan-dekat-unnes",
+);
+assert.equal(
+  location("https://www.pomahguesthouse.com/guesthouse-dekat-unnes/")?.location,
+  "https://pomahguesthouse.com/lp/penginapan-dekat-unnes",
+);
+assert.equal(
+  location("https://pomahguesthouse.com/lp/slug-lama", {
+    requestUrl: "https://pomahguesthouse.com/lp/slug-lama",
+    landingRedirects: [{ from_slug: "slug-lama", to_slug: "slug-baru" }],
+  })?.location,
+  "https://pomahguesthouse.com/lp/slug-baru",
+);
 
 assert.equal(canonicalUrlForPath("/rooms/deluxe"), "https://pomahguesthouse.com/rooms/deluxe");
 assert.equal(canonicalUrlForPath("/"), "https://pomahguesthouse.com/");

@@ -1,0 +1,1 @@
+CREATE POLICY "manager cannot insert room lines" ON public.booking_rooms AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK (NOT (SELECT public.is_restricted_manager((SELECT auth.uid()))));

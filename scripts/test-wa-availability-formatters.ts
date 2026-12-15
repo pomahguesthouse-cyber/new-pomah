@@ -45,7 +45,7 @@ const fullRaw = JSON.stringify({
 const needDates = buildAvailabilityNeedDatesReply("Halo, ada kamar?");
 assert.equal(needDates.intent, "deterministic_availability_need_dates");
 assert.match(needDates.reply, /^Halo Kak,/);
-assert.match(needDates.reply, /tanggal berapa sampai tanggal berapa/);
+assert.match(needDates.reply, /check-in dan check-out tanggal berapa/);
 
 const sourceAware = buildAvailabilityNeedDatesReply("ada kamar?", ["Saya lihat dari TikTok"]);
 assert.match(sourceAware.reply, /^Terima kasih infonya Kak\./);
@@ -56,7 +56,7 @@ assert.equal(available.intent, "deterministic_availability");
 assert.match(available.reply, /^Halo Kak, untuk tanggal 11-12 Juli 2026/);
 assert.match(available.reply, /Single: 1 kamar tersedia, Rp150\.000\/malam/);
 assert.match(available.reply, /Family: 2 kamar tersedia, Rp350\.000\/malam/);
-assert.match(available.reply, /Kakak rencana untuk berapa orang\?/);
+assert.match(available.reply, /Rencananya untuk berapa orang, Kak\?/);
 
 const full = formatAvailabilityReply(fullRaw);
 assert.ok(full);
@@ -90,7 +90,7 @@ assert.ok(suitable);
 assert.equal(suitable.intent, "deterministic_availability_guest_count");
 assert.match(suitable.reply, /2 dewasa dan 1 anak/);
 assert.match(suitable.reply, /Family: 2 kamar tersedia/);
-assert.match(suitable.reply, /butuh 1 extra bed @ Rp75\.000\/malam/);
+assert.match(suitable.reply, /bisa tambah extra bed Rp75\.000\/malam, opsional/);
 assert.doesNotMatch(suitable.reply, /Single: 1 kamar tersedia/);
 
 const overCapacityRaw = JSON.stringify({
@@ -167,6 +167,23 @@ assert.match(multiRoom.reply, /Saran saya:/);
 assert.match(multiRoom.reply, /2 kamar Deluxe/);
 assert.match(multiRoom.reply, /Total Rp800\.000\/malam/);
 assert.doesNotMatch(multiRoom.reply, /\*/);
+
+// Log 7 Des 2026: "kombinasi" berisi 1 kamar tidak boleh diawali "tidak ada satu kamar yang cukup".
+const singleRoomCombo = formatAvailabilityForGuestCount(
+  JSON.stringify({
+    periode: "Senin–Selasa, 7–8 Desember 2026",
+    availability_status: "available",
+    inventori_tersedia: [{ nama: "Family Room 222", jumlah_kamar: 1, kapasitas_standar_per_kamar: 4, harga_per_malam: 500000 }],
+    kamar: [
+      { nama: "Family Room 222", kamar_tersedia: 1, harga_per_malam: 500000, tidak_tersedia: false, cocok_untuk_jumlah_tamu: false },
+    ],
+  }),
+  { adults: 4, children: 0, total: 4 },
+);
+assert.ok(singleRoomCombo);
+assert.doesNotMatch(singleRoomCombo.reply, /tidak ada satu kamar/);
+assert.match(singleRoomCombo.reply, /1 kamar Family Room 222/);
+assert.match(singleRoomCombo.reply, /cukup untuk 4 tamu/);
 
 const multiRoomWithExtraBedRaw = JSON.stringify({
   periode: "18 September 2026 – 19 September 2026",

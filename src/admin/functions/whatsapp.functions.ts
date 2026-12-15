@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
+import { laterPause } from "@/services/wa-autoreply/admin-handoff";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
 import {
   persistThreadSummary,
   seedMissingThreadSummary,
@@ -13,83 +14,260 @@ import {
   resolvePropertyAiConfig,
 } from "@/services/ai-client.service";
 import { sendWhatsAppMessage } from "@/services/whatsapp.service";
+import { isMetaReengagementError } from "@/services/guest-whatsapp.service";
+import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import {
+  WA_OUTBOUND_BUCKET,
+  WA_SIGNED_URL_TTL_SECONDS,
+  adminSendFailureMessage,
+  fileNameForMime,
+  parseAdminSendInput,
+  selectOutboundMediaType,
+  threadPreview,
+} from "@/services/wa-outbound-attachment";
+import { withSignedWhatsAppMedia } from "@/services/wa-signed-media";
+import { runDeferred } from "@/lib/cf-context";
 import { resolveHumanTakeoverMs } from "@/admin/modules/ai-lab/ai-lab.functions";
+import { DEFAULT_SUMMARY_LOVABLE_MODEL } from "@/services/wa-autoreply/summary-model";
+
+/**
+ * Kolom daftar thread yang benar-benar dipakai UI inbox. Dulu `select("*")`
+ * membawa kolom summary/analisis yang besar untuk setiap baris.
+ */
+const THREAD_LIST_COLUMNS =
+  "id, guest_id, phone, display_name, last_message_at, last_message_preview, unread_count, status, pinned, intent, ai_auto, provider";
+
+/** Kolom pesan yang dirender UI. `raw_payload` (payload mentah webhook) sengaja tidak ikut. */
+const MESSAGE_COLUMNS = "id, thread_id, direction, body, sent_at, metadata";
+
+const THREAD_LIST_DEFAULT_LIMIT = 200;
+/** Batas pindai untuk hitung Read/Unread. Thread di luar jendela pesan terbaru dianggap Read. */
+const THREAD_STATE_SCAN_LIMIT = 5000;
+const MESSAGE_STATE_SCAN_LIMIT = 5000;
+const THREAD_MESSAGES_DEFAULT_LIMIT = 200;
+
+const listThreadsInput = z
+  .object({
+    limit: z.number().int().min(1).max(500).optional(),
+    q: z.string().max(80).optional(),
+    filter: z.enum(["all", "read", "unread"]).optional(),
+  })
+  .optional();
+
+/** Buang karakter yang memecah sintaks filter PostgREST `or(...)` / wildcard ilike. */
+function sanitizeSearch(q: string | undefined): string {
+  return (q ?? "").replace(/[%_,()"\\*]/g, " ").replace(/\s+/g, " ").trim();
+}
 
 export const listThreads = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
-    const { data, error } = await context.supabase
+  .middleware([requireStaff])
+  .inputValidator((d) => listThreadsInput.parse(d))
+  .handler(async ({ data, context }) => {
+    const limit = data?.limit ?? THREAD_LIST_DEFAULT_LIMIT;
+    const term = sanitizeSearch(data?.q);
+    const filter = data?.filter ?? "all";
+
+    let query = context.supabase
       .from("whatsapp_threads")
-      .select("*")
+      .select(THREAD_LIST_COLUMNS)
       .order("pinned", { ascending: false })
-      .order("last_message_at", { ascending: false });
-    if (error) throw error;
-    return { threads: data ?? [] };
+      .order("last_message_at", { ascending: false })
+      .limit(limit + 1);
+    if (term) {
+      query = query.or(
+        `display_name.ilike.%${term}%,phone.ilike.%${term}%,last_message_preview.ilike.%${term}%`,
+      );
+    }
+    // Read/Unread dihitung dari arah pesan terakhir tiap thread (tanpa kolom baru).
+    // Unread = pesan terakhir dari tamu (direction "in"), belum dibalas AI maupun staf.
+    // Read = pesan terakhir dari kita ("out"), atau thread tanpa pesan.
+    const [allRes, recentRes, unreadRes] = await Promise.all([
+      context.supabase.from("whatsapp_threads").select("id").limit(THREAD_STATE_SCAN_LIMIT),
+      context.supabase
+        .from("whatsapp_messages")
+        .select("thread_id, direction")
+        .order("sent_at", { ascending: false })
+        .limit(MESSAGE_STATE_SCAN_LIMIT),
+      context.supabase.from("whatsapp_threads").select("unread_count").gt("unread_count", 0),
+    ]);
+    if (allRes.error) throw allRes.error;
+    if (recentRes.error) throw recentRes.error;
+    const lastDir = new Map<string, string>();
+    for (const m of recentRes.data ?? []) {
+      if (!lastDir.has(m.thread_id)) lastDir.set(m.thread_id, m.direction);
+    }
+    const awaiting = new Set<string>();
+    for (const [id, dir] of lastDir) if (dir === "in") awaiting.add(id);
+    const allIds = (allRes.data ?? []).map((r) => r.id);
+    const unreadCount = allIds.filter((id) => awaiting.has(id)).length;
+    const counts = { all: allIds.length, read: allIds.length - unreadCount, unread: unreadCount };
+
+    type ListRow = NonNullable<Awaited<typeof query>["data"]>[number];
+    let raw: ListRow[];
+    if (filter === "unread") {
+      // Pecah daftar id per 150 supaya URL PostgREST tidak terlalu panjang.
+      const ids = [...awaiting];
+      const chunks: string[][] = [];
+      for (let i = 0; i < ids.length; i += 150) chunks.push(ids.slice(i, i + 150));
+      const results = await Promise.all(chunks.map((c) => query.in("id", c)));
+      raw = [];
+      for (const r of results) {
+        if (r.error) throw r.error;
+        raw.push(...(r.data ?? []));
+      }
+      raw.sort((x, y) =>
+        !!x.pinned !== !!y.pinned
+          ? x.pinned ? -1 : 1
+          : x.last_message_at > y.last_message_at ? -1 : x.last_message_at < y.last_message_at ? 1 : 0,
+      );
+    } else {
+      // Read: ambil lebih banyak lalu buang yang belum dibalas di memori.
+      const res = filter === "read" ? await query.limit(limit + 1 + awaiting.size) : await query;
+      if (res.error) throw res.error;
+      raw = res.data ?? [];
+      if (filter === "read") raw = raw.filter((r) => !awaiting.has(r.id));
+    }
+    const rows = raw.map((r) => ({ ...r, awaiting_reply: awaiting.has(r.id) }));
+    const unreadTotal = (unreadRes.data ?? []).reduce((sum, r) => sum + (r.unread_count ?? 0), 0);
+    return { threads: rows.slice(0, limit), hasMore: rows.length > limit, unreadTotal, counts };
   });
+
+/** Thread yang sedang diisi summary-nya di latar belakang (hindari seed ganda per isolate). */
+const seedingThreads = new Set<string>();
 
 export const getThread = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
+  .middleware([requireStaff])
+  .inputValidator((d) =>
+    z
+      .object({
+        id: z.string().uuid(),
+        /** Jumlah pesan TERBARU yang dikembalikan (urut naik). */
+        limit: z.number().int().min(1).max(500).optional(),
+        /** false di HP: panel tamu/booking tidak tampil, lewati 2 query. Default true. */
+        withContext: z.boolean().optional(),
+      })
+      .parse(d),
+  )
   .handler(async ({ data, context }) => {
-    const { data: thread, error: threadError } = await context.supabase
-      .from("whatsapp_threads")
-      .select("*")
-      .eq("id", data.id)
-      .single();
-    if (threadError) throw threadError;
+    const limit = data.limit ?? THREAD_MESSAGES_DEFAULT_LIMIT;
+    const withContext = data.withContext !== false;
 
-    let currentThread = thread;
-    if (summaryIsMissing(currentThread as any)) {
-      const seedResult = await seedMissingThreadSummary(context.supabase as any, data.id);
-      if (seedResult.updated) {
-        const { data: refreshedThread } = await context.supabase
-          .from("whatsapp_threads")
-          .select("*")
-          .eq("id", data.id)
-          .single();
-        currentThread = refreshedThread ?? currentThread;
-      }
+    // Thread dan pesan diambil paralel (dulu berurutan, plus seed summary yang
+    // memblokir). Pesan: hanya `limit` terbaru, kolom seperlunya, tanpa raw_payload.
+    const [threadRes, messagesRes, lastInboundRes] = await Promise.all([
+      context.supabase.from("whatsapp_threads").select("*").eq("id", data.id).single(),
+      context.supabase
+        .from("whatsapp_messages")
+        .select(MESSAGE_COLUMNS)
+        .eq("thread_id", data.id)
+        .order("sent_at", { ascending: false })
+        .limit(limit + 1),
+      // Pesan masuk terakhir (untuk jendela 24 jam Meta) walau di luar `limit` terbaru.
+      context.supabase
+        .from("whatsapp_messages")
+        .select("sent_at")
+        .eq("thread_id", data.id)
+        .eq("direction", "in")
+        .order("sent_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
+    if (threadRes.error) throw threadRes.error;
+    if (messagesRes.error) throw messagesRes.error;
+    const currentThread = threadRes.data;
+
+    const newestFirst = messagesRes.data ?? [];
+    const hasMore = newestFirst.length > limit;
+    const page = newestFirst.slice(0, limit).reverse();
+
+    // Guest/booking (best-effort) dan signed URL lampiran berjalan bersamaan.
+    const [visibleMessages, { guest, booking }] = await Promise.all([
+      withOutboundMediaUrls(page),
+      withContext
+        ? loadGuestContext(context.supabase, currentThread?.phone)
+        : Promise.resolve({ guest: null, booking: null }),
+    ]);
+
+    // Seed summary yang hilang tidak lagi menahan respons. Hasilnya muncul lewat
+    // event realtime (update whatsapp_threads) -> refetch thread.
+    if (summaryIsMissing(currentThread as any) && !seedingThreads.has(data.id)) {
+      seedingThreads.add(data.id);
+      const threadId = data.id;
+      const job = runDeferred("wa-summary-seed", () =>
+        seedMissingThreadSummary(context.supabase as any, threadId),
+      );
+      void Promise.resolve(job).finally(() => seedingThreads.delete(threadId));
     }
 
-    const { data: messages, error: messagesError } = await context.supabase
-      .from("whatsapp_messages")
-      .select("*")
-      .eq("thread_id", data.id)
-      .order("sent_at", { ascending: true });
-    if (messagesError) throw messagesError;
-
-    // Look up guest context by phone (best-effort)
-    let guest: any = null;
-    let booking: any = null;
-    if (currentThread?.phone) {
-      const { data: g } = await context.supabase
-        .from("guests")
-        .select("*")
-        .eq("phone", currentThread.phone)
-        .maybeSingle();
-      guest = g;
-      if (g) {
-        const { data: b } = await context.supabase
-          .from("bookings")
-          .select(
-            "id, check_in, check_out, status, adults, children, total_amount, special_requests, room_type_id, room_id",
-          )
-          .eq("guest_id", g.id)
-          .order("check_in", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        booking = b;
-      }
-    }
-
-    return { thread: currentThread, messages: messages ?? [], guest, booking };
+    return {
+      thread: currentThread,
+      messages: visibleMessages,
+      guest,
+      booking,
+      hasMore,
+      lastInboundAt: (lastInboundRes.data?.sent_at as string | undefined) ?? null,
+    };
   });
 
-export const sendMessage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+/** Pesan lebih lama dari `before` (inklusif; klien membuang duplikat by id). */
+export const getOlderMessages = createServerFn({ method: "GET" })
+  .middleware([requireStaff])
   .inputValidator((d) =>
-    z.object({ threadId: z.string().uuid(), body: z.string().min(1).max(4000) }).parse(d),
+    z
+      .object({
+        threadId: z.string().uuid(),
+        before: z.string().min(10).max(40),
+        limit: z.number().int().min(1).max(100).optional(),
+      })
+      .parse(d),
   )
+  .handler(async ({ data, context }) => {
+    const limit = data.limit ?? 50;
+    const { data: rows, error } = await context.supabase
+      .from("whatsapp_messages")
+      .select(MESSAGE_COLUMNS)
+      .eq("thread_id", data.threadId)
+      .lte("sent_at", data.before)
+      .order("sent_at", { ascending: false })
+      .limit(limit + 1);
+    if (error) throw error;
+    const newestFirst = rows ?? [];
+    const hasMore = newestFirst.length > limit;
+    const page = newestFirst.slice(0, limit).reverse();
+    return { messages: await withOutboundMediaUrls(page), hasMore };
+  });
+
+async function loadGuestContext(
+  supabase: any,
+  phone: string | null | undefined,
+): Promise<{ guest: any; booking: any }> {
+  if (!phone) return { guest: null, booking: null };
+  const { data: g } = await supabase
+    .from("guests")
+    .select("id, full_name, email, country, notes")
+    .eq("phone", phone)
+    .maybeSingle();
+  if (!g) return { guest: null, booking: null };
+  const { data: b } = await supabase
+    .from("bookings")
+    .select(
+      "id, check_in, check_out, status, adults, children, total_amount, special_requests, room_type_id, room_id",
+    )
+    .eq("guest_id", g.id)
+    .order("check_in", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return { guest: g, booking: b };
+}
+
+/** Signed URL singkat untuk storage_path (wa-inbound dan wa-outbound). Hanya lewat server function ber-auth admin. */
+async function withOutboundMediaUrls<T extends { metadata?: unknown }>(messages: T[]): Promise<T[]> {
+  return withSignedWhatsAppMedia(messages, supabaseAdmin.storage);
+}
+
+export const sendMessage = createServerFn({ method: "POST" })
+  .middleware([requireStaff])
+  .inputValidator((d) => parseAdminSendInput(d))
   .handler(async ({ data, context }) => {
     const { data: thread } = await context.supabase
       .from("whatsapp_threads")
@@ -98,55 +276,233 @@ export const sendMessage = createServerFn({ method: "POST" })
       .single();
     if (!thread) throw new Error("Thread not found");
 
-    const { data: prop } = await context.supabase
-      .from("properties")
-      .select("wpp_token")
-      .limit(1)
-      .maybeSingle();
+    const caption = data.body;
+    const fileName = data.attachment
+      ? fileNameForMime(data.attachment.name, data.attachment.mime)
+      : null;
+    const mediaType = data.attachment
+      ? selectOutboundMediaType({
+          mime: data.attachment.mime,
+          size: data.attachment.size,
+          name: fileName ?? data.attachment.name,
+        })
+      : null;
 
-    let wppId: string | null = null;
-    if (prop?.wpp_token) {
-      const sendResult = await sendWhatsAppMessage(prop.wpp_token, thread.phone, data.body);
-      if (!sendResult.ok) {
-        console.error("[Admin WhatsApp] WhatsApp gateway send failed:", sendResult.error);
+    const metadataBase: Record<string, unknown> = {
+      is_manual_admin: true,
+      source: "admin_inbox",
+    };
+    if (data.attachment && fileName && mediaType) {
+      metadataBase.media_type = mediaType;
+      metadataBase.mime_type = data.attachment.mime;
+      metadataBase.file_name = fileName;
+      metadataBase.storage_path = data.attachment.path;
+      metadataBase.size = data.attachment.size;
+    }
+    // Hanya penanda lokal agar UI bisa mencocokkan gelembung optimistis.
+    // Tidak ikut ke argumen sendWhatsAppMessage.
+    if (data.clientId) metadataBase.client_id = data.clientId;
+
+    const insertOutbound = async (
+      sendStatus: "sent" | "failed" | "local_only",
+      wppId: string | null,
+      errorText?: string,
+    ) => {
+      const { error } = await context.supabase.from("whatsapp_messages").insert({
+        thread_id: data.threadId,
+        direction: "out",
+        from_me: true,
+        body: caption,
+        wpp_id: wppId,
+        metadata: {
+          ...metadataBase,
+          send_status: sendStatus,
+          ...(errorText ? { error: errorText.slice(0, 500) } : {}),
+        },
+      } as any);
+      if (error) throw error;
+    };
+
+    const { isMetaConfigured } = await import("@/services/whatsapp-meta.service");
+    if (isMetaConfigured()) {
+      let fileUrl: string | undefined;
+      if (data.attachment) {
+        const signed = await supabaseAdmin.storage
+          .from(WA_OUTBOUND_BUCKET)
+          .createSignedUrl(data.attachment.path, WA_SIGNED_URL_TTL_SECONDS);
+        const signedUrl = signed.data?.signedUrl;
+        if (signed.error || !signedUrl) {
+          const message = "Gagal membuat tautan lampiran. Coba unggah ulang.";
+          console.error("[Admin WhatsApp] signed url:", signed.error?.message);
+          await insertOutbound("failed", null, message);
+          return { ok: false as const, error: message };
+        }
+        fileUrl = signedUrl;
       }
-      const raw = sendResult.raw as any;
-      wppId =
-        raw?.id ??
-        raw?.message_id ??
-        raw?.data?.id ??
-        raw?.data?.message_id ??
-        raw?.detail?.id ??
-        null;
+
+      const sendResult = await sendWhatsAppMessage(
+        "",
+        thread.phone,
+        caption,
+        fileUrl,
+        fileName ?? undefined,
+        mediaType ? { mediaType, mimetype: data.attachment?.mime } : undefined,
+      );
+      if (!sendResult.ok) {
+        const message = adminSendFailureMessage(
+          isMetaReengagementError(sendResult),
+          sendResult.error,
+        );
+        console.error("[Admin WhatsApp] WhatsApp gateway send failed:", sendResult.error);
+        await insertOutbound("failed", null, message);
+        return { ok: false as const, error: message };
+      }
+
+      const messageId = sendResult.messageId;
+      const wppId = typeof messageId === "string" && messageId.trim() ? messageId.trim() : null;
+      await insertOutbound("sent", wppId);
+    } else {
+      await insertOutbound("local_only", null);
     }
 
-    const { error } = await context.supabase.from("whatsapp_messages").insert({
-      thread_id: data.threadId,
-      direction: "out",
-      body: data.body,
-      wpp_id: wppId,
-      metadata: {
-        is_manual_admin: true,
-        source: "admin_inbox",
-        send_status: prop?.wpp_token ? "sent" : "local_only",
-      },
-    } as any);
-    if (error) throw error;
     const pauseMs = await resolveHumanTakeoverMs(context.supabase);
+    // Balasan staf tidak boleh memperpendek jeda handoff admin (6 jam).
+    let existingPause: string | null = null;
+    try {
+      const { data: th } = await (context.supabase as any)
+        .from("whatsapp_threads")
+        .select("ai_paused_until")
+        .eq("id", data.threadId)
+        .maybeSingle();
+      existingPause = (th as { ai_paused_until?: string | null } | null)?.ai_paused_until ?? null;
+    } catch {
+      existingPause = null;
+    }
+    const staffPause = pauseMs > 0 ? new Date(Date.now() + pauseMs).toISOString() : null;
     await context.supabase
       .from("whatsapp_threads")
       .update({
-        last_message_preview: data.body.slice(0, 120),
+        last_message_preview: threadPreview(caption, fileName),
         last_message_at: new Date().toISOString(),
         unread_count: 0,
-        ai_paused_until: pauseMs > 0 ? new Date(Date.now() + pauseMs).toISOString() : null,
+        ai_paused_until: laterPause(existingPause, staffPause),
       } as any)
       .eq("id", data.threadId);
-    return { ok: true };
+    return { ok: true as const };
+  });
+
+/**
+ * Tombol "Kirim Brosur" admin: kirim PDF brosur (bucket `brosur`) sebagai
+ * dokumen WhatsApp lewat jalur Meta yang sama dengan kiriman manual staf.
+ * Tidak dibatasi anti-spam bot; tetap dicatat supaya bot tidak mengirim ulang.
+ */
+export const sendBrochure = createServerFn({ method: "POST" })
+  .middleware([requireStaff])
+  .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
+  .handler(async ({ data, context }) => {
+    const { data: thread } = await context.supabase
+      .from("whatsapp_threads")
+      .select("phone")
+      .eq("id", data.threadId)
+      .single();
+    if (!thread) throw new Error("Thread not found");
+
+    const { loadPublicBrochure } = await import("@/services/wa-autoreply/brochure-loader");
+    const { BROCHURE_CAPTION } = await import("@/services/wa-media-dedup");
+    const { adminBrochureLinkText, adminBrochureMetadata } = await import(
+      "@/admin/modules/whatsapp/wa-brochure-send"
+    );
+    const file = await loadPublicBrochure().catch(() => null);
+    if (!file) {
+      return { ok: false as const, error: "File brosur tidak ditemukan di bucket brosur." };
+    }
+
+    const insert = async (
+      body: string,
+      delivery: "document" | "link",
+      sendStatus: "sent" | "failed" | "local_only",
+      wppId: string | null,
+      errorText?: string,
+    ) => {
+      const { error } = await context.supabase.from("whatsapp_messages").insert({
+        thread_id: data.threadId,
+        direction: "out",
+        from_me: true,
+        body,
+        wpp_id: wppId,
+        metadata: {
+          ...adminBrochureMetadata({ fileName: file.name, url: file.url, delivery }),
+          send_status: sendStatus,
+          ...(errorText ? { error: errorText.slice(0, 500) } : {}),
+        },
+      } as any);
+      if (error) throw error;
+    };
+    const idOf = (r: { messageId?: unknown }) =>
+      typeof r.messageId === "string" && r.messageId.trim() ? r.messageId.trim() : null;
+
+    let delivery: "document" | "link" = "document";
+    const { isMetaConfigured } = await import("@/services/whatsapp-meta.service");
+    if (isMetaConfigured()) {
+      const doc = await sendWhatsAppMessage(
+        "",
+        thread.phone,
+        BROCHURE_CAPTION,
+        file.url,
+        file.name,
+        { mediaType: "document", mimetype: "application/pdf" },
+      );
+      if (doc.ok) {
+        await insert(BROCHURE_CAPTION, "document", "sent", idOf(doc));
+      } else {
+        const reengage = isMetaReengagementError(doc);
+        if (reengage) {
+          const message = adminSendFailureMessage(true, doc.error);
+          await insert(BROCHURE_CAPTION, "document", "failed", null, message);
+          return { ok: false as const, error: message };
+        }
+        console.warn("[Admin WhatsApp] brosur document failed, fallback link:", doc.error);
+        const text = adminBrochureLinkText(file.url);
+        const link = await sendWhatsAppMessage("", thread.phone, text);
+        if (!link.ok) {
+          const message = adminSendFailureMessage(isMetaReengagementError(link), link.error);
+          await insert(text, "link", "failed", null, message);
+          return { ok: false as const, error: message };
+        }
+        delivery = "link";
+        await insert(text, "link", "sent", idOf(link));
+      }
+    } else {
+      await insert(BROCHURE_CAPTION, "document", "local_only", null);
+    }
+
+    const pauseMs = await resolveHumanTakeoverMs(context.supabase);
+    let existingPause: string | null = null;
+    try {
+      const { data: th } = await (context.supabase as any)
+        .from("whatsapp_threads")
+        .select("ai_paused_until")
+        .eq("id", data.threadId)
+        .maybeSingle();
+      existingPause = (th as { ai_paused_until?: string | null } | null)?.ai_paused_until ?? null;
+    } catch {
+      existingPause = null;
+    }
+    const staffPause = pauseMs > 0 ? new Date(Date.now() + pauseMs).toISOString() : null;
+    await context.supabase
+      .from("whatsapp_threads")
+      .update({
+        last_message_preview: threadPreview(BROCHURE_CAPTION, file.name),
+        last_message_at: new Date().toISOString(),
+        unread_count: 0,
+        ai_paused_until: laterPause(existingPause, staffPause),
+      } as any)
+      .eq("id", data.threadId);
+    return { ok: true as const, delivery };
   });
 
 export const markRead = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     await context.supabase
@@ -157,7 +513,7 @@ export const markRead = createServerFn({ method: "POST" })
   });
 
 export const togglePinned = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid(), pinned: z.boolean() }).parse(d))
   .handler(async ({ data, context }) => {
     await context.supabase
@@ -168,7 +524,7 @@ export const togglePinned = createServerFn({ method: "POST" })
   });
 
 export const setStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), status: z.enum(["open", "closed"]) }).parse(d),
   )
@@ -181,21 +537,52 @@ export const setStatus = createServerFn({ method: "POST" })
   });
 
 export const setAiMode = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), aiAuto: z.boolean() }).parse(d),
   )
   .handler(async ({ data, context }) => {
+    // "Kembalikan ke AI" juga mengakhiri jeda handoff admin dan menutup tiketnya.
     const { error } = await context.supabase
       .from("whatsapp_threads")
       .update({ ai_auto: data.aiAuto })
       .eq("id", data.threadId);
     if (error) throw error;
+    if (data.aiAuto) {
+      // Jeda handoff (ai_paused_until) hanya bila kolomnya ada di DB; abaikan error.
+      try {
+        await (context.supabase as any).from("whatsapp_threads").update({ ai_paused_until: null }).eq("id", data.threadId);
+      } catch {
+        /* kolom belum ada */
+      }
+      try {
+        await (context.supabase as any)
+          .from("handoff_tickets")
+          .update({ status: "resolved", resolution_note: "AI dikembalikan dari inbox WhatsApp", assigned_to: context.userId })
+          .eq("thread_id", data.threadId)
+          .eq("status", "open");
+      } catch (e) {
+        console.warn("[Admin WhatsApp] gagal menutup tiket handoff:", e);
+      }
+      try {
+        // Balasan staf sebelum tombol ini ditekan tidak lagi membuat bot diam.
+        const { releaseStaffSilence } = await import("@/services/wa-autoreply/staff-silence");
+        await releaseStaffSilence(supabaseAdmin as any, data.threadId);
+      } catch (e) {
+        console.warn("[Admin WhatsApp] gagal melepas jeda balasan staf:", e);
+      }
+      try {
+        const { clearHumanHandoffForThread } = await import("@/services/frustration-detector");
+        await clearHumanHandoffForThread(context.supabase as any, data.threadId);
+      } catch (e) {
+        console.warn("[Admin WhatsApp] gagal menghapus flag handoff booking:", e);
+      }
+    }
     return { ok: true };
   });
 
 export const simulateInbound = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), body: z.string().min(1).max(4000) }).parse(d),
   )
@@ -203,6 +590,7 @@ export const simulateInbound = createServerFn({ method: "POST" })
     await context.supabase.from("whatsapp_messages").insert({
       thread_id: data.threadId,
       direction: "in",
+      from_me: false,
       body: data.body,
     });
     await context.supabase
@@ -223,7 +611,7 @@ async function callAI(messages: Array<{ role: string; content: string }>) {
 }
 
 export const draftAiReply = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: messages } = await context.supabase
@@ -260,7 +648,7 @@ export const draftAiReply = createServerFn({ method: "POST" })
   });
 
 export const summarizeThread = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: messages } = await context.supabase
@@ -273,7 +661,8 @@ export const summarizeThread = createServerFn({ method: "POST" })
       .map((m) => `${m.direction === "in" ? "Guest" : "Host"}: ${m.body}`)
       .join("\n");
 
-    const summary = await callAI([
+    const { generateGatewaySummaryText } = await import("@/services/wa-autoreply/summary-gateway.server");
+    const summary = await generateGatewaySummaryText([
       {
         role: "system",
         content:
@@ -287,7 +676,7 @@ export const summarizeThread = createServerFn({ method: "POST" })
 
     let summaryJson: Record<string, string | number | boolean | null> | null = null;
     try {
-      const jsonRaw = await callAI([
+      const jsonRaw = await generateGatewaySummaryText([
         {
           role: "system",
           content:
@@ -308,7 +697,7 @@ export const summarizeThread = createServerFn({ method: "POST" })
             '}',
         },
         { role: "user", content: transcript },
-      ]);
+      ], { json: true });
       if (jsonRaw) {
         const match = jsonRaw.match(/\{[\s\S]*\}/);
         if (match) {
@@ -334,7 +723,7 @@ export const summarizeThread = createServerFn({ method: "POST" })
   });
 
 export const deleteThread = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     await context.supabase
@@ -354,7 +743,7 @@ export const deleteThread = createServerFn({ method: "POST" })
   });
 
 export const classifyIntent = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: messages } = await context.supabase
@@ -433,7 +822,7 @@ export const classifyIntent = createServerFn({ method: "POST" })
   });
 
 export const setTrainingExample = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), value: z.boolean() }).parse(d),
   )
@@ -446,7 +835,7 @@ export const setTrainingExample = createServerFn({ method: "POST" })
   });
 
 export const toggleOverrideAutoReply = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), value: z.boolean() }).parse(d),
   )
@@ -459,7 +848,7 @@ export const toggleOverrideAutoReply = createServerFn({ method: "POST" })
   });
 
 export const updateChatSummary = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ threadId: z.string().uuid(), summary: z.string() }).parse(d),
   )
@@ -484,12 +873,12 @@ export const updateChatSummary = createServerFn({ method: "POST" })
   });
 
 export const regenerateStructuredSummary = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const config = await resolvePropertyAiConfig(supabaseAdmin as any, {
-      lovableFallbackModel: "google/gemini-2.5-flash",
+      lovableFallbackModel: DEFAULT_SUMMARY_LOVABLE_MODEL,
     });
     if (!config) throw new Error("AI API key tidak tersedia.");
 
@@ -500,7 +889,7 @@ export const regenerateStructuredSummary = createServerFn({ method: "POST" })
   });
 
 export const clearChatSummary = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ threadId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     await clearWhatsappThreadSummary(context.supabase as any, data.threadId);
@@ -510,7 +899,7 @@ export const clearChatSummary = createServerFn({ method: "POST" })
 // ─── Conversation Monitor Functions ──────────────────────────────────────────
 
 export const getConversationAlerts = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data, error } = await (context.supabase as any)
       .from("conversation_alerts")
@@ -522,7 +911,7 @@ export const getConversationAlerts = createServerFn({ method: "GET" })
   });
 
 export const dismissConversationAlert = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({
       alertId: z.string().uuid(),
@@ -543,7 +932,7 @@ export const dismissConversationAlert = createServerFn({ method: "POST" })
   });
 
 export const triggerManualAlert = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) =>
     z.object({
       threadId: z.string().uuid(),

@@ -1,10 +1,19 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
+import { findManagerEditViolation } from "@/admin/lib/staff-access";
+import { readStaffPropertyProfile } from "@/admin/lib/staff-property";
 import { generateAndSendInvoiceNotification } from "@/services/invoice-notification.service";
+import { awaitInvoiceNotification } from "@/services/invoice-dispatch";
 import { resolveOrCreateGuest } from "@/services/guest-resolver.service";
 import { computeBookingExpiryIso } from "@/lib/booking-expiry";
+import {
+  isMissingRoomLayoutColumnError,
+  omitRoomLayoutFields,
+  queryWithOptionalRoomLayout,
+  selectColumns,
+} from "@/lib/room-layout";
 
 /** Untyped client view — for columns absent from the generated types. */
 function db(client: unknown): SupabaseClient {
@@ -32,11 +41,11 @@ const ZERO_UUID = "00000000-0000-0000-0000-000000000000";
 /** Rooms of a booking, via the booking_rooms child table. */
 const BOOKING_ROOMS_SELECT =
   "booking_rooms(id, room_id, nightly_rate, extra_bed_count, extra_bed_rate, room_types(id, name), rooms(id, number))";
-const FULL_BOOKING_SELECT = `id, reference_code, check_in, check_out, created_at, status, source, total_amount, adults, children, payment_status, paid_amount, internal_notes, special_requests, guests(id, full_name, email, phone, country), ${BOOKING_ROOMS_SELECT}`;
+const FULL_BOOKING_SELECT = `id, reference_code, check_in, check_out, created_at, status, source, total_amount, adults, children, payment_status, payment_method, paid_amount, internal_notes, special_requests, guests(id, full_name, email, phone, country), ${BOOKING_ROOMS_SELECT}`;
 const BASE_BOOKING_SELECT = `id, check_in, check_out, created_at, status, source, total_amount, adults, children, special_requests, guests(id, full_name, email, phone), ${BOOKING_ROOMS_SELECT}`;
 
 export const listBookings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => listBookingsSchema.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     // Tries the full select (columns from the 20260515130000 payment
@@ -116,7 +125,7 @@ export const listBookings = createServerFn({ method: "GET" })
  * client. Same filter shape as listBookings + optional check_in range.
  */
 export const exportBookings = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => exportBookingsSchema.parse(d ?? {}))
   .handler(async ({ data, context }) => {
     const MAX_ROWS = 5000;
@@ -201,7 +210,7 @@ export const exportBookings = createServerFn({ method: "GET" })
   });
 
 export const updateBookingStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -220,7 +229,7 @@ export const updateBookingStatus = createServerFn({ method: "POST" })
   });
 
 export const deleteBooking = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("bookings").delete().eq("id", data.id);
@@ -234,7 +243,7 @@ export const deleteBooking = createServerFn({ method: "POST" })
   });
 
 export const listRooms = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
       .from("rooms")
@@ -245,7 +254,7 @@ export const listRooms = createServerFn({ method: "GET" })
   });
 
 export const updateRoomStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -416,9 +425,15 @@ const createMultiRoomBookingSchema = z.object({
 
 
 export const createMultiRoomBooking = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => createMultiRoomBookingSchema.parse(d))
   .handler(async ({ data, context }) => {
+    // Manager membuat booking hanya lewat workflow tervalidasi ini; insert
+    // room lines langsung diblokir RLS agar booking lama tidak bisa diubah.
+    if (context.staffAccess === "manager") {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      context = { ...context, supabase: supabaseAdmin };
+    }
     const nights =
       (Date.parse(`${data.check_out}T00:00:00Z`) - Date.parse(`${data.check_in}T00:00:00Z`)) /
       86_400_000;
@@ -427,12 +442,16 @@ export const createMultiRoomBooking = createServerFn({ method: "POST" })
     }
 
     // Resolve property (single-property assumption used elsewhere)
-    const { data: property, error: propErr } = await context.supabase
+    // Tabel properties hanya terbaca admin; manager memakai profil aman lewat RPC.
+    const { data: propertyRow } = await context.supabase
       .from("properties")
       .select("id")
       .limit(1)
-      .single();
-    if (propErr || !property) throw new Error("Property belum dikonfigurasi");
+      .maybeSingle();
+    const fallbackProfile = propertyRow ? null : await readStaffPropertyProfile(context.supabase);
+    const fallbackId = typeof fallbackProfile?.id === "string" ? fallbackProfile.id : null;
+    const property = propertyRow ?? (fallbackId ? { id: fallbackId } : null);
+    if (!property) throw new Error("Property belum dikonfigurasi");
 
     // Resolve one canonical guest per normalized phone. The booking dialog
     // may omit guest.id even when this phone already exists in Contacts.
@@ -552,23 +571,21 @@ export const createMultiRoomBooking = createServerFn({ method: "POST" })
     const { error: brErr } = await context.supabase.from("booking_rooms").insert(roomInserts);
     if (brErr) throw brErr;
 
-    // Kirim invoice + link konfirmasi ke tamu via WhatsApp secara otomatis
-    void generateAndSendInvoiceNotification({
+    // Tunggu kirim invoice di request ini. `void` terputus di Workers setelah
+    // response, sehingga baris invoices tidak pernah tertulis. Timeout ~9s;
+    // kegagalan invoice tidak membatalkan booking.
+    const invoice = await awaitInvoiceNotification({
       supabase: context.supabase,
       bookingId: booking.id,
       skipWhatsApp: false,
-    }).catch((err) =>
-      console.warn("[createMultiRoomBooking] Notifikasi invoice gagal (non-fatal):", err),
-    );
-
-    // Alert ke manager (WhatsApp + Telegram) — sama seperti booking via web/admin calendar
-    const { runDeferred } = await import("@/lib/cf-context");
-    runDeferred("createMultiRoomBooking.notifyNewBooking", async () => {
-      const { notifyNewBooking } = await import("@/services/manager-notifier.service");
-      await notifyNewBooking(context.supabase, booking.id);
     });
 
-    return { guest_id: guestId, booking, nights, grand_total: grandTotal };
+    // Alert staf di request ini. runDeferred/waitUntil terputus di Workers
+    // sehingga tidak ada baris log. Timeout tidak membatalkan booking.
+    const { awaitNotifyNewBooking } = await import("@/services/manager-notifier.service");
+    await awaitNotifyNewBooking(context.supabase, booking.id);
+
+    return { guest_id: guestId, booking, nights, grand_total: grandTotal, invoice };
   });
 
 const updateBookingFullSchema = z.object({
@@ -595,7 +612,7 @@ const updateBookingFullSchema = z.object({
 });
 
 export const updateBookingFull = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => updateBookingFullSchema.parse(d))
   .handler(async ({ data, context }) => {
     // Snapshot sebelum mutasi untuk diff alert booking_updated.
@@ -603,6 +620,58 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       "@/services/manager-notifier.service"
     );
     const beforeSnap = await snapshotBookingForDiff(context.supabase, data.id);
+    // Status pembayaran sebelum disimpan — untuk pemberitahuan transisi ke tamu.
+    const { data: beforePay } = await (context.supabase as any)
+      .from("bookings")
+      .select("payment_status, paid_amount")
+      .eq("id", data.id)
+      .maybeSingle();
+
+    // Manager hanya boleh mencatat pembayaran: tanggal, tamu, kamar, dan harga dikunci.
+    const managerOnly = context.staffAccess === "manager";
+    if (managerOnly) {
+      const { data: current } = await db(context.supabase)
+        .from("bookings")
+        .select(
+          "check_in, check_out, adults, children, status, source, booking_rooms(room_id, nightly_rate, extra_bed_count, extra_bed_rate)",
+        )
+        .eq("id", data.id)
+        .maybeSingle();
+      if (!current) throw new Error("Booking tidak ditemukan");
+      const row = current as Record<string, unknown>;
+      const currentRooms = (Array.isArray(row.booking_rooms) ? row.booking_rooms : []) as Record<string, unknown>[];
+      const violation = findManagerEditViolation(
+        {
+          check_in: String(row.check_in),
+          check_out: String(row.check_out),
+          adults: Number(row.adults ?? 0),
+          children: Number(row.children ?? 0),
+          status: String(row.status),
+          source: String(row.source),
+          rooms: currentRooms.map((r) => ({
+            room_id: String(r.room_id),
+            nightly_rate: Number(r.nightly_rate ?? 0),
+            extra_bed_count: Number(r.extra_bed_count ?? 0),
+            extra_bed_rate: Number(r.extra_bed_rate ?? 0),
+          })),
+        },
+        {
+          check_in: data.check_in,
+          check_out: data.check_out,
+          adults: data.adults,
+          children: data.children,
+          status: data.status,
+          source: data.source,
+          rooms: data.rooms.map((r) => ({
+            room_id: r.room_id,
+            nightly_rate: Number(r.nightly_rate ?? 0),
+            extra_bed_count: Number(r.extra_bed_count ?? 0),
+            extra_bed_rate: Number(r.extra_bed_rate ?? 0),
+          })),
+        },
+      );
+      if (violation) throw new Error(violation);
+    }
 
     const nights =
       (Date.parse(`${data.check_out}T00:00:00Z`) - Date.parse(`${data.check_in}T00:00:00Z`)) /
@@ -623,14 +692,17 @@ export const updateBookingFull = createServerFn({ method: "POST" })
         Number(r.extra_bed_rate ?? 0) * Number(r.extra_bed_count ?? 0) * nights,
       0,
     );
-    let final_paid_amount = data.paid_amount;
-
-    if (data.payment_status === "paid") {
-      total_amount = data.paid_amount;
-      final_paid_amount = data.paid_amount;
-    } else if (data.payment_status === "unpaid") {
-      final_paid_amount = 0;
-    }
+    // Total TIDAK lagi ditimpa paid_amount (dulu status "paid" → total=paid).
+    // Total hanya berubah bila harga kamar diedit; status mengikuti kumulatif.
+    const { resolveEditedPaymentTotals } = await import("@/services/payment-totals");
+    const totals = resolveEditedPaymentTotals({
+      computedTotal: total_amount,
+      status: data.payment_status,
+      paidAmount: data.paid_amount,
+    });
+    total_amount = totals.total;
+    const final_paid_amount = totals.paid;
+    data = { ...data, payment_status: totals.status as typeof data.payment_status };
 
     // Gunakan kontak kanonis bila nomor telepon sudah terdaftar pada tamu lain.
     // Ini mencegah pelanggaran indeks unik phone_normalized saat booking diedit.
@@ -702,7 +774,14 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       excludeBookingId: data.id,
     });
 
-    const patch = {
+    const patch = managerOnly ? {
+      guest_id: resolvedGuest.id,
+      status: data.status,
+      payment_status: data.payment_status,
+      paid_amount: final_paid_amount,
+      special_requests: data.special_requests ?? null,
+      internal_notes: data.internal_notes ?? null,
+    } : {
       guest_id: resolvedGuest.id,
       check_in: data.check_in,
       check_out: data.check_out,
@@ -723,7 +802,8 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       .eq("id", data.id);
     if (bErr) throw bErr;
 
-    // Replace the room set wholesale.
+    // Replace the room set wholesale (dilewati untuk manager: kamar tidak berubah).
+    if (!managerOnly) {
     const { error: delErr } = await context.supabase
       .from("booking_rooms")
       .delete()
@@ -744,17 +824,36 @@ export const updateBookingFull = createServerFn({ method: "POST" })
     });
     const { error: insErr } = await context.supabase.from("booking_rooms").insert(roomInserts);
     if (insErr) throw insErr;
+    }
 
-    // Fix 2: Silently regenerate the stored PDF so the invoice record stays
-    // in sync with the latest payment status. We do NOT re-send WhatsApp here
-    // to avoid flooding the guest — admin can do that explicitly via resendInvoice.
-    void generateAndSendInvoiceNotification({
+    // Sinkronkan snapshot invoice dengan status pembayaran terbaru. DITUNGGU
+    // (dengan batas waktu): `void ...` terputus di Cloudflare Workers sehingga
+    // snapshot tetap "unpaid" (PG-EC83T, 8 Nov 2026 19.11 WIB).
+    const { awaitInvoiceNotification } = await import("@/services/invoice-dispatch");
+    const snapshotSync = await awaitInvoiceNotification({
       supabase: context.supabase,
       bookingId: data.id,
       skipWhatsApp: true,
-    }).catch((err) =>
-      console.warn("[bookings] PDF regen failed (non-fatal):", err),
-    );
+    });
+    if (snapshotSync.status === "failed") {
+      console.warn("[bookings] invoice snapshot sync failed (non-fatal):", snapshotSync.reason);
+    }
+
+    // Kabari tamu bila staf baru saja memverifikasi pembayaran (unpaid→DP/lunas,
+    // atau nominal bertambah). Dikirim SETELAH data tersimpan; sekali per
+    // (booking, status, nominal). Tidak pernah membatalkan simpan.
+    let paymentNotice: { status: string; reason?: string } = { status: "skipped", reason: "tidak ada perubahan" };
+    if (beforePay && (beforePay.payment_status !== data.payment_status || Number(beforePay.paid_amount ?? 0) !== Number(final_paid_amount ?? 0))) {
+      const { notifyPaymentStatusChange } = await import("@/services/payment-status-notice");
+      paymentNotice = await notifyPaymentStatusChange({
+        supabase: context.supabase,
+        bookingId: data.id,
+        before: { payment_status: beforePay.payment_status, paid_amount: beforePay.paid_amount },
+      });
+      if (paymentNotice.status === "failed") {
+        console.warn("[bookings] payment status notice failed:", paymentNotice.reason);
+      }
+    }
 
     // Alert ke manager bila tanggal / jumlah tamu / kamar berubah.
     const { runDeferred } = await import("@/lib/cf-context");
@@ -777,7 +876,7 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       });
     }
 
-    return { ok: true, total_amount, nights };
+    return { ok: true, total_amount, nights, invoice_snapshot: snapshotSync.status, payment_notice: paymentNotice };
   });
 
 /**
@@ -785,7 +884,7 @@ export const updateBookingFull = createServerFn({ method: "POST" })
  * Called explicitly by admin (e.g. "Kirim Ulang Invoice" button).
  */
 export const resendInvoice = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ bookingId: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const result = await generateAndSendInvoiceNotification({
@@ -795,22 +894,51 @@ export const resendInvoice = createServerFn({ method: "POST" })
       force: true,
     });
 
-    if (!result.ok) throw new Error(result.error ?? "Gagal generate invoice");
-    return { ok: true, pdf_url: result.pdf_url, wa_sent: result.wa_sent };
+    if (!result.ok && !result.pdf_url) {
+      throw new Error(result.error ?? "Gagal generate invoice");
+    }
+    return {
+      ok: result.ok,
+      pdf_url: result.pdf_url,
+      wa_sent: result.wa_sent,
+      error: result.wa_sent ? null : result.error,
+    };
   });
 
 export const listRoomTypes = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .handler(async ({ context }) => {
-    const { data, error } = await db(context.supabase)
-      .from("room_types")
-      .select(
-        "id, name, slug, description, bed_type, bed_size, floor_info, size_sqm, capacity, extrabed_capacity, extrabed_rate, base_rate, amenities, hero_image_url, images, seo_h1, seo_title, meta_description",
-      )
-      .order("name");
+    const columns =
+      "id, name, slug, description, bed_type, bed_size, floor_info, size_sqm, capacity, bedrooms, bathrooms, extrabed_capacity, extrabed_rate, base_rate, amenities, hero_image_url, images, seo_h1, seo_title, meta_description";
+    const { data, error } = await queryWithOptionalRoomLayout(columns, (cols) =>
+      selectColumns(db(context.supabase).from("room_types"), cols).order("name"),
+    );
     if (error) throw error;
-    return { roomTypes: data ?? [] };
+    return { roomTypes: (data ?? []) as ListedRoomType[] };
   });
+
+type ListedRoomType = {
+  id: string;
+  name: string;
+  slug?: string | null;
+  description?: string | null;
+  bed_type?: string | null;
+  bed_size?: string | null;
+  floor_info?: string | null;
+  size_sqm?: number | null;
+  capacity?: number | null;
+  bedrooms?: number | null;
+  bathrooms?: number | null;
+  extrabed_capacity?: number | null;
+  extrabed_rate?: number | null;
+  base_rate?: number | null;
+  amenities?: string[] | null;
+  hero_image_url?: string | null;
+  images?: string[] | null;
+  seo_h1?: string | null;
+  seo_title?: string | null;
+  meta_description?: string | null;
+};
 
 const ROOM_STATUS = z.enum(["clean", "dirty", "maintenance", "out_of_order"]);
 
@@ -822,7 +950,7 @@ const roomInputSchema = z.object({
 });
 
 export const createRoom = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => roomInputSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { data: row, error } = await context.supabase
@@ -846,7 +974,7 @@ export const createRoom = createServerFn({ method: "POST" })
   });
 
 export const updateRoom = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => roomInputSchema.extend({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase
@@ -881,6 +1009,8 @@ const roomTypeFieldsSchema = z.object({
   bed_size: z.string().max(60).nullable().optional(),
   floor_info: z.string().max(120).nullable().optional(),
   size_sqm: z.number().int().min(0).max(10000).nullable().optional(),
+  bedrooms: z.number().int().min(1).max(20).default(1),
+  bathrooms: z.number().int().min(1).max(20).default(1),
   capacity: z.number().int().min(1).max(20),
   extrabed_capacity: z.number().int().min(0).max(10).default(0),
   extrabed_rate: z.number().min(0).max(100_000_000).default(0),
@@ -893,6 +1023,27 @@ const roomTypeFieldsSchema = z.object({
   meta_description: z.string().max(220).nullable().optional(),
 });
 
+type RoomTypeWriteRow = ReturnType<typeof roomTypeRow>;
+
+/**
+ * Tulis tipe kamar. Bila kolom bedrooms/bathrooms belum ada, ulangi
+ * tanpa kedua field itu supaya edit lain tetap tersimpan.
+ */
+async function writeRoomType(
+  run: (row: RoomTypeWriteRow | Omit<RoomTypeWriteRow, "bedrooms" | "bathrooms">) => PromiseLike<{
+    data: { id?: string } | null;
+    error: { message?: string; code?: string; details?: string; hint?: string } | null;
+  }>,
+  row: RoomTypeWriteRow,
+): Promise<{ id?: string; layoutSaved: boolean }> {
+  const first = await run(row);
+  if (!first.error) return { id: first.data?.id, layoutSaved: true };
+  if (!isMissingRoomLayoutColumnError(first.error)) throw first.error;
+  const second = await run(omitRoomLayoutFields(row));
+  if (second.error) throw second.error;
+  return { id: second.data?.id, layoutSaved: false };
+}
+
 /** Map a validated room-type payload to a DB row patch. */
 function roomTypeRow(d: z.infer<typeof roomTypeFieldsSchema>) {
   return {
@@ -903,6 +1054,8 @@ function roomTypeRow(d: z.infer<typeof roomTypeFieldsSchema>) {
     bed_size: d.bed_size ?? null,
     floor_info: d.floor_info ?? null,
     size_sqm: d.size_sqm ?? null,
+    bedrooms: d.bedrooms,
+    bathrooms: d.bathrooms,
     capacity: d.capacity,
     extrabed_capacity: d.extrabed_capacity,
     extrabed_rate: d.extrabed_rate,
@@ -918,7 +1071,7 @@ function roomTypeRow(d: z.infer<typeof roomTypeFieldsSchema>) {
 }
 
 export const createRoomType = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => roomTypeFieldsSchema.parse(d))
   .handler(async ({ data, context }) => {
     const { data: property, error: propErr } = await context.supabase
@@ -928,41 +1081,46 @@ export const createRoomType = createServerFn({ method: "POST" })
       .single();
     if (propErr || !property) throw new Error("Property belum dikonfigurasi");
 
-    const { data: row, error } = await db(context.supabase)
-      .from("room_types")
-      .insert({ property_id: property.id, ...roomTypeRow(data) })
-      .select("id")
-      .single();
-    if (error) {
+    try {
+      return await writeRoomType(
+        (row) =>
+          db(context.supabase)
+            .from("room_types")
+            .insert({ property_id: property.id, ...row })
+            .select("id")
+            .single(),
+        roomTypeRow(data),
+      );
+    } catch (error) {
       if ((error as { code?: string }).code === "23505") {
         throw new Error(`Slug "${data.slug}" sudah dipakai tipe kamar lain.`);
       }
       throw error;
     }
-    return { id: row?.id };
   });
 
 export const updateRoomType = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => roomTypeFieldsSchema.extend({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const { id, ...fields } = data;
-    const { error } = await db(context.supabase)
-      .from("room_types")
-      .update(roomTypeRow(fields))
-      .eq("id", id);
-    if (error) {
+    try {
+      const saved = await writeRoomType(
+        (row) => db(context.supabase).from("room_types").update(row).eq("id", id),
+        roomTypeRow(fields),
+      );
+      return { ok: true, layoutSaved: saved.layoutSaved };
+    } catch (error) {
       if ((error as { code?: string }).code === "23505") {
         throw new Error(`Slug "${data.slug}" sudah dipakai tipe kamar lain.`);
       }
       throw error;
     }
-    return { ok: true };
   });
 
 /** List the room numbers belonging to a room type. */
 export const listRoomNumbers = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireStaff])
   .inputValidator((d) => z.object({ room_type_id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     const { data: rows, error } = await context.supabase
@@ -979,7 +1137,7 @@ export const listRoomNumbers = createServerFn({ method: "GET" })
  * removed ones. Rooms still referenced by bookings cannot be deleted.
  */
 export const setRoomNumbers = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -1035,7 +1193,7 @@ export const setRoomNumbers = createServerFn({ method: "POST" })
   });
 
 export const deleteRoomType = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     // Refuse if any room still uses this type (the FK cascades, so a
@@ -1072,7 +1230,7 @@ export const deleteRoomType = createServerFn({ method: "POST" })
   });
 
 export const deleteRoom = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) }).parse(d))
   .handler(async ({ data, context }) => {
     // Cek apakah masih ada booking (non-cancelled) di kamar ini

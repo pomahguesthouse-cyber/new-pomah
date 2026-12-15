@@ -8,7 +8,7 @@
  */
 import { isPublicExploreEventVisible } from "@/lib/explore-event-date";
 import { canonicalUrlForPath } from "@/public/lib/public-seo";
-import { cityGuideArticleForSlug } from "@/public/content/approved-seo";
+import { cityGuideArticleForSlug, type CityGuideArticle } from "@/public/content/approved-seo";
 import { isRetiredExploreSlug, placeSlugMatches, slugifyPlaceName } from "@/public/lib/seo-redirects";
 
 export type CityGuideCategory = "destinasi" | "kuliner" | "event" | "berita" | "tips";
@@ -24,6 +24,10 @@ export type CityGuidePlace = {
   imageUrl: string | null;
   category: CityGuideCategory;
   location: string | null;
+  /** Alamat tempat itu sendiri (bukan alamat Pomah). */
+  address: string | null;
+  /** Jarak dari Pomah, dari nearby_distance. */
+  distanceFromPomah: string | null;
   rating: string | null;
   dateText: string | null;
   updatedAt: string | null;
@@ -63,6 +67,7 @@ export type CityGuideSource = {
     image?: string | null;
     rating?: string | null;
     address?: string | null;
+    nearby_distance?: string | null;
     category?: string | null;
   }> | null;
   events?: Array<{
@@ -112,7 +117,17 @@ export function cityGuideMetaContent(
 ): string {
   const meta = text(place.metaDescription);
   if (meta) return meta.slice(0, CITY_GUIDE_META_MAX);
-  return text(place.description) || `${place.name} di Semarang. Panduan tamu Pomah Guesthouse.`;
+  const description = text(place.description).replace(/\s+/g, " ");
+  if (!description) return `${place.name} di Semarang. Panduan tamu Pomah Guesthouse.`;
+  return clipMeta(description, CITY_GUIDE_META_MAX);
+}
+
+/** Clip to `max` chars at a word boundary (adds "…" only when cut). */
+export function clipMeta(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const cut = value.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.–—-]+$/, "")}…`;
 }
 
 function categoryOfItem(raw: string | null | undefined): CityGuideCategory {
@@ -150,6 +165,8 @@ export function collectCityGuidePlaces(source: CityGuideSource): CityGuidePlace[
       imageUrl: orNull(row.image),
       category: "destinasi",
       location: orNull(row.address) || orNull(row.nearby_distance),
+      address: orNull(row.address),
+      distanceFromPomah: orNull(row.nearby_distance),
       rating: orNull(row.rating),
       dateText: null,
       updatedAt: configUpdated,
@@ -167,6 +184,8 @@ export function collectCityGuidePlaces(source: CityGuideSource): CityGuidePlace[
       imageUrl: orNull(row.image),
       category: "kuliner",
       location: orNull(row.address),
+      address: orNull(row.address),
+      distanceFromPomah: orNull(row.nearby_distance),
       rating: orNull(row.rating),
       dateText: null,
       updatedAt: configUpdated,
@@ -185,6 +204,8 @@ export function collectCityGuidePlaces(source: CityGuideSource): CityGuidePlace[
       imageUrl: orNull(row.image),
       category: "event",
       location: orNull(row.location),
+      address: orNull(row.location),
+      distanceFromPomah: null,
       rating: null,
       dateText,
       updatedAt: configUpdated,
@@ -202,6 +223,8 @@ export function collectCityGuidePlaces(source: CityGuideSource): CityGuidePlace[
       imageUrl: orNull(row.image),
       category: "berita",
       location: orNull(row.location),
+      address: orNull(row.location),
+      distanceFromPomah: null,
       rating: null,
       dateText: orNull(row.date),
       updatedAt: configUpdated,
@@ -224,6 +247,8 @@ export function collectCityGuidePlaces(source: CityGuideSource): CityGuidePlace[
       imageUrl: orNull(row.image_url),
       category,
       location: orNull(row.location_text),
+      address: orNull(row.location_text),
+      distanceFromPomah: null,
       rating,
       dateText,
       updatedAt: orNull(row.updated_at) || orNull(row.created_at),
@@ -244,6 +269,8 @@ export function collectCityGuidePlaces(source: CityGuideSource): CityGuidePlace[
       metaDescription: existing.metaDescription || draft.metaDescription,
       imageUrl: existing.imageUrl || draft.imageUrl,
       location: existing.location || draft.location,
+      address: existing.address || draft.address,
+      distanceFromPomah: existing.distanceFromPomah || draft.distanceFromPomah,
       rating: existing.rating || draft.rating,
       dateText: existing.dateText || draft.dateText,
       updatedAt: laterStamp(existing.updatedAt, draft.updatedAt),
@@ -262,7 +289,9 @@ export function collectCityGuidePlaces(source: CityGuideSource): CityGuidePlace[
         existing.description = existing.description || draft.description;
         existing.metaDescription = existing.metaDescription || draft.metaDescription;
         existing.imageUrl = existing.imageUrl || draft.imageUrl;
-        existing.location = existing.location || draft.location;
+        existing.location = article?.displayAddress || existing.location || draft.location;
+        existing.address = article?.displayAddress || existing.address || draft.address;
+        existing.distanceFromPomah = existing.distanceFromPomah || draft.distanceFromPomah;
         existing.rating = existing.rating || draft.rating;
         existing.dateText = existing.dateText || draft.dateText;
         existing.updatedAt = laterStamp(existing.updatedAt, draft.updatedAt);
@@ -280,7 +309,9 @@ export function collectCityGuidePlaces(source: CityGuideSource): CityGuidePlace[
       metaDescription: draft.metaDescription,
       imageUrl: draft.imageUrl,
       category: draft.category,
-      location: draft.location,
+      location: article?.displayAddress || draft.location,
+      address: article?.displayAddress || draft.address,
+      distanceFromPomah: draft.distanceFromPomah,
       rating: draft.rating,
       dateText: draft.dateText,
       updatedAt: draft.updatedAt,
@@ -288,6 +319,28 @@ export function collectCityGuidePlaces(source: CityGuideSource): CityGuidePlace[
     });
   }
   return places;
+}
+
+/** Page fields for an approved article. Stored Plus Code addresses do not win. */
+export function approvedCityGuidePlace(
+  article: CityGuideArticle,
+  catalog: CityGuidePlace | null | undefined,
+): CityGuidePlace {
+  return {
+    slug: article.canonicalSlug,
+    name: catalog?.name || article.names[0] || article.h1,
+    description: article.cardIntro,
+    metaDescription: article.meta,
+    imageUrl: catalog?.imageUrl ?? null,
+    category: catalog?.category ?? (article.restaurant ? "kuliner" : "destinasi"),
+    location: article.displayAddress || catalog?.location || null,
+    address: article.displayAddress || catalog?.address || null,
+    distanceFromPomah: catalog?.distanceFromPomah ?? null,
+    rating: catalog?.rating ?? null,
+    dateText: catalog?.dateText ?? null,
+    updatedAt: catalog?.updatedAt ?? null,
+    createdAt: catalog?.createdAt ?? null,
+  };
 }
 
 export function cityGuideLastmod(
@@ -365,4 +418,37 @@ export function renderSitemapXml(entries: readonly SitemapUrl[]): string {
     lines.push(`  <url><loc>${xmlEscape(entry.loc)}</loc>${last}</url>`);
   }
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${lines.join("\n")}\n</urlset>`;
+}
+
+export const PLACE_ADDRESS_LABEL = "Alamat tempat:";
+export const PLACE_DISTANCE_LABEL = "Jarak dari Pomah:";
+
+export type PlaceLocationLine = { kind: "distance" | "address"; label: string; value: string };
+
+/**
+ * Baris lokasi berlabel untuk sebuah tempat: jarak dari Pomah lebih dulu,
+ * lalu alamat tempat. Alamat tidak pernah tampil tanpa label agar tidak
+ * dikira alamat Pomah.
+ */
+export function placeLocationLines(place: {
+  address?: string | null;
+  distanceFromPomah?: string | null;
+}): PlaceLocationLine[] {
+  const lines: PlaceLocationLine[] = [];
+  const distance = text(place.distanceFromPomah);
+  const address = text(place.address);
+  if (distance) lines.push({ kind: "distance", label: PLACE_DISTANCE_LABEL, value: distance });
+  if (address && address !== distance) {
+    lines.push({ kind: "address", label: PLACE_ADDRESS_LABEL, value: address });
+  }
+  return lines;
+}
+
+/** Satu baris ringkas untuk kartu: prioritaskan jarak dari Pomah. */
+export function compactPlaceLocation(place: {
+  address?: string | null;
+  distanceFromPomah?: string | null;
+}): string {
+  const first = placeLocationLines(place)[0];
+  return first ? `${first.label} ${first.value}` : "";
 }

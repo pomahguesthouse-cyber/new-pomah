@@ -18,6 +18,7 @@ import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as NativeOauthReturnRouteImport } from './routes/native-oauth-return'
+import { Route as PromoRouteImport } from './routes/promo'
 import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as Char91DotmcpChar93ListToolsRouteImport } from './routes/[.mcp]/list-tools'
@@ -34,6 +35,7 @@ import { Route as AdminComplaintsRouteImport } from './routes/admin/complaints'
 import { Route as AdminContactsRouteImport } from './routes/admin/contacts'
 import { Route as AdminContentManagerRouteImport } from './routes/admin/content-manager'
 import { Route as AdminExploreRouteImport } from './routes/admin/explore'
+import { Route as AdminFacilityKbRouteImport } from './routes/admin/facility-kb'
 import { Route as AdminFinanceRouteImport } from './routes/admin/finance'
 import { Route as AdminHandoffRouteImport } from './routes/admin/handoff'
 import { Route as AdminHealthRouteImport } from './routes/admin/health'
@@ -45,39 +47,37 @@ import { Route as AdminRoomsRouteImport } from './routes/admin/rooms'
 import { Route as AdminRoutingDebugRouteImport } from './routes/admin/routing-debug'
 import { Route as AdminSeoRouteImport } from './routes/admin/seo'
 import { Route as AdminSettingsRouteImport } from './routes/admin/settings'
-import { Route as AdminTelegramRouteImport } from './routes/admin/telegram'
 import { Route as AdminTrainingRouteImport } from './routes/admin/training'
+import { Route as AdminTrainingSuggestionsRouteImport } from './routes/admin/training-suggestions'
 import { Route as AdminWalkthroughRouteImport } from './routes/admin/walkthrough'
 import { Route as AdminWebchatRouteImport } from './routes/admin/webchat'
 import { Route as AdminWhatsappRouteImport } from './routes/admin/whatsapp'
 import { Route as AdminWhatsappCorrectionsRouteImport } from './routes/admin/whatsapp-corrections'
-import { Route as ApiDebugDbRouteImport } from './routes/api.debug-db'
-import { Route as ApiEvolutionRouteImport } from './routes/api.evolution'
 import { Route as ApiPlacePhotoRouteImport } from './routes/api.place-photo'
 import { Route as ApiPublicSiteRouteImport } from './routes/api.public-site'
 import { Route as ApiPublicSiteDataRouteImport } from './routes/api.public-site-data'
-import { Route as ApiQueueWorkerRouteImport } from './routes/api.queue-worker'
-import { Route as ApiTelegramRouteImport } from './routes/api.telegram'
 import { Route as BookIndexRouteImport } from './routes/book.index'
 import { Route as ExploreIndexRouteImport } from './routes/explore.index'
 import { Route as ExploreSlugRouteImport } from './routes/explore.$slug'
 import { Route as LpSlugRouteImport } from './routes/lp.$slug'
+import { Route as RoomsIndexRouteImport } from './routes/rooms.index'
 import { Route as RoomsSlugRouteImport } from './routes/rooms.$slug'
 import { Route as TourSlugRouteImport } from './routes/tour.$slug'
 import { Route as DotlovableOauthConsentRouteImport } from './routes/[.]lovable.oauth.consent'
 import { Route as Char91DotmcpChar93InvokeToolToolRouteImport } from './routes/[.mcp]/invoke-tool/$tool'
 import { Route as ApiBookingInvoiceIdRouteImport } from './routes/api.booking-invoice.$id'
+import { Route as ApiCronBackfillTrainingEmbeddingsRouteImport } from './routes/api.cron.backfill-training-embeddings'
 import { Route as ApiCronBookingFormFollowupRouteImport } from './routes/api.cron.booking-form-followup'
 import { Route as ApiCronBookingStuckMonitorRouteImport } from './routes/api.cron.booking-stuck-monitor'
-import { Route as ApiCronEvolutionInboxPollRouteImport } from './routes/api.cron.evolution-inbox-poll'
 import { Route as ApiCronExpireBookingsRouteImport } from './routes/api.cron.expire-bookings'
+import { Route as ApiCronGuestRetentionRouteImport } from './routes/api.cron.guest-retention'
 import { Route as ApiCronProcessWaQueueRouteImport } from './routes/api.cron.process-wa-queue'
-import { Route as ApiCronRunArticleSchedulesRouteImport } from './routes/api.cron.run-article-schedules'
-import { Route as ApiCronSyncExploreRouteImport } from './routes/api.cron.sync-explore'
+import { Route as ApiCronRecoverMissingInvoicesRouteImport } from './routes/api.cron.recover-missing-invoices'
+import { Route as ApiCronRecoverStaffBookingAlertsRouteImport } from './routes/api.cron.recover-staff-booking-alerts'
+import { Route as ApiCronReviewRequestsRouteImport } from './routes/api.cron.review-requests'
 import { Route as ApiCronWaQueueSafetyNetRouteImport } from './routes/api.cron.wa-queue-safety-net'
 import { Route as ApiCronWaSummaryRefreshRouteImport } from './routes/api.cron.wa-summary-refresh'
 import { Route as ApiPublicHealthCheckRouteImport } from './routes/api.public.health-check'
-import { Route as ApiTelegramAgentKeyRouteImport } from './routes/api.telegram.$agentKey'
 import { Route as BookConfirmationIdRouteImport } from './routes/book/confirmation/$id'
 import { Route as BookingFormTokenRouteImport } from './routes/booking.form.$token'
 import { Route as ApiBookingInvoiceIdSendRouteImport } from './routes/api.booking-invoice.$id.send'
@@ -128,6 +128,11 @@ const McpRoute = McpRouteImport.update({
 const NativeOauthReturnRoute = NativeOauthReturnRouteImport.update({
   id: '/native-oauth-return',
   path: '/native-oauth-return',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PromoRoute = PromoRouteImport.update({
+  id: '/promo',
+  path: '/promo',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RobotsDottxtRoute = RobotsDottxtRouteImport.update({
@@ -212,6 +217,11 @@ const AdminExploreRoute = AdminExploreRouteImport.update({
   path: '/explore',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminFacilityKbRoute = AdminFacilityKbRouteImport.update({
+  id: '/facility-kb',
+  path: '/facility-kb',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminFinanceRoute = AdminFinanceRouteImport.update({
   id: '/finance',
   path: '/finance',
@@ -267,16 +277,17 @@ const AdminSettingsRoute = AdminSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AdminRoute,
 } as any)
-const AdminTelegramRoute = AdminTelegramRouteImport.update({
-  id: '/telegram',
-  path: '/telegram',
-  getParentRoute: () => AdminRoute,
-} as any)
 const AdminTrainingRoute = AdminTrainingRouteImport.update({
   id: '/training',
   path: '/training',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminTrainingSuggestionsRoute =
+  AdminTrainingSuggestionsRouteImport.update({
+    id: '/training-suggestions',
+    path: '/training-suggestions',
+    getParentRoute: () => AdminRoute,
+  } as any)
 const AdminWalkthroughRoute = AdminWalkthroughRouteImport.update({
   id: '/walkthrough',
   path: '/walkthrough',
@@ -298,16 +309,6 @@ const AdminWhatsappCorrectionsRoute =
     path: '/whatsapp-corrections',
     getParentRoute: () => AdminRoute,
   } as any)
-const ApiDebugDbRoute = ApiDebugDbRouteImport.update({
-  id: '/api/debug-db',
-  path: '/api/debug-db',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiEvolutionRoute = ApiEvolutionRouteImport.update({
-  id: '/api/evolution',
-  path: '/api/evolution',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiPlacePhotoRoute = ApiPlacePhotoRouteImport.update({
   id: '/api/place-photo',
   path: '/api/place-photo',
@@ -321,16 +322,6 @@ const ApiPublicSiteRoute = ApiPublicSiteRouteImport.update({
 const ApiPublicSiteDataRoute = ApiPublicSiteDataRouteImport.update({
   id: '/api/public-site-data',
   path: '/api/public-site-data',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiQueueWorkerRoute = ApiQueueWorkerRouteImport.update({
-  id: '/api/queue-worker',
-  path: '/api/queue-worker',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiTelegramRoute = ApiTelegramRouteImport.update({
-  id: '/api/telegram',
-  path: '/api/telegram',
   getParentRoute: () => rootRouteImport,
 } as any)
 const BookIndexRoute = BookIndexRouteImport.update({
@@ -351,6 +342,11 @@ const ExploreSlugRoute = ExploreSlugRouteImport.update({
 const LpSlugRoute = LpSlugRouteImport.update({
   id: '/lp/$slug',
   path: '/lp/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RoomsIndexRoute = RoomsIndexRouteImport.update({
+  id: '/rooms/',
+  path: '/rooms/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RoomsSlugRoute = RoomsSlugRouteImport.update({
@@ -379,6 +375,12 @@ const ApiBookingInvoiceIdRoute = ApiBookingInvoiceIdRouteImport.update({
   path: '/api/booking-invoice/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiCronBackfillTrainingEmbeddingsRoute =
+  ApiCronBackfillTrainingEmbeddingsRouteImport.update({
+    id: '/api/cron/backfill-training-embeddings',
+    path: '/api/cron/backfill-training-embeddings',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiCronBookingFormFollowupRoute =
   ApiCronBookingFormFollowupRouteImport.update({
     id: '/api/cron/booking-form-followup',
@@ -391,15 +393,14 @@ const ApiCronBookingStuckMonitorRoute =
     path: '/api/cron/booking-stuck-monitor',
     getParentRoute: () => rootRouteImport,
   } as any)
-const ApiCronEvolutionInboxPollRoute =
-  ApiCronEvolutionInboxPollRouteImport.update({
-    id: '/api/cron/evolution-inbox-poll',
-    path: '/api/cron/evolution-inbox-poll',
-    getParentRoute: () => rootRouteImport,
-  } as any)
 const ApiCronExpireBookingsRoute = ApiCronExpireBookingsRouteImport.update({
   id: '/api/cron/expire-bookings',
   path: '/api/cron/expire-bookings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCronGuestRetentionRoute = ApiCronGuestRetentionRouteImport.update({
+  id: '/api/cron/guest-retention',
+  path: '/api/cron/guest-retention',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiCronProcessWaQueueRoute = ApiCronProcessWaQueueRouteImport.update({
@@ -407,15 +408,21 @@ const ApiCronProcessWaQueueRoute = ApiCronProcessWaQueueRouteImport.update({
   path: '/api/cron/process-wa-queue',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiCronRunArticleSchedulesRoute =
-  ApiCronRunArticleSchedulesRouteImport.update({
-    id: '/api/cron/run-article-schedules',
-    path: '/api/cron/run-article-schedules',
+const ApiCronRecoverMissingInvoicesRoute =
+  ApiCronRecoverMissingInvoicesRouteImport.update({
+    id: '/api/cron/recover-missing-invoices',
+    path: '/api/cron/recover-missing-invoices',
     getParentRoute: () => rootRouteImport,
   } as any)
-const ApiCronSyncExploreRoute = ApiCronSyncExploreRouteImport.update({
-  id: '/api/cron/sync-explore',
-  path: '/api/cron/sync-explore',
+const ApiCronRecoverStaffBookingAlertsRoute =
+  ApiCronRecoverStaffBookingAlertsRouteImport.update({
+    id: '/api/cron/recover-staff-booking-alerts',
+    path: '/api/cron/recover-staff-booking-alerts',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiCronReviewRequestsRoute = ApiCronReviewRequestsRouteImport.update({
+  id: '/api/cron/review-requests',
+  path: '/api/cron/review-requests',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiCronWaQueueSafetyNetRoute = ApiCronWaQueueSafetyNetRouteImport.update({
@@ -432,11 +439,6 @@ const ApiPublicHealthCheckRoute = ApiPublicHealthCheckRouteImport.update({
   id: '/api/public/health-check',
   path: '/api/public/health-check',
   getParentRoute: () => rootRouteImport,
-} as any)
-const ApiTelegramAgentKeyRoute = ApiTelegramAgentKeyRouteImport.update({
-  id: '/$agentKey',
-  path: '/$agentKey',
-  getParentRoute: () => ApiTelegramRoute,
 } as any)
 const BookConfirmationIdRoute = BookConfirmationIdRouteImport.update({
   id: '/book/confirmation/$id',
@@ -481,6 +483,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
   '/native-oauth-return': typeof NativeOauthReturnRoute
+  '/promo': typeof PromoRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/.mcp/list-tools': typeof Char91DotmcpChar93ListToolsRoute
@@ -496,6 +499,7 @@ export interface FileRoutesByFullPath {
   '/admin/contacts': typeof AdminContactsRoute
   '/admin/content-manager': typeof AdminContentManagerRoute
   '/admin/explore': typeof AdminExploreRoute
+  '/admin/facility-kb': typeof AdminFacilityKbRoute
   '/admin/finance': typeof AdminFinanceRoute
   '/admin/handoff': typeof AdminHandoffRoute
   '/admin/health': typeof AdminHealthRoute
@@ -507,19 +511,15 @@ export interface FileRoutesByFullPath {
   '/admin/routing-debug': typeof AdminRoutingDebugRoute
   '/admin/seo': typeof AdminSeoRoute
   '/admin/settings': typeof AdminSettingsRoute
-  '/admin/telegram': typeof AdminTelegramRoute
   '/admin/training': typeof AdminTrainingRoute
+  '/admin/training-suggestions': typeof AdminTrainingSuggestionsRoute
   '/admin/walkthrough': typeof AdminWalkthroughRoute
   '/admin/webchat': typeof AdminWebchatRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/whatsapp-corrections': typeof AdminWhatsappCorrectionsRoute
-  '/api/debug-db': typeof ApiDebugDbRoute
-  '/api/evolution': typeof ApiEvolutionRoute
   '/api/place-photo': typeof ApiPlacePhotoRoute
   '/api/public-site': typeof ApiPublicSiteRoute
   '/api/public-site-data': typeof ApiPublicSiteDataRoute
-  '/api/queue-worker': typeof ApiQueueWorkerRoute
-  '/api/telegram': typeof ApiTelegramRouteWithChildren
   '/explore/$slug': typeof ExploreSlugRoute
   '/lp/$slug': typeof LpSlugRoute
   '/rooms/$slug': typeof RoomsSlugRoute
@@ -527,20 +527,22 @@ export interface FileRoutesByFullPath {
   '/admin/': typeof AdminIndexRoute
   '/book/': typeof BookIndexRoute
   '/explore/': typeof ExploreIndexRoute
+  '/rooms/': typeof RoomsIndexRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/.mcp/invoke-tool/$tool': typeof Char91DotmcpChar93InvokeToolToolRoute
   '/api/booking-invoice/$id': typeof ApiBookingInvoiceIdRouteWithChildren
+  '/api/cron/backfill-training-embeddings': typeof ApiCronBackfillTrainingEmbeddingsRoute
   '/api/cron/booking-form-followup': typeof ApiCronBookingFormFollowupRoute
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
-  '/api/cron/evolution-inbox-poll': typeof ApiCronEvolutionInboxPollRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
+  '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
-  '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
-  '/api/cron/sync-explore': typeof ApiCronSyncExploreRoute
+  '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
+  '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
+  '/api/cron/review-requests': typeof ApiCronReviewRequestsRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
-  '/api/telegram/$agentKey': typeof ApiTelegramAgentKeyRoute
   '/book/confirmation/$id': typeof BookConfirmationIdRouteWithChildren
   '/booking/form/$token': typeof BookingFormTokenRoute
   '/api/booking-invoice/$id/send': typeof ApiBookingInvoiceIdSendRoute
@@ -556,6 +558,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
   '/native-oauth-return': typeof NativeOauthReturnRoute
+  '/promo': typeof PromoRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/.mcp/list-tools': typeof Char91DotmcpChar93ListToolsRoute
@@ -571,6 +574,7 @@ export interface FileRoutesByTo {
   '/admin/contacts': typeof AdminContactsRoute
   '/admin/content-manager': typeof AdminContentManagerRoute
   '/admin/explore': typeof AdminExploreRoute
+  '/admin/facility-kb': typeof AdminFacilityKbRoute
   '/admin/finance': typeof AdminFinanceRoute
   '/admin/handoff': typeof AdminHandoffRoute
   '/admin/health': typeof AdminHealthRoute
@@ -582,19 +586,15 @@ export interface FileRoutesByTo {
   '/admin/routing-debug': typeof AdminRoutingDebugRoute
   '/admin/seo': typeof AdminSeoRoute
   '/admin/settings': typeof AdminSettingsRoute
-  '/admin/telegram': typeof AdminTelegramRoute
   '/admin/training': typeof AdminTrainingRoute
+  '/admin/training-suggestions': typeof AdminTrainingSuggestionsRoute
   '/admin/walkthrough': typeof AdminWalkthroughRoute
   '/admin/webchat': typeof AdminWebchatRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/whatsapp-corrections': typeof AdminWhatsappCorrectionsRoute
-  '/api/debug-db': typeof ApiDebugDbRoute
-  '/api/evolution': typeof ApiEvolutionRoute
   '/api/place-photo': typeof ApiPlacePhotoRoute
   '/api/public-site': typeof ApiPublicSiteRoute
   '/api/public-site-data': typeof ApiPublicSiteDataRoute
-  '/api/queue-worker': typeof ApiQueueWorkerRoute
-  '/api/telegram': typeof ApiTelegramRouteWithChildren
   '/explore/$slug': typeof ExploreSlugRoute
   '/lp/$slug': typeof LpSlugRoute
   '/rooms/$slug': typeof RoomsSlugRoute
@@ -602,20 +602,22 @@ export interface FileRoutesByTo {
   '/admin': typeof AdminIndexRoute
   '/book': typeof BookIndexRoute
   '/explore': typeof ExploreIndexRoute
+  '/rooms': typeof RoomsIndexRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/.mcp/invoke-tool/$tool': typeof Char91DotmcpChar93InvokeToolToolRoute
   '/api/booking-invoice/$id': typeof ApiBookingInvoiceIdRouteWithChildren
+  '/api/cron/backfill-training-embeddings': typeof ApiCronBackfillTrainingEmbeddingsRoute
   '/api/cron/booking-form-followup': typeof ApiCronBookingFormFollowupRoute
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
-  '/api/cron/evolution-inbox-poll': typeof ApiCronEvolutionInboxPollRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
+  '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
-  '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
-  '/api/cron/sync-explore': typeof ApiCronSyncExploreRoute
+  '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
+  '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
+  '/api/cron/review-requests': typeof ApiCronReviewRequestsRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
-  '/api/telegram/$agentKey': typeof ApiTelegramAgentKeyRoute
   '/book/confirmation/$id': typeof BookConfirmationIdRouteWithChildren
   '/booking/form/$token': typeof BookingFormTokenRoute
   '/api/booking-invoice/$id/send': typeof ApiBookingInvoiceIdSendRoute
@@ -634,6 +636,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
   '/native-oauth-return': typeof NativeOauthReturnRoute
+  '/promo': typeof PromoRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/.mcp/list-tools': typeof Char91DotmcpChar93ListToolsRoute
@@ -649,6 +652,7 @@ export interface FileRoutesById {
   '/admin/contacts': typeof AdminContactsRoute
   '/admin/content-manager': typeof AdminContentManagerRoute
   '/admin/explore': typeof AdminExploreRoute
+  '/admin/facility-kb': typeof AdminFacilityKbRoute
   '/admin/finance': typeof AdminFinanceRoute
   '/admin/handoff': typeof AdminHandoffRoute
   '/admin/health': typeof AdminHealthRoute
@@ -660,19 +664,15 @@ export interface FileRoutesById {
   '/admin/routing-debug': typeof AdminRoutingDebugRoute
   '/admin/seo': typeof AdminSeoRoute
   '/admin/settings': typeof AdminSettingsRoute
-  '/admin/telegram': typeof AdminTelegramRoute
   '/admin/training': typeof AdminTrainingRoute
+  '/admin/training-suggestions': typeof AdminTrainingSuggestionsRoute
   '/admin/walkthrough': typeof AdminWalkthroughRoute
   '/admin/webchat': typeof AdminWebchatRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/whatsapp-corrections': typeof AdminWhatsappCorrectionsRoute
-  '/api/debug-db': typeof ApiDebugDbRoute
-  '/api/evolution': typeof ApiEvolutionRoute
   '/api/place-photo': typeof ApiPlacePhotoRoute
   '/api/public-site': typeof ApiPublicSiteRoute
   '/api/public-site-data': typeof ApiPublicSiteDataRoute
-  '/api/queue-worker': typeof ApiQueueWorkerRoute
-  '/api/telegram': typeof ApiTelegramRouteWithChildren
   '/explore/$slug': typeof ExploreSlugRoute
   '/lp/$slug': typeof LpSlugRoute
   '/rooms/$slug': typeof RoomsSlugRoute
@@ -680,20 +680,22 @@ export interface FileRoutesById {
   '/admin/': typeof AdminIndexRoute
   '/book/': typeof BookIndexRoute
   '/explore/': typeof ExploreIndexRoute
+  '/rooms/': typeof RoomsIndexRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/.mcp/invoke-tool/$tool': typeof Char91DotmcpChar93InvokeToolToolRoute
   '/api/booking-invoice/$id': typeof ApiBookingInvoiceIdRouteWithChildren
+  '/api/cron/backfill-training-embeddings': typeof ApiCronBackfillTrainingEmbeddingsRoute
   '/api/cron/booking-form-followup': typeof ApiCronBookingFormFollowupRoute
   '/api/cron/booking-stuck-monitor': typeof ApiCronBookingStuckMonitorRoute
-  '/api/cron/evolution-inbox-poll': typeof ApiCronEvolutionInboxPollRoute
   '/api/cron/expire-bookings': typeof ApiCronExpireBookingsRoute
+  '/api/cron/guest-retention': typeof ApiCronGuestRetentionRoute
   '/api/cron/process-wa-queue': typeof ApiCronProcessWaQueueRoute
-  '/api/cron/run-article-schedules': typeof ApiCronRunArticleSchedulesRoute
-  '/api/cron/sync-explore': typeof ApiCronSyncExploreRoute
+  '/api/cron/recover-missing-invoices': typeof ApiCronRecoverMissingInvoicesRoute
+  '/api/cron/recover-staff-booking-alerts': typeof ApiCronRecoverStaffBookingAlertsRoute
+  '/api/cron/review-requests': typeof ApiCronReviewRequestsRoute
   '/api/cron/wa-queue-safety-net': typeof ApiCronWaQueueSafetyNetRoute
   '/api/cron/wa-summary-refresh': typeof ApiCronWaSummaryRefreshRoute
   '/api/public/health-check': typeof ApiPublicHealthCheckRoute
-  '/api/telegram/$agentKey': typeof ApiTelegramAgentKeyRoute
   '/book/confirmation/$id': typeof BookConfirmationIdRouteWithChildren
   '/booking/form/$token': typeof BookingFormTokenRoute
   '/api/booking-invoice/$id/send': typeof ApiBookingInvoiceIdSendRoute
@@ -713,6 +715,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/native-oauth-return'
+    | '/promo'
     | '/robots.txt'
     | '/sitemap.xml'
     | '/.mcp/list-tools'
@@ -728,6 +731,7 @@ export interface FileRouteTypes {
     | '/admin/contacts'
     | '/admin/content-manager'
     | '/admin/explore'
+    | '/admin/facility-kb'
     | '/admin/finance'
     | '/admin/handoff'
     | '/admin/health'
@@ -739,19 +743,15 @@ export interface FileRouteTypes {
     | '/admin/routing-debug'
     | '/admin/seo'
     | '/admin/settings'
-    | '/admin/telegram'
     | '/admin/training'
+    | '/admin/training-suggestions'
     | '/admin/walkthrough'
     | '/admin/webchat'
     | '/admin/whatsapp'
     | '/admin/whatsapp-corrections'
-    | '/api/debug-db'
-    | '/api/evolution'
     | '/api/place-photo'
     | '/api/public-site'
     | '/api/public-site-data'
-    | '/api/queue-worker'
-    | '/api/telegram'
     | '/explore/$slug'
     | '/lp/$slug'
     | '/rooms/$slug'
@@ -759,20 +759,22 @@ export interface FileRouteTypes {
     | '/admin/'
     | '/book/'
     | '/explore/'
+    | '/rooms/'
     | '/.lovable/oauth/consent'
     | '/.mcp/invoke-tool/$tool'
     | '/api/booking-invoice/$id'
+    | '/api/cron/backfill-training-embeddings'
     | '/api/cron/booking-form-followup'
     | '/api/cron/booking-stuck-monitor'
-    | '/api/cron/evolution-inbox-poll'
     | '/api/cron/expire-bookings'
+    | '/api/cron/guest-retention'
     | '/api/cron/process-wa-queue'
-    | '/api/cron/run-article-schedules'
-    | '/api/cron/sync-explore'
+    | '/api/cron/recover-missing-invoices'
+    | '/api/cron/recover-staff-booking-alerts'
+    | '/api/cron/review-requests'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
-    | '/api/telegram/$agentKey'
     | '/book/confirmation/$id'
     | '/booking/form/$token'
     | '/api/booking-invoice/$id/send'
@@ -788,6 +790,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/native-oauth-return'
+    | '/promo'
     | '/robots.txt'
     | '/sitemap.xml'
     | '/.mcp/list-tools'
@@ -803,6 +806,7 @@ export interface FileRouteTypes {
     | '/admin/contacts'
     | '/admin/content-manager'
     | '/admin/explore'
+    | '/admin/facility-kb'
     | '/admin/finance'
     | '/admin/handoff'
     | '/admin/health'
@@ -814,19 +818,15 @@ export interface FileRouteTypes {
     | '/admin/routing-debug'
     | '/admin/seo'
     | '/admin/settings'
-    | '/admin/telegram'
     | '/admin/training'
+    | '/admin/training-suggestions'
     | '/admin/walkthrough'
     | '/admin/webchat'
     | '/admin/whatsapp'
     | '/admin/whatsapp-corrections'
-    | '/api/debug-db'
-    | '/api/evolution'
     | '/api/place-photo'
     | '/api/public-site'
     | '/api/public-site-data'
-    | '/api/queue-worker'
-    | '/api/telegram'
     | '/explore/$slug'
     | '/lp/$slug'
     | '/rooms/$slug'
@@ -834,20 +834,22 @@ export interface FileRouteTypes {
     | '/admin'
     | '/book'
     | '/explore'
+    | '/rooms'
     | '/.lovable/oauth/consent'
     | '/.mcp/invoke-tool/$tool'
     | '/api/booking-invoice/$id'
+    | '/api/cron/backfill-training-embeddings'
     | '/api/cron/booking-form-followup'
     | '/api/cron/booking-stuck-monitor'
-    | '/api/cron/evolution-inbox-poll'
     | '/api/cron/expire-bookings'
+    | '/api/cron/guest-retention'
     | '/api/cron/process-wa-queue'
-    | '/api/cron/run-article-schedules'
-    | '/api/cron/sync-explore'
+    | '/api/cron/recover-missing-invoices'
+    | '/api/cron/recover-staff-booking-alerts'
+    | '/api/cron/review-requests'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
-    | '/api/telegram/$agentKey'
     | '/book/confirmation/$id'
     | '/booking/form/$token'
     | '/api/booking-invoice/$id/send'
@@ -865,6 +867,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/mcp'
     | '/native-oauth-return'
+    | '/promo'
     | '/robots.txt'
     | '/sitemap.xml'
     | '/.mcp/list-tools'
@@ -880,6 +883,7 @@ export interface FileRouteTypes {
     | '/admin/contacts'
     | '/admin/content-manager'
     | '/admin/explore'
+    | '/admin/facility-kb'
     | '/admin/finance'
     | '/admin/handoff'
     | '/admin/health'
@@ -891,19 +895,15 @@ export interface FileRouteTypes {
     | '/admin/routing-debug'
     | '/admin/seo'
     | '/admin/settings'
-    | '/admin/telegram'
     | '/admin/training'
+    | '/admin/training-suggestions'
     | '/admin/walkthrough'
     | '/admin/webchat'
     | '/admin/whatsapp'
     | '/admin/whatsapp-corrections'
-    | '/api/debug-db'
-    | '/api/evolution'
     | '/api/place-photo'
     | '/api/public-site'
     | '/api/public-site-data'
-    | '/api/queue-worker'
-    | '/api/telegram'
     | '/explore/$slug'
     | '/lp/$slug'
     | '/rooms/$slug'
@@ -911,20 +911,22 @@ export interface FileRouteTypes {
     | '/admin/'
     | '/book/'
     | '/explore/'
+    | '/rooms/'
     | '/.lovable/oauth/consent'
     | '/.mcp/invoke-tool/$tool'
     | '/api/booking-invoice/$id'
+    | '/api/cron/backfill-training-embeddings'
     | '/api/cron/booking-form-followup'
     | '/api/cron/booking-stuck-monitor'
-    | '/api/cron/evolution-inbox-poll'
     | '/api/cron/expire-bookings'
+    | '/api/cron/guest-retention'
     | '/api/cron/process-wa-queue'
-    | '/api/cron/run-article-schedules'
-    | '/api/cron/sync-explore'
+    | '/api/cron/recover-missing-invoices'
+    | '/api/cron/recover-staff-booking-alerts'
+    | '/api/cron/review-requests'
     | '/api/cron/wa-queue-safety-net'
     | '/api/cron/wa-summary-refresh'
     | '/api/public/health-check'
-    | '/api/telegram/$agentKey'
     | '/book/confirmation/$id'
     | '/booking/form/$token'
     | '/api/booking-invoice/$id/send'
@@ -943,31 +945,31 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRoute
   NativeOauthReturnRoute: typeof NativeOauthReturnRoute
+  PromoRoute: typeof PromoRoute
   RobotsDottxtRoute: typeof RobotsDottxtRoute
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   Char91DotmcpChar93ListToolsRoute: typeof Char91DotmcpChar93ListToolsRoute
   Char91DotwellKnownChar93OauthProtectedResourceRoute: typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
-  ApiDebugDbRoute: typeof ApiDebugDbRoute
-  ApiEvolutionRoute: typeof ApiEvolutionRoute
   ApiPlacePhotoRoute: typeof ApiPlacePhotoRoute
   ApiPublicSiteRoute: typeof ApiPublicSiteRoute
   ApiPublicSiteDataRoute: typeof ApiPublicSiteDataRoute
-  ApiQueueWorkerRoute: typeof ApiQueueWorkerRoute
-  ApiTelegramRoute: typeof ApiTelegramRouteWithChildren
   LpSlugRoute: typeof LpSlugRoute
   RoomsSlugRoute: typeof RoomsSlugRoute
   TourSlugRoute: typeof TourSlugRoute
   BookIndexRoute: typeof BookIndexRoute
+  RoomsIndexRoute: typeof RoomsIndexRoute
   DotlovableOauthConsentRoute: typeof DotlovableOauthConsentRoute
   Char91DotmcpChar93InvokeToolToolRoute: typeof Char91DotmcpChar93InvokeToolToolRoute
   ApiBookingInvoiceIdRoute: typeof ApiBookingInvoiceIdRouteWithChildren
+  ApiCronBackfillTrainingEmbeddingsRoute: typeof ApiCronBackfillTrainingEmbeddingsRoute
   ApiCronBookingFormFollowupRoute: typeof ApiCronBookingFormFollowupRoute
   ApiCronBookingStuckMonitorRoute: typeof ApiCronBookingStuckMonitorRoute
-  ApiCronEvolutionInboxPollRoute: typeof ApiCronEvolutionInboxPollRoute
   ApiCronExpireBookingsRoute: typeof ApiCronExpireBookingsRoute
+  ApiCronGuestRetentionRoute: typeof ApiCronGuestRetentionRoute
   ApiCronProcessWaQueueRoute: typeof ApiCronProcessWaQueueRoute
-  ApiCronRunArticleSchedulesRoute: typeof ApiCronRunArticleSchedulesRoute
-  ApiCronSyncExploreRoute: typeof ApiCronSyncExploreRoute
+  ApiCronRecoverMissingInvoicesRoute: typeof ApiCronRecoverMissingInvoicesRoute
+  ApiCronRecoverStaffBookingAlertsRoute: typeof ApiCronRecoverStaffBookingAlertsRoute
+  ApiCronReviewRequestsRoute: typeof ApiCronReviewRequestsRoute
   ApiCronWaQueueSafetyNetRoute: typeof ApiCronWaQueueSafetyNetRoute
   ApiCronWaSummaryRefreshRoute: typeof ApiCronWaSummaryRefreshRoute
   ApiPublicHealthCheckRoute: typeof ApiPublicHealthCheckRoute
@@ -1040,6 +1042,13 @@ declare module '@tanstack/react-router' {
       path: '/native-oauth-return'
       fullPath: '/native-oauth-return'
       preLoaderRoute: typeof NativeOauthReturnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/promo': {
+      id: '/promo'
+      path: '/promo'
+      fullPath: '/promo'
+      preLoaderRoute: typeof PromoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/robots.txt': {
@@ -1154,6 +1163,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminExploreRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/facility-kb': {
+      id: '/admin/facility-kb'
+      path: '/facility-kb'
+      fullPath: '/admin/facility-kb'
+      preLoaderRoute: typeof AdminFacilityKbRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/finance': {
       id: '/admin/finance'
       path: '/finance'
@@ -1231,18 +1247,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminSettingsRouteImport
       parentRoute: typeof AdminRoute
     }
-    '/admin/telegram': {
-      id: '/admin/telegram'
-      path: '/telegram'
-      fullPath: '/admin/telegram'
-      preLoaderRoute: typeof AdminTelegramRouteImport
-      parentRoute: typeof AdminRoute
-    }
     '/admin/training': {
       id: '/admin/training'
       path: '/training'
       fullPath: '/admin/training'
       preLoaderRoute: typeof AdminTrainingRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/training-suggestions': {
+      id: '/admin/training-suggestions'
+      path: '/training-suggestions'
+      fullPath: '/admin/training-suggestions'
+      preLoaderRoute: typeof AdminTrainingSuggestionsRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/walkthrough': {
@@ -1273,20 +1289,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminWhatsappCorrectionsRouteImport
       parentRoute: typeof AdminRoute
     }
-    '/api/debug-db': {
-      id: '/api/debug-db'
-      path: '/api/debug-db'
-      fullPath: '/api/debug-db'
-      preLoaderRoute: typeof ApiDebugDbRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/evolution': {
-      id: '/api/evolution'
-      path: '/api/evolution'
-      fullPath: '/api/evolution'
-      preLoaderRoute: typeof ApiEvolutionRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/api/place-photo': {
       id: '/api/place-photo'
       path: '/api/place-photo'
@@ -1306,20 +1308,6 @@ declare module '@tanstack/react-router' {
       path: '/api/public-site-data'
       fullPath: '/api/public-site-data'
       preLoaderRoute: typeof ApiPublicSiteDataRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/queue-worker': {
-      id: '/api/queue-worker'
-      path: '/api/queue-worker'
-      fullPath: '/api/queue-worker'
-      preLoaderRoute: typeof ApiQueueWorkerRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/telegram': {
-      id: '/api/telegram'
-      path: '/api/telegram'
-      fullPath: '/api/telegram'
-      preLoaderRoute: typeof ApiTelegramRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/book/': {
@@ -1348,6 +1336,13 @@ declare module '@tanstack/react-router' {
       path: '/lp/$slug'
       fullPath: '/lp/$slug'
       preLoaderRoute: typeof LpSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/rooms/': {
+      id: '/rooms/'
+      path: '/rooms'
+      fullPath: '/rooms/'
+      preLoaderRoute: typeof RoomsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/rooms/$slug': {
@@ -1385,6 +1380,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiBookingInvoiceIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/cron/backfill-training-embeddings': {
+      id: '/api/cron/backfill-training-embeddings'
+      path: '/api/cron/backfill-training-embeddings'
+      fullPath: '/api/cron/backfill-training-embeddings'
+      preLoaderRoute: typeof ApiCronBackfillTrainingEmbeddingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/cron/booking-form-followup': {
       id: '/api/cron/booking-form-followup'
       path: '/api/cron/booking-form-followup'
@@ -1399,18 +1401,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronBookingStuckMonitorRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/cron/evolution-inbox-poll': {
-      id: '/api/cron/evolution-inbox-poll'
-      path: '/api/cron/evolution-inbox-poll'
-      fullPath: '/api/cron/evolution-inbox-poll'
-      preLoaderRoute: typeof ApiCronEvolutionInboxPollRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/api/cron/expire-bookings': {
       id: '/api/cron/expire-bookings'
       path: '/api/cron/expire-bookings'
       fullPath: '/api/cron/expire-bookings'
       preLoaderRoute: typeof ApiCronExpireBookingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/cron/guest-retention': {
+      id: '/api/cron/guest-retention'
+      path: '/api/cron/guest-retention'
+      fullPath: '/api/cron/guest-retention'
+      preLoaderRoute: typeof ApiCronGuestRetentionRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/cron/process-wa-queue': {
@@ -1420,18 +1422,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronProcessWaQueueRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/cron/run-article-schedules': {
-      id: '/api/cron/run-article-schedules'
-      path: '/api/cron/run-article-schedules'
-      fullPath: '/api/cron/run-article-schedules'
-      preLoaderRoute: typeof ApiCronRunArticleSchedulesRouteImport
+    '/api/cron/recover-missing-invoices': {
+      id: '/api/cron/recover-missing-invoices'
+      path: '/api/cron/recover-missing-invoices'
+      fullPath: '/api/cron/recover-missing-invoices'
+      preLoaderRoute: typeof ApiCronRecoverMissingInvoicesRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/cron/sync-explore': {
-      id: '/api/cron/sync-explore'
-      path: '/api/cron/sync-explore'
-      fullPath: '/api/cron/sync-explore'
-      preLoaderRoute: typeof ApiCronSyncExploreRouteImport
+    '/api/cron/recover-staff-booking-alerts': {
+      id: '/api/cron/recover-staff-booking-alerts'
+      path: '/api/cron/recover-staff-booking-alerts'
+      fullPath: '/api/cron/recover-staff-booking-alerts'
+      preLoaderRoute: typeof ApiCronRecoverStaffBookingAlertsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/cron/review-requests': {
+      id: '/api/cron/review-requests'
+      path: '/api/cron/review-requests'
+      fullPath: '/api/cron/review-requests'
+      preLoaderRoute: typeof ApiCronReviewRequestsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/cron/wa-queue-safety-net': {
@@ -1454,13 +1463,6 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/public/health-check'
       preLoaderRoute: typeof ApiPublicHealthCheckRouteImport
       parentRoute: typeof rootRouteImport
-    }
-    '/api/telegram/$agentKey': {
-      id: '/api/telegram/$agentKey'
-      path: '/$agentKey'
-      fullPath: '/api/telegram/$agentKey'
-      preLoaderRoute: typeof ApiTelegramAgentKeyRouteImport
-      parentRoute: typeof ApiTelegramRoute
     }
     '/book/confirmation/$id': {
       id: '/book/confirmation/$id'
@@ -1519,6 +1521,7 @@ interface AdminRouteChildren {
   AdminContactsRoute: typeof AdminContactsRoute
   AdminContentManagerRoute: typeof AdminContentManagerRoute
   AdminExploreRoute: typeof AdminExploreRoute
+  AdminFacilityKbRoute: typeof AdminFacilityKbRoute
   AdminFinanceRoute: typeof AdminFinanceRoute
   AdminHandoffRoute: typeof AdminHandoffRoute
   AdminHealthRoute: typeof AdminHealthRoute
@@ -1530,8 +1533,8 @@ interface AdminRouteChildren {
   AdminRoutingDebugRoute: typeof AdminRoutingDebugRoute
   AdminSeoRoute: typeof AdminSeoRoute
   AdminSettingsRoute: typeof AdminSettingsRoute
-  AdminTelegramRoute: typeof AdminTelegramRoute
   AdminTrainingRoute: typeof AdminTrainingRoute
+  AdminTrainingSuggestionsRoute: typeof AdminTrainingSuggestionsRoute
   AdminWalkthroughRoute: typeof AdminWalkthroughRoute
   AdminWebchatRoute: typeof AdminWebchatRoute
   AdminWhatsappRoute: typeof AdminWhatsappRoute
@@ -1551,6 +1554,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminContactsRoute: AdminContactsRoute,
   AdminContentManagerRoute: AdminContentManagerRoute,
   AdminExploreRoute: AdminExploreRoute,
+  AdminFacilityKbRoute: AdminFacilityKbRoute,
   AdminFinanceRoute: AdminFinanceRoute,
   AdminHandoffRoute: AdminHandoffRoute,
   AdminHealthRoute: AdminHealthRoute,
@@ -1562,8 +1566,8 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminRoutingDebugRoute: AdminRoutingDebugRoute,
   AdminSeoRoute: AdminSeoRoute,
   AdminSettingsRoute: AdminSettingsRoute,
-  AdminTelegramRoute: AdminTelegramRoute,
   AdminTrainingRoute: AdminTrainingRoute,
+  AdminTrainingSuggestionsRoute: AdminTrainingSuggestionsRoute,
   AdminWalkthroughRoute: AdminWalkthroughRoute,
   AdminWebchatRoute: AdminWebchatRoute,
   AdminWhatsappRoute: AdminWhatsappRoute,
@@ -1585,18 +1589,6 @@ const ExploreRouteChildren: ExploreRouteChildren = {
 
 const ExploreRouteWithChildren =
   ExploreRoute._addFileChildren(ExploreRouteChildren)
-
-interface ApiTelegramRouteChildren {
-  ApiTelegramAgentKeyRoute: typeof ApiTelegramAgentKeyRoute
-}
-
-const ApiTelegramRouteChildren: ApiTelegramRouteChildren = {
-  ApiTelegramAgentKeyRoute: ApiTelegramAgentKeyRoute,
-}
-
-const ApiTelegramRouteWithChildren = ApiTelegramRoute._addFileChildren(
-  ApiTelegramRouteChildren,
-)
 
 interface ApiBookingInvoiceIdRouteChildren {
   ApiBookingInvoiceIdSendRoute: typeof ApiBookingInvoiceIdSendRoute
@@ -1630,32 +1622,33 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   McpRoute: McpRoute,
   NativeOauthReturnRoute: NativeOauthReturnRoute,
+  PromoRoute: PromoRoute,
   RobotsDottxtRoute: RobotsDottxtRoute,
   SitemapDotxmlRoute: SitemapDotxmlRoute,
   Char91DotmcpChar93ListToolsRoute: Char91DotmcpChar93ListToolsRoute,
   Char91DotwellKnownChar93OauthProtectedResourceRoute:
     Char91DotwellKnownChar93OauthProtectedResourceRoute,
-  ApiDebugDbRoute: ApiDebugDbRoute,
-  ApiEvolutionRoute: ApiEvolutionRoute,
   ApiPlacePhotoRoute: ApiPlacePhotoRoute,
   ApiPublicSiteRoute: ApiPublicSiteRoute,
   ApiPublicSiteDataRoute: ApiPublicSiteDataRoute,
-  ApiQueueWorkerRoute: ApiQueueWorkerRoute,
-  ApiTelegramRoute: ApiTelegramRouteWithChildren,
   LpSlugRoute: LpSlugRoute,
   RoomsSlugRoute: RoomsSlugRoute,
   TourSlugRoute: TourSlugRoute,
   BookIndexRoute: BookIndexRoute,
+  RoomsIndexRoute: RoomsIndexRoute,
   DotlovableOauthConsentRoute: DotlovableOauthConsentRoute,
   Char91DotmcpChar93InvokeToolToolRoute: Char91DotmcpChar93InvokeToolToolRoute,
   ApiBookingInvoiceIdRoute: ApiBookingInvoiceIdRouteWithChildren,
+  ApiCronBackfillTrainingEmbeddingsRoute:
+    ApiCronBackfillTrainingEmbeddingsRoute,
   ApiCronBookingFormFollowupRoute: ApiCronBookingFormFollowupRoute,
   ApiCronBookingStuckMonitorRoute: ApiCronBookingStuckMonitorRoute,
-  ApiCronEvolutionInboxPollRoute: ApiCronEvolutionInboxPollRoute,
   ApiCronExpireBookingsRoute: ApiCronExpireBookingsRoute,
+  ApiCronGuestRetentionRoute: ApiCronGuestRetentionRoute,
   ApiCronProcessWaQueueRoute: ApiCronProcessWaQueueRoute,
-  ApiCronRunArticleSchedulesRoute: ApiCronRunArticleSchedulesRoute,
-  ApiCronSyncExploreRoute: ApiCronSyncExploreRoute,
+  ApiCronRecoverMissingInvoicesRoute: ApiCronRecoverMissingInvoicesRoute,
+  ApiCronRecoverStaffBookingAlertsRoute: ApiCronRecoverStaffBookingAlertsRoute,
+  ApiCronReviewRequestsRoute: ApiCronReviewRequestsRoute,
   ApiCronWaQueueSafetyNetRoute: ApiCronWaQueueSafetyNetRoute,
   ApiCronWaSummaryRefreshRoute: ApiCronWaSummaryRefreshRoute,
   ApiPublicHealthCheckRoute: ApiPublicHealthCheckRoute,

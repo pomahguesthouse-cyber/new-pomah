@@ -1,3 +1,4 @@
+import { evaluateAutoApplyEligibility } from "@/services/payment-auto-apply";
 /**
  * Tool: get_payment_proof_result
  *
@@ -15,6 +16,7 @@
  * can fall back to a generic acknowledgement.
  */
 
+import { formatPaymentProofSummary } from "@/services/payment-proof-match";
 import { formatRupiahOcr } from "@/services/payment-proof.service";
 import type { ToolContext, ToolHandler } from "@/tools/types";
 
@@ -31,15 +33,36 @@ interface OcrShape {
 }
 
 interface MatchShape {
-  status:         string;
-  booking_code:   string | null;
-  booking_amount: number | null;
-  amount_diff:    number | null;
+  status:            string;
+  booking_code:      string | null;
+  booking_amount:    number | null;
+  expected_amount?:  number | null;
+  amount_diff:       number | null;
+  match_reason?:     string | null;
+  destination_ok?:   boolean | null;
+  summary?:          string | null;
+  received_amount?:  number | null;
+  dp_amount?:        number | null;
+  remaining_amount?: number | null;
+  transfer_fee_surplus?: number | null;
 }
 
-function shape(ocr: OcrShape, match: MatchShape) {
+function shape(ocr: OcrShape, match: MatchShape | null | undefined, autoApply?: unknown) {
+  const safe: MatchShape = match ?? {
+    status: "pending",
+    booking_code: null,
+    booking_amount: null,
+    amount_diff: null,
+  };
+  const summary = safe.summary || formatPaymentProofSummary(safe) || null;
+  const aa = autoApply && typeof autoApply === "object" ? (autoApply as Record<string, unknown>) : null;
   return {
     ok: true,
+    // Hasil pencatatan otomatis (deterministik, dari pipeline media). Hanya
+    // status/nominal — tanpa data rekening.
+    auto_apply: aa
+      ? { status: aa.status ?? null, payment_status: aa.paymentStatus ?? null, paid_after: aa.paidAfter ?? null, total: aa.total ?? null }
+      : null,
     ocr: {
       nominal:           ocr.nominal,
       nominal_tampil:    formatRupiahOcr(ocr.nominal),
@@ -54,12 +77,18 @@ function shape(ocr: OcrShape, match: MatchShape) {
       nomor_referensi:   ocr.nomor_referensi,
     },
     match: {
-      status:                match.status,
-      booking_code:          match.booking_code,
-      booking_amount:        match.booking_amount,
-      booking_amount_tampil: formatRupiahOcr(match.booking_amount),
-      amount_diff:           match.amount_diff,
-      amount_diff_tampil:    match.amount_diff != null ? formatRupiahOcr(match.amount_diff) : null,
+      status:                safe.status,
+      booking_code:          safe.booking_code,
+      booking_amount:        safe.booking_amount,
+      booking_amount_tampil: formatRupiahOcr(safe.booking_amount),
+      expected_amount:       safe.expected_amount ?? null,
+      expected_amount_tampil: safe.expected_amount != null ? formatRupiahOcr(safe.expected_amount) : null,
+      amount_diff:           safe.amount_diff,
+      amount_diff_tampil:    safe.amount_diff != null ? formatRupiahOcr(safe.amount_diff) : null,
+      match_reason:          safe.match_reason ?? null,
+      destination_ok:        safe.destination_ok ?? null,
+      transfer_fee_surplus:  safe.transfer_fee_surplus ?? null,
+      summary,
     },
   };
 }
@@ -101,9 +130,9 @@ export const getPaymentProofResult: ToolHandler = async (
     // OCR runs fire-and-forget in the production webhook, in PARALLEL with the
     // autoreply queue that eventually invokes this tool. If we read once and
     // the Vision LLM hasn't finished, we'd return "pending" and the agent would
-    // never reach match.status="matched" → invoice never marked LUNAS on this
-    // turn. So poll (bounded) until the OCR metadata lands. Budget stays under
-    // the 15s per-tool timeout in the executor.
+    // not be able to quote the match summary. Payment status is not changed
+    // here — staff confirms. Poll (bounded) until the OCR metadata lands.
+    // Budget stays under the 15s per-tool timeout in the executor.
     const POLL_DEADLINE_MS = 4_000;
     const POLL_INTERVAL_MS = 1_000;
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -115,8 +144,13 @@ export const getPaymentProofResult: ToolHandler = async (
       !!(
         (md as any).attachment_url ||
         (md as any).media_url ||
+        (md as any).storage_path ||
+        (md as any).meta_media_id ||
+        (md as any).payment_proof_candidate === true ||
         (md as any).attachment ||
-        (md as any).evolution_message ||
+        (md as any).media_type === "image" ||
+        ((md as any).media_type === "document" &&
+          /^(image\/|application\/pdf)/i.test(String((md as any).mime_type ?? ""))) ||
         (md as any).intent === "payment_proof" ||
         (md as any).pipeline === "payment_proof_ocr"
       );
@@ -138,12 +172,21 @@ export const getPaymentProofResult: ToolHandler = async (
       const withOcr = rows.find((m) => m.metadata && (m.metadata as any).ocr_result);
       if (withOcr) {
         const meta = withOcr.metadata as any;
-        return JSON.stringify(shape(meta.ocr_result, meta.ocr_match));
+        // Bukti layak catat-otomatis: tunggu hasil pencatatan (dalam budget
+        // polling) agar balasan tidak bertentangan dengan notifikasi status.
+        if (
+          !meta.payment_auto_apply &&
+          evaluateAutoApplyEligibility(meta.ocr_result, meta.ocr_match).eligible &&
+          Date.now() + POLL_INTERVAL_MS < deadline
+        ) {
+          await sleep(POLL_INTERVAL_MS);
+          continue;
+        }
+        return JSON.stringify(shape(meta.ocr_result, meta.ocr_match, meta.payment_auto_apply));
       }
 
-      // Detect a proof image still being OCR'd. Note: Evolution API sometimes
-      // delivers media without a public URL, so also trust the intent/pipeline
-      // tags the webhook writes for payment-proof images.
+      // Detect a proof image still being OCR'd. Meta sometimes stores only a
+      // media id, so also trust the intent/pipeline tags the webhook writes.
       const candidate = rows.find((m) => hasProofSignal(m.metadata));
       if (candidate) {
         sawProof = true;
@@ -164,16 +207,17 @@ export const getPaymentProofResult: ToolHandler = async (
 
     // OCR latar belakang webhook belum menghasilkan apa pun (tugas `waitUntil`
     // bisa mati sebelum selesai). Jalankan OCR SEKARANG, langsung di dalam tool,
-    // memakai record Evolution yang tersimpan di metadata pesan.
+    // memakai media Meta yang tersimpan di metadata pesan.
     if (proofRow) {
       const md = (proofRow.metadata ?? {}) as any;
       try {
-        const { fetchWaMediaDataUri } = await import("@/services/whatsapp.service");
+        const { fetchMetaMediaDataUri } = await import("@/services/whatsapp-meta.service");
         const { analyzePaymentProof } = await import("@/services/payment-proof.service");
 
         let imageSource: string | null = null;
-        if (md.evolution_message) {
-          imageSource = await fetchWaMediaDataUri("", md.evolution_message);
+        const mediaId = typeof md.meta_media_id === "string" ? md.meta_media_id.trim() : "";
+        if (mediaId) {
+          imageSource = await fetchMetaMediaDataUri(mediaId);
         }
         const publicUrl = md.attachment_url ?? md.media_url ?? md.attachment?.url ?? null;
         if (!imageSource && publicUrl && !/mmg\.whatsapp\.net/i.test(String(publicUrl))) {
@@ -202,7 +246,7 @@ export const getPaymentProofResult: ToolHandler = async (
       ok: false,
       status: sawProof ? "pending" : "no_proof",
       message: sawProof
-        ? "Bukti transfer terdeteksi tapi belum bisa dibaca otomatis. Minta tamu mengirim ulang bukti transfer atau teruskan ke admin."
+        ? "Bukti transfer sudah diterima dan sedang dicek. Ucapkan terima kasih dan kabari setelah terverifikasi. Jangan katakan bukti belum terdeteksi atau belum terbaca."
         : "Belum ada bukti transfer yang dikirim oleh tamu.",
     });
 

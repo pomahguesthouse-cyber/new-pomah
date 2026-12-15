@@ -48,7 +48,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       description:
         "Buat SATU booking (satu reference_code) yang bisa berisi SATU atau BEBERAPA kamar. " +
         "Mode tamu (WA): WAJIB nama+email+HP lengkap (untuk invoice & konfirmasi). " +
-        "Mode manajerial (staff entry via Telegram/manajer): cukup nama + minimal 1 tipe kamar + " +
+        "Mode manajerial (staff entry via WhatsApp manajer): cukup nama + minimal 1 tipe kamar + " +
         "check_in. Email/HP boleh kosong — staf isi belakangan via admin UI. " +
         "check_out boleh kosong (default 1 malam = check_in + 1 hari).\n\n" +
         "MULTI-KAMAR: pakai `rooms: [{room_type, quantity}, ...]`. Total akan dihitung " +
@@ -242,6 +242,15 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
               "Urutan hasil. 'recent' (default) = booking yang paling baru dibuat di atas — pakai untuk 'booking terakhir' / 'booking terbaru'. " +
               "'upcoming' = urut check-in dari yang paling dekat — pakai untuk 'jadwal check-in', 'siapa menginap besok'.",
           },
+          report_type: {
+            type: "string",
+            description: "Jenis laporan: today_checkin, tomorrow_checkout, unpaid, date_range, search, detail, dll.",
+          },
+          search: { type: "string", description: "Cari nama tamu, kode booking, atau nomor HP." },
+          reference_code: { type: "string", description: "Kode booking untuk detail." },
+          date_from: { type: "string", description: "Awal rentang tanggal YYYY-MM-DD." },
+          date_to: { type: "string", description: "Akhir rentang tanggal YYYY-MM-DD." },
+          offset: { type: "number", description: "Offset pagination. Default 0." },
         },
       },
     },
@@ -330,7 +339,9 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     type: "function",
     function: {
       name: "change_booking_room",
-      description: "Pindahkan booking ke kamar lain (ubah nomor kamar yang di-assign).",
+      description:
+        "Pindahkan booking ke kamar lain (ubah nomor kamar yang di-assign). Bila TIPE kamar berubah, " +
+        "tarif/total booking dan status pembayaran dihitung ulang; hasil menyebut total lama → baru, sudah dibayar, dan sisa.",
       parameters: {
         type: "object",
         properties: {
@@ -399,7 +410,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       name: "reply_to_guest",
       description:
         "Kirim pesan WhatsApp ke tamu yang sudah punya thread. Dipakai oleh Manager Agent " +
-        "saat manajer minta meneruskan balasan kustom ke tamu via Telegram. " +
+        "saat manajer minta meneruskan balasan kustom ke tamu via WhatsApp. " +
         "Refuse kalau tamu belum pernah inisiasi chat.",
       parameters: {
         type: "object",
@@ -645,7 +656,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       description:
         "MANAJER ONLY. Ubah tarif dasar (base_rate) dan/atau tarif extrabed " +
         "sebuah tipe kamar di tabel room_types. Panggil HANYA saat super admin / " +
-        "manajer secara eksplisit menginstruksikan perubahan harga via Telegram atau " +
+        "manajer secara eksplisit menginstruksikan perubahan harga via " +
         "WhatsApp (mis. 'ganti harga Deluxe jadi 350rb', 'naikin extrabed Single jadi 75000'). " +
         "JANGAN PERNAH panggil saat berbicara dengan tamu — tool akan menolak. " +
         "Konfirmasi nominal ke manajer SEBELUM memanggil bila terdapat ambiguitas (mis. 'naikin 50rb' " +
@@ -766,6 +777,34 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "get_occupancy_summary",
+      description: "Ringkasan okupansi harian: kamar terisi vs kosong, check-in/out, persen hunian. Default hari ini (WIB).",
+      parameters: {
+        type: "object",
+        properties: {
+          date: { type: "string", description: "Tanggal YYYY-MM-DD. Default hari ini." },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "send_brochure_to_guest",
+      description: "Kirim PDF brosur ke nomor WhatsApp tamu. Wajib konfirmasi (confirmed=true) sebelum dikirim.",
+      parameters: {
+        type: "object",
+        properties: {
+          guest_phone: { type: "string", description: "Nomor WhatsApp tamu." },
+          confirmed: { type: "boolean", description: "true setelah manajer membalas YA/KONFIRMASI." },
+        },
+        required: ["guest_phone"],
+      },
+    },
+  },
 ];
 
 /** Human-readable label shown in the admin inbox for each tool call. */
@@ -783,6 +822,8 @@ export const TOOL_LABELS: Record<string, string> = {
   update_payment_status:        "Finance - Update Status Pembayaran",
   cc_payment_proof_to_admin:    "Finance - CC Bukti Transfer ke Super Admin",
   get_bookings:                 "Manager - List Bookings",
+  get_occupancy_summary:        "Manager - Okupansi Harian",
+  send_brochure_to_guest:       "Manager - Kirim Brosur ke Tamu",
   update_booking_status:        "Manager - Update Booking Status",
   reschedule_booking:           "Manager - Reschedule Booking",
   delete_booking:               "Manager - Hapus / Batalkan Booking",
