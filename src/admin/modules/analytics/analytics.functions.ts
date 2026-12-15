@@ -1,9 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 export const getAnalytics = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ days: z.number().int().min(7).max(180).default(30) }).parse(d ?? { days: 30 }),
   )

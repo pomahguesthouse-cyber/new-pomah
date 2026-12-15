@@ -6,7 +6,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { processSopDocumentChunks } from "@/ai/rag.service";
 import type { AiClientConfig } from "@/ai/types";
 import { embedInline, updateRowTolerant } from "@/services/training-embedding";
@@ -63,7 +63,7 @@ async function getAiConfig(supabase: SupabaseClient): Promise<AiClientConfig | n
 
 /** List SOP documents, optionally filtered by doc_category and/or agent_key. */
 export const listSopDocuments = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -90,7 +90,7 @@ export const listSopDocuments = createServerFn({ method: "GET" })
  * stored in the bucket) or an external link with a description.
  */
 export const createSopDocument = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -140,7 +140,7 @@ export const createSopDocument = createServerFn({ method: "POST" })
  * For media files (brosur) this is the "rename" action shown in the UI.
  */
 export const renameSopDocument = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), name: z.string().min(1).max(300) }).parse(d),
   )
@@ -158,7 +158,7 @@ export const renameSopDocument = createServerFn({ method: "POST" })
  * Stored in the `content` column; does NOT trigger RAG processing.
  */
 export const updateMediaAltText = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), altText: z.string().max(500) }).parse(d),
   )
@@ -173,7 +173,7 @@ export const updateMediaAltText = createServerFn({ method: "POST" })
 
 /** Update the extracted text content the agents read. */
 export const updateSopDocumentContent = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), content: z.string().max(200000) }).parse(d),
   )
@@ -203,7 +203,7 @@ export const updateSopDocumentContent = createServerFn({ method: "POST" })
 
 /** Delete a SOP document — removes the stored file and the metadata row. */
 export const deleteSopDocument = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);
@@ -226,7 +226,7 @@ export const deleteSopDocument = createServerFn({ method: "POST" })
 
 /** List all folders from the media_folders table (ordered by creation). */
 export const listMediaFolders = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data } = await db(context.supabase)
       .from("media_folders")
@@ -241,7 +241,7 @@ export const listMediaFolders = createServerFn({ method: "GET" })
  * Returns the created folder id so the UI can switch to it.
  */
 export const createMediaFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({
       name: z.string().min(1).max(100),
@@ -263,7 +263,7 @@ export const createMediaFolder = createServerFn({ method: "POST" })
  * No cascade needed — sop_documents references by id, not name.
  */
 export const renameMediaFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), name: z.string().min(1).max(100) }).parse(d),
   )
@@ -285,7 +285,7 @@ export const renameMediaFolder = createServerFn({ method: "POST" })
  * subtree and break the recursive folder query.
  */
 export const moveMediaFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({
@@ -330,7 +330,7 @@ export const moveMediaFolder = createServerFn({ method: "POST" })
  * The FK on sop_documents.folder_id (ON DELETE SET NULL) unassigns files.
  */
 export const deleteMediaFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await db(context.supabase)
@@ -343,7 +343,7 @@ export const deleteMediaFolder = createServerFn({ method: "POST" })
 
 /** Move a sop_document to a folder by UUID (null = unassign). */
 export const moveDocToFolder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), folderId: z.string().uuid().nullable() }).parse(d),
   )
@@ -590,7 +590,7 @@ RENDAH — jadwal rutin:
 
 /** Seed default SOP documents per agent. Skips agents that already have a SOP. */
 export const seedDefaultSopDocuments = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const sb = db(context.supabase);
     const { data: prop } = await sb.from("properties").select("id").limit(1).maybeSingle();

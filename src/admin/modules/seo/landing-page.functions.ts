@@ -6,7 +6,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import type { Json } from "@/integrations/supabase/types";
 import { createClient } from "@supabase/supabase-js";
 import { mergeHomepageConfig } from "@/admin/modules/homepage/homepage.config";
@@ -435,7 +435,7 @@ export async function replacePageSections(client: SupabaseClient, pageId: string
 
 /** Load only the selected page's independent section and element rows. */
 export const getPageBuilderSections = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ pageId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => ({
     sections: (await loadPageSections(db(context.supabase), data.pageId)) ?? [],
@@ -443,7 +443,7 @@ export const getPageBuilderSections = createServerFn({ method: "GET" })
 
 /** Replace only the selected page's section tree. */
 export const savePageBuilderSections = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({
     pageId: z.string().uuid(),
     sections: z.union([z.array(z.record(z.string(), z.unknown())), z.record(z.string(), z.unknown())]).nullable(),
@@ -455,7 +455,7 @@ export const savePageBuilderSections = createServerFn({ method: "POST" })
 
 /** List all landing pages ordered by creation (newest first). */
 export const listSeoLandingPages = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async ({ context }) => {
     const { data, error } = await db(context.supabase)
       .from("seo_landing_pages")
@@ -472,7 +472,7 @@ export const listSeoLandingPages = createServerFn({ method: "GET" })
 
 /** Create a new landing page. */
 export const createSeoLandingPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => pageShape.parse(d))
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);
@@ -534,7 +534,7 @@ async function recordLandingSlugRename(client: SupabaseClient, oldSlug: string, 
 
 /** Update an existing landing page (partial update supported). */
 export const updateSeoLandingPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid() }).merge(pageShape.partial()).parse(d),
   )
@@ -568,7 +568,7 @@ export const updateSeoLandingPage = createServerFn({ method: "POST" })
 
 /** Toggle the published state of a landing page. */
 export const publishSeoLandingPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z.object({ id: z.string().uuid(), published: z.boolean() }).parse(d),
   )
@@ -595,7 +595,7 @@ export const publishSeoLandingPage = createServerFn({ method: "POST" })
 
 /** Delete a landing page permanently. */
 export const deleteSeoLandingPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { error } = await db(context.supabase)
@@ -608,7 +608,7 @@ export const deleteSeoLandingPage = createServerFn({ method: "POST" })
 
 /** Build a builder-block draft from an approved keyword brief. */
 export const generateLandingPageContent = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ briefId: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const { generateFromApprovedBrief } = await import("./landing-briefs.functions");
@@ -621,7 +621,7 @@ export const generateLandingPageContent = createServerFn({ method: "POST" })
 
 /** Staff-only draft. Unpublished pages stay off the public query. */
 export const previewSeoLandingPage = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ slug: z.string().min(1) }).parse(d))
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);
@@ -732,7 +732,7 @@ export const getSeoLandingPageBySlug = createServerFn({ method: "GET" })
 
 /** Duplicate a landing page — deep-clone semua konfigurasi, buat slug unik. */
 export const duplicateSeoLandingPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);
@@ -837,7 +837,7 @@ export const duplicateSeoLandingPage = createServerFn({ method: "POST" })
 
 /** Duplikasi halaman sistem (Home atau Booking) menghasilkan landing page baru. */
 export const duplicateSystemPageToLandingPage = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) => z.object({ type: z.enum(["home", "book"]) }).parse(d))
   .handler(async ({ data, context }) => {
     const sb = db(context.supabase);

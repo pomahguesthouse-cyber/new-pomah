@@ -6,12 +6,14 @@ import { AdminSidebar } from "@/admin/components/admin-sidebar";
 import { AdminTopbar } from "@/admin/components/admin-topbar";
 import { CALENDAR_DRAWER_BREAKPOINT } from "@/admin/lib/calendar-grid-layout";
 import { cn } from "@/lib/utils";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
 
 /** Routes that render full-screen, without the admin sidebar / topbar. */
 const BARE_ROUTES = ["/admin/pages", "/admin/ai-lab"];
 
 export function AdminShell({ children }: { children: ReactNode }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
+  const staffAccess = useStaffAccess().data;
   const bare = BARE_ROUTES.some((r) => path === r || path.startsWith(r + "/"));
 
   if (bare) {
@@ -31,7 +33,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
     >
       <AdminSidebar propertyName="Pomah Guesthouse" />
       <SidebarInset className="min-h-0 min-w-0 overflow-hidden bg-background">
-        <AdminTopbar fullName="Admin" email={null} />
+        <AdminTopbar fullName={staffAccess === "manager" ? "Manager" : "Admin"} email={null} />
         <main
           className={cn(
             "admin-shell-main flex min-h-0 min-w-0 flex-1 flex-col",

@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import {
   runTrainingEmbeddingBackfill,
@@ -10,7 +10,7 @@ import {
 export type { TrainingIndexSource };
 
 export const getTrainingIndexSummary = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     const sources = await summarizeTrainingIndex(supabaseAdmin);
     return { sources };
@@ -18,7 +18,7 @@ export const getTrainingIndexSummary = createServerFn({ method: "GET" })
 
 /** Satu batch yang sama dengan cron backfill embedding. */
 export const reindexTrainingEmbeddings = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .handler(async () => {
     const result = await runTrainingEmbeddingBackfill(supabaseAdmin);
     return {

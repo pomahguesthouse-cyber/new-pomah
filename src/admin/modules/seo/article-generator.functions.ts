@@ -21,7 +21,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFullStaff } from "@/admin/lib/role-guard";
 
 export const ARTICLE_CATEGORIES = [
   { value: "pariwisata", label: "Artikel Pariwisata" },
@@ -588,7 +588,7 @@ async function runEventExtraction(
 }
 
 export const generateArticleFromWebSearch = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFullStaff])
   .inputValidator((d) =>
     z
       .object({

@@ -54,6 +54,8 @@ import { toast } from "sonner";
 
 import { getBrandingSettings } from "@/admin/modules/settings/settings.functions";
 import { getGlobalAutoReply, setGlobalAutoReply } from "@/admin/modules/ai-lab/ai-lab.functions";
+import { isManagerAllowedPath } from "@/admin/lib/staff-access";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
 import { Switch } from "@/components/ui/switch";
 import {
   Sidebar,
@@ -310,6 +312,15 @@ export function AdminSidebar({ propertyName }: { propertyName?: string | null })
     mergeWithDefaults(readStored(), DEFAULT_GROUPS),
   );
 
+  // Manager hanya melihat menu yang boleh dibukanya.
+  const { data: staffAccess } = useStaffAccess();
+  const managerOnly = staffAccess === "manager";
+  const visibleGroups = managerOnly
+    ? groups
+        .map((group) => ({ ...group, items: group.items.filter((item) => isManagerAllowedPath(item.to)) }))
+        .filter((group) => group.items.length > 0)
+    : groups;
+
   useEffect(() => {
     setGroups((previous) => {
       const merged = mergeWithDefaults(toPersisted(previous), DEFAULT_GROUPS);
@@ -409,7 +420,7 @@ export function AdminSidebar({ propertyName }: { propertyName?: string | null })
       <SidebarContent>
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           <SortableContext items={allIds} strategy={verticalListSortingStrategy}>
-            {groups.map((group) => (
+            {visibleGroups.map((group) => (
               <SidebarGroup key={group.label}>
                 <SidebarGroupLabel className="font-mono text-[10px] uppercase tracking-[0.18em]">
                   {group.label}
@@ -434,7 +445,7 @@ export function AdminSidebar({ propertyName }: { propertyName?: string | null })
       </SidebarContent>
 
       <SidebarFooter>
-        <AutoReplyToggle collapsed={collapsed} />
+        {!managerOnly && <AutoReplyToggle collapsed={collapsed} />}
       </SidebarFooter>
     </Sidebar>
   );
