@@ -82,7 +82,9 @@ export const FAQ_BLOCK_RE =
 export const COMPLAINT_SIGNAL_RE =
   /\b(rusak|patah|mati|lemot|lambat|putus|bocor|kotor|bau|berisik|bising|tidak bisa|ga bisa|gak bisa|nggak bisa|gabisa|g bisa|gbs|error|eror|bermasalah|komplain|keluhan|kecewa|baret|lecet|hilang|kemalingan|denda)\b/i;
 
-const KEY_RETURN_ACTION = String.raw`(?:taruh|taro|taroh|ditaruh|naruh|simpan|tinggal|di\s*tinggal|balikin|kembalikan|dikembalikan|serahkan|kasih|titip|dimana|di\s+mana|dmn|kemana|ke\s+mana|gimana|bagaimana|where|how|leave|put|return|hand\s+in|drop\s+off)`;
+// Kata tanya umum (dimana/gimana/where) sengaja tidak ada di sini: "kuncinya di mana?"
+// biasanya ditanyakan tamu yang baru tiba, bukan yang mau pulang.
+const KEY_RETURN_ACTION = String.raw`(?:taruh|taro|taroh|ditaruh|naruh|simpan|tinggal|di\s*tinggal|balikin|kembalikan|dikembalikan|serahkan|kasih|titip|leave|put|return|hand\s+in|drop\s+off)`;
 const KEY_CHECKOUT_CONTEXT = String.raw`(?:(?:check|ceck|cek)\s*[- ]?\s*out|checkout|co|keluar|pulang)`;
 
 /** Topik penarikan/pengembalian kunci; kata "terkunci" dan "dikunci" tidak cocok. */
@@ -92,7 +94,7 @@ export const KEY_RETURN_RE = new RegExp(
 );
 
 const CHECKIN_KEY_CONTEXT_RE =
-  /\b(?:(?:check|ceck|cek)\s*[- ]?\s*in|checkin|cekin|datang\s+(?:malam|pagi)|tiba\s+(?:malam|pagi)|baru\s+(?:datang|tiba|sampai))\b/i;
+  /\b(?:(?:check|ceck|cek)\s*[- ]?\s*in|checkin|cekin|datang\s+(?:malam|pagi)|tiba\s+(?:malam|pagi)|baru\s+(?:datang|tiba|sampai)|ambil|diambil|ngambil|mengambil|dapet(?:in)?|dapatkan|minta|pick\s*up|collect|get)\b/i;
 const KEY_RETURN_MULTI_INTENT_RE =
   /\b(?:late\s*(?:check|ceck|cek)\s*[- ]?\s*out|perpanjang|extend|tambah\s+malam|harga|tarif|rate|kamar\s+kosong|ada\s+kamar|booking|reservasi)\b/i;
 

@@ -629,11 +629,12 @@ export const updateBookingFull = createServerFn({ method: "POST" })
 
     // Manager hanya boleh mencatat pembayaran: tanggal, tamu, kamar, dan harga dikunci.
     const managerOnly = context.staffAccess === "manager";
+    let managerStoredTotal: number | null = null;
     if (managerOnly) {
       const { data: current } = await db(context.supabase)
         .from("bookings")
         .select(
-          "check_in, check_out, adults, children, status, source, booking_rooms(room_id, nightly_rate, extra_bed_count, extra_bed_rate)",
+          "check_in, check_out, adults, children, status, source, total_amount, booking_rooms(room_id, nightly_rate, extra_bed_count, extra_bed_rate)",
         )
         .eq("id", data.id)
         .maybeSingle();
@@ -671,6 +672,19 @@ export const updateBookingFull = createServerFn({ method: "POST" })
         },
       );
       if (violation) throw new Error(violation);
+      // Formulir mengirim tarif tipe kamar saat ini, bukan yang tersimpan.
+      // Untuk manager, kamar/harga/extra bed dan total selalu dari database.
+      data = {
+        ...data,
+        rooms: currentRooms.map((r) => ({
+          room_id: String(r.room_id),
+          nightly_rate: Number(r.nightly_rate ?? 0),
+          extra_bed_count: Number(r.extra_bed_count ?? 0),
+          extra_bed_rate: Number(r.extra_bed_rate ?? 0),
+        })),
+      };
+      const storedTotal = Number(row.total_amount);
+      managerStoredTotal = Number.isFinite(storedTotal) ? storedTotal : null;
     }
 
     const nights =
@@ -696,7 +710,7 @@ export const updateBookingFull = createServerFn({ method: "POST" })
     // Total hanya berubah bila harga kamar diedit; status mengikuti kumulatif.
     const { resolveEditedPaymentTotals } = await import("@/services/payment-totals");
     const totals = resolveEditedPaymentTotals({
-      computedTotal: total_amount,
+      computedTotal: managerStoredTotal ?? total_amount,
       status: data.payment_status,
       paidAmount: data.paid_amount,
     });

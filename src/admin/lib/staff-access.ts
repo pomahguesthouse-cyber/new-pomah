@@ -56,18 +56,14 @@ export type BookingEditSnapshot = {
   rooms: BookingEditRoom[];
 };
 
-function roomKey(room: BookingEditRoom): string {
-  return [
-    room.room_id,
-    Number(room.nightly_rate ?? 0),
-    Number(room.extra_bed_count ?? 0),
-    Number(room.extra_bed_rate ?? 0),
-  ].join("|");
-}
-
 /**
  * Manager hanya boleh mengubah pembayaran (dan pending → confirmed saat
  * pembayaran dicatat). Mengembalikan alasan penolakan, atau null bila aman.
+ *
+ * Kamar dibandingkan per kamar fisik saja. Harga dan extra bed dari formulir
+ * tidak dibandingkan: formulir mengisi ulang tarif tipe kamar saat ini, yang
+ * sering berbeda dari yang tersimpan, dan server selalu memakai nilai
+ * tersimpan untuk manager (lihat `updateBookingFull`).
  */
 export function findManagerEditViolation(
   before: BookingEditSnapshot,
@@ -85,10 +81,10 @@ export function findManagerEditViolation(
   if (before.status !== after.status && !(before.status === "pending" && after.status === "confirmed")) {
     return "Manager hanya dapat mengonfirmasi booking yang masih pending.";
   }
-  const beforeRooms = before.rooms.map(roomKey).sort();
-  const afterRooms = after.rooms.map(roomKey).sort();
+  const beforeRooms = before.rooms.map((room) => room.room_id).sort();
+  const afterRooms = after.rooms.map((room) => room.room_id).sort();
   if (beforeRooms.length !== afterRooms.length || beforeRooms.some((key, i) => key !== afterRooms[i])) {
-    return "Manager tidak dapat mengubah kamar atau harga booking.";
+    return "Manager tidak dapat mengubah kamar booking.";
   }
   return null;
 }

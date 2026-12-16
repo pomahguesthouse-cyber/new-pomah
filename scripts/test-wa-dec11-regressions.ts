@@ -293,4 +293,12 @@ assert.match(service, /isRoomServiceMessage\(lastMessage\) \|\| bookingActive/);
 assert.match(service, /activeBookingContext = \[activeBookingContext, roomServicePlan.instructions\]/);
 assert.match(service, /if \(roomServicePlan\) finalReply = roomServicePlan.reply/);
 assert.match(service, /lastMessage\.length <= 220 && !isCheckoutKeyTopic\(lastMessage\)/);
+// Tamu yang baru tiba menanyakan tempat mengambil kunci: bukan instruksi check-out.
+for (const mode of ["early", "late"] as const) {
+  for (const message of ["ambil kuncinya di mana kak?", "ambil kunci dimana kak?", "kuncinya di mana ya?", "kuncinya dimana kak", "where do I get the key?"]) {
+    assert.equal(isCheckoutKeyTopic(message), false, `${mode}: ${message}`);
+    assert.equal(isKeyReturnQuestion(message), false, `${mode}: ${message}`);
+    assert.notEqual(buildPropertyFaqReply({ message, mode, property: {} })?.intent, "faq_key_return", `${mode}: ${message}`);
+  }
+}
 process.stdout.write("✓ Regresi 11–12 Desember: bug 1–5, kunci check-out, layanan booking Yola, dan push staf tiruan lulus\n");

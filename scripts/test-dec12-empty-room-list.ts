@@ -32,6 +32,7 @@ import {
   parseAutoPauseMinutes,
   resolveStaffSilenceMs,
   shouldSuppressGuestSendForStaffPause,
+  effectivePauseForTurn,
   staffSilenceMsFromMinutes,
   staffSilenceUntil,
   STAFF_REPLY_SILENCE_MS,
@@ -187,4 +188,25 @@ assert.equal(
   "staf yang sudah berbicara di tengah giliran membungkam juga kalimat handoff",
 );
 
+// Konfirmasi booking yang dilewatkan dari jeda staf tidak dibatalkan jeda yang sama.
+assert.equal(effectivePauseForTurn(held, null), held, "tanpa bypass, jeda tetap berlaku");
+assert.equal(effectivePauseForTurn(held, held), null, "jeda staf yang sudah dilewati tidak menahan lagi");
+const staffSendPause = new Date(Date.parse(held!) + 20_000).toISOString();
+assert.equal(effectivePauseForTurn(staffSendPause, held), null, "selisih jam kirim inbox masih jeda yang sama");
+assert.equal(
+  shouldSuppressGuestSendForStaffPause({ aiPausedUntil: effectivePauseForTurn(staffSendPause, held), now: guestAt }),
+  false,
+  "balasan konfirmasi booking tetap terkirim",
+);
+const handoffPause = new Date(Date.parse(held!) + 5 * 60 * 60 * 1000).toISOString();
+assert.equal(effectivePauseForTurn(handoffPause, held), handoffPause, "jeda serah-terima admin tetap berlaku");
+assert.equal(
+  shouldSuppressGuestSendForStaffPause({
+    aiPausedUntil: effectivePauseForTurn(held, held),
+    now: guestAt,
+    staffSpokeDuringTurn: true,
+  }),
+  true,
+  "staf yang menulis di tengah giliran tetap membatalkan",
+);
 console.log("✓ thread 11 Des: daftar kamar kosong dan jeda staf 09:50");

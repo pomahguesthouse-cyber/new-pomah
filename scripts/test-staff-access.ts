@@ -60,10 +60,19 @@ assert.match(
 assert.match(findManagerEditViolation(base, { ...base, check_out: "2026-12-23" }) ?? "", /tanggal/);
 assert.match(findManagerEditViolation(base, { ...base, adults: 3 }) ?? "", /jumlah tamu/);
 assert.match(findManagerEditViolation(base, { ...base, source: "walk_in" }) ?? "", /sumber/);
-assert.match(
-  findManagerEditViolation(base, { ...base, rooms: [{ ...base.rooms[0], nightly_rate: 100000 }] }) ?? "",
-  /harga/,
+// Formulir mengisi ulang tarif tipe kamar saat ini; server memakai nilai tersimpan,
+// jadi selisih harga/extra bed di payload tidak boleh menggagalkan catat pembayaran.
+assert.equal(
+  findManagerEditViolation(base, { ...base, rooms: [{ ...base.rooms[0]!, extra_bed_rate: 75000 }] }),
+  null,
 );
+assert.equal(
+  findManagerEditViolation(base, { ...base, rooms: [{ ...base.rooms[0]!, nightly_rate: 100000 }] }),
+  null,
+);
+const bookingsSource = readFileSync(new URL("../src/admin/functions/bookings.functions.ts", import.meta.url), "utf8");
+assert.match(bookingsSource, /rooms: currentRooms\.map/, "manager: kamar & harga diambil dari database");
+assert.match(bookingsSource, /computedTotal: managerStoredTotal \?\? total_amount/, "manager: total dari database");
 assert.match(
   findManagerEditViolation(base, { ...base, rooms: [{ ...base.rooms[0], room_id: "r2" }] }) ?? "",
   /kamar/,

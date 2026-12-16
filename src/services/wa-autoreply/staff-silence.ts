@@ -71,6 +71,29 @@ export function shouldSuppressGuestSendForStaffPause(input: {
   return Number.isFinite(until) && until > (input.now ?? Date.now());
 }
 
+/** Selisih wajar antara jam kirim pesan staf dan jam jeda ditulis ke thread. */
+const BYPASS_TOLERANCE_MS = 5 * 60_000;
+
+/**
+ * Jeda thread yang masih berlaku untuk giliran ini.
+ *
+ * Konfirmasi booking yang sengaja dilewatkan dari jeda staf (`bypassUntil` =
+ * akhir jeda staf saat giliran mulai) tidak boleh dibatalkan oleh jeda yang
+ * sama di pagar berikutnya. Jeda yang lebih panjang dari itu (serah-terima ke
+ * admin) tetap berlaku.
+ */
+export function effectivePauseForTurn(
+  aiPausedUntil: string | null | undefined,
+  bypassUntil: string | null | undefined,
+): string | null {
+  const pause = aiPausedUntil ?? null;
+  if (!pause || !bypassUntil) return pause;
+  const pauseAt = Date.parse(pause);
+  const bypassAt = Date.parse(bypassUntil);
+  if (!Number.isFinite(pauseAt) || !Number.isFinite(bypassAt)) return pause;
+  return pauseAt <= bypassAt + BYPASS_TOLERANCE_MS ? null : pause;
+}
+
 export type SilenceMessage = {
   direction?: string | null;
   sent_at?: string | null;

@@ -60,6 +60,7 @@ import {
   latestAiResumeAt,
   resolveStaffSilenceMs,
   shouldSuppressGuestSendForStaffPause,
+  effectivePauseForTurn,
   staffSilenceUntil,
   type SilenceMessage,
 } from "@/services/wa-autoreply/staff-silence";
@@ -979,6 +980,8 @@ export async function executeAutoreplyForPhone(
   }
 
   const isManager = mode === "admin";
+  // Akhir jeda staf yang sengaja dilewati giliran ini (konfirmasi booking).
+  let staffSilenceBypassUntil: string | null = null;
   if (!isManager && c.thread_id) {
     try {
       // Jendela diam mengikuti setelan AI Lab (bukan konstanta 1 jam). Ambil
@@ -1032,6 +1035,7 @@ export async function executeAutoreplyForPhone(
             const body = String((lastIn as { body?: string } | null)?.body ?? "");
             if (isBookingConfirmationMessage(body)) {
               bypassStaffSilence = true;
+              staffSilenceBypassUntil = silenceUntil;
               console.info(
                 `[Autoreply] Staff silence bypass — CONFIRMING_BOOKING confirmation for ${phone.slice(-6)}`,
               );
@@ -1180,7 +1184,10 @@ export async function executeAutoreplyForPhone(
         threadId: c.thread_id,
         phone,
       });
-      return shouldSuppressBotSend(snap);
+      return shouldSuppressBotSend({
+        ...snap,
+        aiPausedUntil: effectivePauseForTurn(snap.aiPausedUntil, staffSilenceBypassUntil),
+      });
     } catch (e) {
       console.warn("[Autoreply] handover re-check failed (non-fatal):", e);
       return false;
@@ -1402,7 +1409,7 @@ export async function executeAutoreplyForPhone(
       }
       const handoffActive = shouldSkipForHumanHandoff({
         handoffFlag,
-        aiPausedUntil,
+        aiPausedUntil: effectivePauseForTurn(aiPausedUntil, staffSilenceBypassUntil),
         hasOpenTicket,
         aiAuto,
       });
@@ -3823,7 +3830,7 @@ export async function executeAutoreplyForPhone(
       });
       if (
         shouldSuppressGuestSendForStaffPause({
-          aiPausedUntil: pausedUntil,
+          aiPausedUntil: effectivePauseForTurn(pausedUntil, staffSilenceBypassUntil),
           handoffSentenceThisTurn: adminHandoffDone,
           staffSpokeDuringTurn,
         })
