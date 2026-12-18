@@ -57,34 +57,35 @@ export type BookingEditSnapshot = {
 };
 
 /**
- * Manager hanya boleh mengubah pembayaran (dan pending → confirmed saat
- * pembayaran dicatat). Mengembalikan alasan penolakan, atau null bila aman.
- *
- * Kamar dibandingkan per kamar fisik saja. Harga dan extra bed dari formulir
- * tidak dibandingkan: formulir mengisi ulang tarif tipe kamar saat ini, yang
- * sering berbeda dari yang tersimpan, dan server selalu memakai nilai
- * tersimpan untuk manager (lihat `updateBookingFull`).
+ * Manager boleh mengubah tamu, tanggal, kamar, dan pembayaran melalui workflow.
+ * Harga dari formulir tidak dipercaya; sumber dan transisi status tetap dibatasi.
  */
 export function findManagerEditViolation(
   before: BookingEditSnapshot,
   after: BookingEditSnapshot,
 ): string | null {
-  if (before.check_in !== after.check_in || before.check_out !== after.check_out) {
-    return "Manager tidak dapat mengubah tanggal menginap.";
-  }
-  if (Number(before.adults) !== Number(after.adults) || Number(before.children) !== Number(after.children)) {
-    return "Manager tidak dapat mengubah jumlah tamu.";
-  }
   if (before.source !== after.source) {
     return "Manager tidak dapat mengubah sumber booking.";
   }
   if (before.status !== after.status && !(before.status === "pending" && after.status === "confirmed")) {
     return "Manager hanya dapat mengonfirmasi booking yang masih pending.";
   }
-  const beforeRooms = before.rooms.map((room) => room.room_id).sort();
-  const afterRooms = after.rooms.map((room) => room.room_id).sort();
-  if (beforeRooms.length !== afterRooms.length || beforeRooms.some((key, i) => key !== afterRooms[i])) {
-    return "Manager tidak dapat mengubah kamar booking.";
-  }
   return null;
+}
+
+/** Tarif lama dipertahankan, kamar baru memakai tarif katalog tanpa extra bed baru. */
+export function resolveManagerEditRooms(
+  requested: readonly BookingEditRoom[],
+  stored: readonly BookingEditRoom[],
+  catalog: readonly BookingEditRoom[],
+): BookingEditRoom[] {
+  if (requested.length === 0 || new Set(requested.map((room) => room.room_id)).size !== requested.length) {
+    throw new Error("Pilih kamar yang valid tanpa duplikasi.");
+  }
+  return requested.map((room) => {
+    const trusted = stored.find((item) => item.room_id === room.room_id)
+      ?? catalog.find((item) => item.room_id === room.room_id);
+    if (!trusted) throw new Error("Kamar tidak ditemukan.");
+    return { ...trusted };
+  });
 }

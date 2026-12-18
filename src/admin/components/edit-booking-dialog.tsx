@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 
 import { listRooms, updateBookingFull } from "@/admin/functions/bookings.functions";
+import { useStaffAccess } from "@/admin/lib/use-staff-access";
+import { resolveManagerEditRooms } from "@/admin/lib/staff-access";
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/ui/button";
@@ -213,6 +215,7 @@ type Props = {
 };
 
 export function EditBookingDialog({ open, booking, onClose }: Props) {
+  const managerOnly = useStaffAccess().data === "manager";
   const fnUpdate = useServerFn(updateBookingFull);
   const fnRooms = useServerFn(listRooms);
   const qc = useQueryClient();
@@ -364,7 +367,7 @@ export function EditBookingDialog({ open, booking, onClose }: Props) {
     }
     return errs;
   }, [roomsByType, extraBedByType, roomCountByType]);
-  const hasExtraBedError = Object.keys(extraBedErrors).length > 0;
+  const hasExtraBedError = !managerOnly && Object.keys(extraBedErrors).length > 0;
 
   const effectiveRooms = React.useMemo<SelectedRoom[]>(() => {
     const base: { room_id: string; nightly_rate: number; typeId: string; extraBedRate: number }[] = [];
@@ -398,7 +401,7 @@ export function EditBookingDialog({ open, booking, onClose }: Props) {
     }
 
     const seenType = new Set<string>();
-    return base.map((row) => {
+    const calculated = base.map((row) => {
       const first = !seenType.has(row.typeId);
       seenType.add(row.typeId);
       return {
@@ -408,10 +411,18 @@ export function EditBookingDialog({ open, booking, onClose }: Props) {
         extra_bed_rate: row.extraBedRate,
       };
     });
-  }, [allotmentMode, selectedRooms, roomsByType, autoCounts, extraBedByType, displayRooms]);
+    if (!managerOnly || calculated.length === 0) return calculated;
+    const stored = (booking?.booking_rooms ?? []).map((br) => ({
+      room_id: getBookingRoomToken(br) ?? "", nightly_rate: Number(br.nightly_rate ?? 0),
+      extra_bed_count: Number(br.extra_bed_count ?? 0), extra_bed_rate: Number(br.extra_bed_rate ?? 0),
+    }));
+    const catalog = base.map((row) => ({ room_id: row.room_id, nightly_rate: row.nightly_rate,
+      extra_bed_count: 0, extra_bed_rate: row.extraBedRate }));
+    return resolveManagerEditRooms(calculated, stored, catalog);
+  }, [allotmentMode, selectedRooms, roomsByType, autoCounts, extraBedByType, displayRooms, managerOnly, booking]);
 
   const invalidSelectedCount = Math.max(0, selectedRooms.length - effectiveRooms.length);
-  const baseTotal = effectiveRooms.reduce(
+  const computedTotal = effectiveRooms.reduce(
     (s, r) =>
       s +
       r.nightly_rate * Math.max(nights, 1) +
@@ -419,6 +430,10 @@ export function EditBookingDialog({ open, booking, onClose }: Props) {
     0,
   );
 
+  const sameStay = booking && checkIn === booking.check_in && checkOut === booking.check_out
+    && effectiveRooms.length === (booking.booking_rooms ?? []).length
+    && effectiveRooms.every((r) => (booking.booking_rooms ?? []).some((br) => getBookingRoomToken(br) === r.room_id));
+  const baseTotal = managerOnly && sameStay ? Number(booking.total_amount ?? computedTotal) : computedTotal;
   const total = baseTotal;
   const outstanding = Math.max(0, total - paidAmount);
 
@@ -458,7 +473,7 @@ export function EditBookingDialog({ open, booking, onClose }: Props) {
       if (!booking || !booking.guests) throw new Error("Booking tidak valid");
       if (effectiveRooms.length === 0) throw new Error("Pilih minimal 1 kamar fisik yang valid");
       const firstEbErr = Object.values(extraBedErrors)[0];
-      if (firstEbErr) throw new Error(firstEbErr);
+      if (firstEbErr && !managerOnly) throw new Error(firstEbErr);
       return fnUpdate({
         data: {
           id: booking.id,
@@ -661,7 +676,7 @@ export function EditBookingDialog({ open, booking, onClose }: Props) {
                             </p>
                           </div>
                           <div className="flex items-center gap-2">
-                            <Button type="button" variant="outline" size="icon" className="h-7 w-7" disabled={(extraBedByType[group.typeId] ?? 0) <= 0} onClick={() => setExtraBed(group.typeId, (extraBedByType[group.typeId] ?? 0) - 1)}>
+                            <Button type="button" variant="outline" size="icon" className="h-7 w-7" disabled={managerOnly || (extraBedByType[group.typeId] ?? 0) <= 0} onClick={() => setExtraBed(group.typeId, (extraBedByType[group.typeId] ?? 0) - 1)}>
                               <Minus className="h-3.5 w-3.5" />
                             </Button>
                             <span className="w-6 text-center font-mono text-sm font-semibold tabular-nums">{extraBedByType[group.typeId] ?? 0}</span>
@@ -670,7 +685,7 @@ export function EditBookingDialog({ open, booking, onClose }: Props) {
                               variant="outline"
                               size="icon"
                               className="h-7 w-7"
-                              disabled={(extraBedByType[group.typeId] ?? 0) >= group.extraBedCapacityPerRoom * (roomCountByType[group.typeId] ?? 0)}
+                              disabled={managerOnly || (extraBedByType[group.typeId] ?? 0) >= group.extraBedCapacityPerRoom * (roomCountByType[group.typeId] ?? 0)}
                               onClick={() => setExtraBed(group.typeId, (extraBedByType[group.typeId] ?? 0) + 1)}
                             >
                               <Plus className="h-3.5 w-3.5" />
@@ -678,13 +693,14 @@ export function EditBookingDialog({ open, booking, onClose }: Props) {
                           </div>
                         </div>
                       )}
-                      {extraBedErrors[group.typeId] && (
+                      {!managerOnly && extraBedErrors[group.typeId] && (
                         <p className="border-t border-destructive/30 bg-destructive/5 px-3 py-1.5 text-[11px] font-medium text-destructive">{extraBedErrors[group.typeId]}</p>
                       )}
                     </div>
                   );
                 })}
               </div>
+              {managerOnly && <p className="mt-2 text-xs text-muted-foreground">Jumlah tamu, tanggal, dan kamar dapat diubah. Tarif kamar lama tetap; kamar baru memakai tarif tersimpan tanpa extra bed baru. Total menyesuaikan tanggal dan kamar.</p>}
               <p className="mt-2 font-mono text-[11px] text-muted-foreground">
                 Total: <span className="text-foreground">{formatIDR(total)}</span> · {effectiveRooms.length} kamar × {Math.max(nights, 1)} malam
               </p>
@@ -699,7 +715,7 @@ export function EditBookingDialog({ open, booking, onClose }: Props) {
                   </Select>
                 </Field>
                 <Field label="Sumber">
-                  <Select value={source} onValueChange={(v) => setSource(v as typeof source)}>
+                  <Select disabled={managerOnly} value={source} onValueChange={(v) => setSource(v as typeof source)}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>{SOURCES.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
                   </Select>

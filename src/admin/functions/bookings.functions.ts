@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireFullStaff, requireStaff } from "@/admin/lib/role-guard";
-import { findManagerEditViolation } from "@/admin/lib/staff-access";
+import { findManagerEditViolation, resolveManagerEditRooms } from "@/admin/lib/staff-access";
 import { readStaffPropertyProfile } from "@/admin/lib/staff-property";
 import { generateAndSendInvoiceNotification } from "@/services/invoice-notification.service";
 import { awaitInvoiceNotification } from "@/services/invoice-dispatch";
@@ -627,7 +627,7 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       .eq("id", data.id)
       .maybeSingle();
 
-    // Manager hanya boleh mencatat pembayaran: tanggal, tamu, kamar, dan harga dikunci.
+    // Manager mengedit data operasional; tarif tetap berasal dari data tepercaya.
     const managerOnly = context.staffAccess === "manager";
     let managerStoredTotal: number | null = null;
     if (managerOnly) {
@@ -672,19 +672,25 @@ export const updateBookingFull = createServerFn({ method: "POST" })
         },
       );
       if (violation) throw new Error(violation);
-      // Formulir mengirim tarif tipe kamar saat ini, bukan yang tersimpan.
-      // Untuk manager, kamar/harga/extra bed dan total selalu dari database.
-      data = {
-        ...data,
-        rooms: currentRooms.map((r) => ({
-          room_id: String(r.room_id),
-          nightly_rate: Number(r.nightly_rate ?? 0),
-          extra_bed_count: Number(r.extra_bed_count ?? 0),
-          extra_bed_rate: Number(r.extra_bed_rate ?? 0),
-        })),
-      };
+      const { data: catalogRows, error: catalogError } = await context.supabase
+        .from("rooms").select("id, room_types(base_rate, extrabed_rate)");
+      if (catalogError) throw catalogError;
+      const storedRooms = currentRooms.map((r) => ({
+        room_id: String(r.room_id), nightly_rate: Number(r.nightly_rate ?? 0),
+        extra_bed_count: Number(r.extra_bed_count ?? 0), extra_bed_rate: Number(r.extra_bed_rate ?? 0),
+      }));
+      const catalog = (catalogRows ?? []).map((r) => {
+        const rt = Array.isArray(r.room_types) ? r.room_types[0] : r.room_types;
+        return { room_id: r.id, nightly_rate: Number(rt?.base_rate ?? 0),
+          extra_bed_count: 0, extra_bed_rate: Number(rt?.extrabed_rate ?? 0) };
+      });
+      data = { ...data, rooms: resolveManagerEditRooms(data.rooms, storedRooms, catalog) };
+      const sameRooms = data.rooms.length === storedRooms.length
+        && data.rooms.every((r) => storedRooms.some((stored) => stored.room_id === r.room_id));
       const storedTotal = Number(row.total_amount);
-      managerStoredTotal = Number.isFinite(storedTotal) ? storedTotal : null;
+      if (sameRooms && data.check_in === row.check_in && data.check_out === row.check_out && Number.isFinite(storedTotal)) {
+        managerStoredTotal = storedTotal;
+      }
     }
 
     const nights =
@@ -788,14 +794,19 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       excludeBookingId: data.id,
     });
 
-    const patch = managerOnly ? {
-      guest_id: resolvedGuest.id,
-      status: data.status,
-      payment_status: data.payment_status,
-      paid_amount: final_paid_amount,
-      special_requests: data.special_requests ?? null,
-      internal_notes: data.internal_notes ?? null,
-    } : {
+    if (managerOnly) {
+      // RPC menyimpan atomik dan memeriksa ulang role, tarif, kapasitas, dan bentrok.
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data: saved, error: saveError } = await supabaseAdmin.rpc("manager_edit_booking", {
+        p_actor: context.userId,
+        p_edit: { ...data, guest_id: resolvedGuest.id },
+      });
+      if (saveError) throw saveError;
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("Gagal menyimpan booking.");
+      total_amount = Number(saved["total"]);
+      data = { ...data, payment_status: String(saved["status"]) as typeof data.payment_status };
+    } else {
+    const patch = {
       guest_id: resolvedGuest.id,
       check_in: data.check_in,
       check_out: data.check_out,
@@ -816,8 +827,7 @@ export const updateBookingFull = createServerFn({ method: "POST" })
       .eq("id", data.id);
     if (bErr) throw bErr;
 
-    // Replace the room set wholesale (dilewati untuk manager: kamar tidak berubah).
-    if (!managerOnly) {
+    // Admin/staff mempertahankan alur penggantian kamar yang ada.
     const { error: delErr } = await context.supabase
       .from("booking_rooms")
       .delete()

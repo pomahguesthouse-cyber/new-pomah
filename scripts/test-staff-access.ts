@@ -9,6 +9,7 @@ import {
   findManagerEditViolation,
   isManagerAllowedPath,
   resolveStaffAccess,
+  resolveManagerEditRooms,
   type BookingEditSnapshot,
 } from "../src/admin/lib/staff-access";
 
@@ -57,8 +58,8 @@ assert.match(
   findManagerEditViolation({ ...base, status: "confirmed" }, { ...base, status: "checked_out" }) ?? "",
   /pending/,
 );
-assert.match(findManagerEditViolation(base, { ...base, check_out: "2026-12-23" }) ?? "", /tanggal/);
-assert.match(findManagerEditViolation(base, { ...base, adults: 3 }) ?? "", /jumlah tamu/);
+assert.equal(findManagerEditViolation(base, { ...base, check_out: "2026-12-23" }), null);
+assert.equal(findManagerEditViolation(base, { ...base, adults: 3, children: 1 }), null);
 assert.match(findManagerEditViolation(base, { ...base, source: "walk_in" }) ?? "", /sumber/);
 // Formulir mengisi ulang tarif tipe kamar saat ini; server memakai nilai tersimpan,
 // jadi selisih harga/extra bed di payload tidak boleh menggagalkan catat pembayaran.
@@ -71,13 +72,26 @@ assert.equal(
   null,
 );
 const bookingsSource = readFileSync(new URL("../src/admin/functions/bookings.functions.ts", import.meta.url), "utf8");
-assert.match(bookingsSource, /rooms: currentRooms\.map/, "manager: kamar & harga diambil dari database");
-assert.match(bookingsSource, /computedTotal: managerStoredTotal \?\? total_amount/, "manager: total dari database");
-assert.match(
-  findManagerEditViolation(base, { ...base, rooms: [{ ...base.rooms[0], room_id: "r2" }] }) ?? "",
-  /kamar/,
-);
-assert.match(findManagerEditViolation(base, { ...base, rooms: [] }) ?? "", /kamar/);
+assert.match(bookingsSource, /resolveManagerEditRooms\(data.rooms, storedRooms, catalog\)/);
+assert.match(bookingsSource, /supabaseAdmin.rpc\("manager_edit_booking"/);
+assert.equal(findManagerEditViolation(base, { ...base, rooms: [{ ...base.rooms[0]!, room_id: "r2" }] }), null);
+const catalog = [{ room_id: "r2", nightly_rate: 450000, extra_bed_count: 0, extra_bed_rate: 75000 }];
+assert.deepEqual(resolveManagerEditRooms([{ ...base.rooms[0]!, nightly_rate: 1, extra_bed_count: 10 }], base.rooms, catalog), base.rooms);
+assert.deepEqual(resolveManagerEditRooms([{ ...catalog[0]!, nightly_rate: 1, extra_bed_count: 10 }], base.rooms, catalog), catalog);
+assert.deepEqual(resolveManagerEditRooms([...base.rooms, ...catalog], base.rooms, catalog), [...base.rooms, ...catalog]);
+assert.throws(() => resolveManagerEditRooms([], base.rooms, catalog), /valid/);
+assert.throws(() => resolveManagerEditRooms([...base.rooms, ...base.rooms], base.rooms, catalog), /duplikasi/);
+assert.throws(() => resolveManagerEditRooms([{ ...base.rooms[0]!, room_id: "missing" }], base.rooms, catalog), /tidak ditemukan/);
+const migration = readFileSync(new URL("../drizzle/migrations/0013_manager_edit_booking_operational_fields.sql", import.meta.url), "utf8");
+assert.match(migration, /REVOKE ALL ON FUNCTION public.manager_edit_booking\(uuid,jsonb\) FROM PUBLIC,anon,authenticated/);
+assert.match(migration, /auth.role\(\).*service_role/);
+assert.match(migration, /public.is_restricted_manager\(p_actor\)/);
+assert.match(migration, /FOR UPDATE/);
+assert.match(migration, /b.id<>v_id/);
+assert.match(migration, /v_adults \+ v_children - v_under > v_capacity/);
+assert.match(migration, /v_room.property_id IS DISTINCT FROM v_booking.property_id/);
+assert.match(migration, /v_rate := v_old.nightly_rate/);
+assert.match(migration, /v_rate := v_room.base_rate; v_eb := 0/);
 
 // Server guard: setiap server function admin memakai guard role, dan tindakan
 // terlarang untuk manager tidak boleh memakai guard yang mengizinkan manager.
@@ -126,4 +140,4 @@ for (const file of [
   assert.ok(!/\.middleware\(\[requireSupabaseAuth\]\)/.test(source), file);
 }
 
-console.log("✓ akses manager: role, halaman, edit pembayaran saja, dan guard server lulus");
+console.log("✓ akses manager: role, halaman, edit operasional dan harga terkunci, dan guard server lulus");

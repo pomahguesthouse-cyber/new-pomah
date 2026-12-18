@@ -92,6 +92,13 @@
       "when": 1797193664672,
       "tag": "0012_manager_private_read_boundaries",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797590597388,
+      "tag": "0013_manager_edit_booking_operational_fields",
+      "breakpoints": true
     }
   ]
 }

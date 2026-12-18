@@ -146,7 +146,7 @@
     "@hookform/resolvers": "^5.2.2",
     "@jsquash/jpeg": "^1.6.0",
     "@jsquash/webp": "^1.5.0",
-    "@lovable.dev/ai-gateway": "0.2.1",
+    "@lovable.dev/ai-gateway": "0.3.7",
     "@lovable.dev/cloud-auth-js": "^1.1.2",
     "@lovable.dev/mcp-js": "^0.20.0",
     "@lovable.dev/webhooks-js": "^0.0.2",

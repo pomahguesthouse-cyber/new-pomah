@@ -28,3 +28,8 @@
 - [x] Selaraskan default ringkasan otomatis, cron, dan manual ke Flash-Lite yang tersedia, tanpa mengganti model balasan tamu.
 - [x] Jalankan regresi konfigurasi, transport, dan ringkasan; seluruh test:wa-refactor exit 0.
 - [x] Ukur perbandingan kredit dengan prompt ringkasan identik: sampel terkontrol hemat 62,6%, kedua model 3/3 valid; produksi belum diukur. Bukti dan batasan di docs/wa-summary-cost-measurement.md.
+
+# Edit booking manager
+
+- [x] Izinkan perubahan jumlah tamu, tanggal, dan kamar dengan harga dari data tepercaya serta validasi kapasitas/bentrok.
+- [x] Regresi manager, booking, kapasitas, invoice dan model AI lulus; migrasi diterapkan dan izin eksekusi diverifikasi. Lint exit 0, build OK. Tidak mengubah booking asli; simpan langsung sebagai manager belum diuji (akun pemeriksa tidak memiliki role tim).

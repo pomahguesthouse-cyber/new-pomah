@@ -4143,6 +4143,10 @@ export type Database = {
           wrong_reply_message_id: string
         }[]
       }
+      manager_edit_booking: {
+        Args: { p_actor: string; p_edit: Json }
+        Returns: Json
+      }
       match_bad_training_examples: {
         Args: {
           match_count?: number

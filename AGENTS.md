@@ -15,5 +15,5 @@
 
 - Keep modules reachable from admin pages free of Node-only imports: put non-server-function helpers of a `.functions.ts` file in a sibling `.server.ts`, and load server-only flows from shared services through `createServerOnlyFn`; otherwise the browser build fails on Node built-ins.
 
-- Manager booking edits take rooms, prices, extra beds and the total from stored rows, never from the form payload; the dialog refills current room-type rates, so comparing or trusting them blocks payment recording or alters prices.
+- Manager operational booking edits use the service-role-only atomic manager_edit_booking RPC after caller-role verification; retained rooms use stored rates/extra beds, new rooms use database catalog rates with zero extra beds, and total is recalculated only for changed dates/rooms so form prices cannot override billing.
 - A staff-silence bypass carries its pause end through every later pause gate (`effectivePauseForTurn`); only longer pauses such as admin handoff still silence the turn, otherwise the bypassed reply is dropped before sending.
