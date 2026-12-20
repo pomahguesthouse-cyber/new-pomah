@@ -25,6 +25,13 @@ function parseLimit(text: string): number {
 
 const CODE_RE = /\b(PG|PMH|PGS)[- ]?[A-Z0-9]{3,}\b/i;
 
+/** Create-booking requests must reach the AI Manager, not list shortcuts. */
+const CREATE_BOOKING_VERB_RE = /\b(buat|buatkan|bikin)\b/;
+
+function isCreateBookingRequest(text: string): boolean {
+  return CREATE_BOOKING_VERB_RE.test(text);
+}
+
 export function extractBookingCode(message: string): string | null {
   const match = String(message ?? "").toUpperCase().match(CODE_RE);
   if (!match) return null;
@@ -118,21 +125,21 @@ export function parseManagerChatCommand(message: string, today: string): Manager
     };
   }
 
-  if (/\b(check[-\s]?in besok|tamu masuk besok)\b/.test(text)) {
+  if (/\b(check[-\s]?in besok|tamu masuk besok)\b/.test(text) && !isCreateBookingRequest(text)) {
     return {
       toolName: "get_bookings",
       rawArgs: JSON.stringify({ report_type: "tomorrow_checkin", limit }),
       label: "manager_command:checkin_besok",
     };
   }
-  if (/\b(check[-\s]?out besok|tamu keluar besok)\b/.test(text)) {
+  if (/\b(check[-\s]?out besok|tamu keluar besok)\b/.test(text) && !isCreateBookingRequest(text)) {
     return {
       toolName: "get_bookings",
       rawArgs: JSON.stringify({ report_type: "tomorrow_checkout", limit }),
       label: "manager_command:checkout_besok",
     };
   }
-  if (/\b(booking hari ini|daftar booking hari ini)\b/.test(text)) {
+  if (/\b(booking hari ini|daftar booking hari ini)\b/.test(text) && !isCreateBookingRequest(text)) {
     return {
       toolName: "get_bookings",
       rawArgs: JSON.stringify({ report_type: "date_range", date_from: today, date_to: today, limit }),
@@ -158,7 +165,7 @@ export function parseManagerChatCommand(message: string, today: string): Manager
   }
 
   // booking 11-14 des / daftar booking 11–14 Desember
-  if (/\b(booking|reservasi|jadwal)\b/.test(text) && !/\b(buat|buatkan|bikin)\b/.test(text)) {
+  if (/\b(booking|reservasi|jadwal)\b/.test(text) && !isCreateBookingRequest(text)) {
     const range = parseAvailabilityDateRange(message, today);
     if (range && !/\b(terbaru|terakhir|mendatang|hari ini|besok|belum lunas|batal)\b/.test(text)) {
       const mentionsMonthOrDate = /\b(\d{1,2}|jan|feb|mar|apr|mei|jun|jul|agu|agt|sep|okt|nov|des)\b/i.test(text);
@@ -178,6 +185,10 @@ export function parseManagerChatCommand(message: string, today: string): Manager
   }
 
   const existing = parseManagerCommand(message);
-  if (existing) return existing;
+  if (existing) {
+    // "daftar booking" / "booking terbaru" / check-in lists must not swallow create requests.
+    if (existing.toolName === "get_bookings" && isCreateBookingRequest(text)) return null;
+    return existing;
+  }
   return null;
 }
