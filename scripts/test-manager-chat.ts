@@ -95,6 +95,47 @@ assert.equal(parseManagerChatCommand("cari Sofiah", today)?.toolName, "get_booki
 assert.equal(parseManagerChatCommand("daftar booking terbaru", today)?.toolName, "get_bookings");
 checks += 7;
 
+// Create-booking requests must not be hijacked by get_bookings list shortcuts.
+function assertPassesToAiManager(message: string, label: string): void {
+  const parsed = parseManagerChatCommand(message, today);
+  ok(parsed === null, `${label}: expected pass-through, got ${parsed?.label ?? parsed?.toolName ?? "null"}`);
+}
+
+function assertTodayBookingsShortcut(message: string, label: string): void {
+  const parsed = parseManagerChatCommand(message, today);
+  ok(parsed?.toolName === "get_bookings", `${label}: expected get_bookings`);
+  ok(parsed?.label === "manager_command:today_bookings", `${label}: expected today_bookings shortcut`);
+  const args = JSON.parse(parsed!.rawArgs);
+  ok(args.report_type === "date_range" && args.date_from === today && args.date_to === today, `${label}: today date_range`);
+}
+
+assertPassesToAiManager("buatkan booking hari ini an Hasyim kamar deluxe", "buatkan booking hari ini");
+assertPassesToAiManager("buat booking hari ini an Hasyim kamar deluxe", "buat booking hari ini");
+assertPassesToAiManager("bikin booking hari ini untuk Budi deluxe", "bikin booking hari ini");
+assertTodayBookingsShortcut("booking hari ini", "booking hari ini");
+assertTodayBookingsShortcut("daftar booking hari ini", "daftar booking hari ini");
+
+assertPassesToAiManager("buatkan booking besok an Budi deluxe", "buatkan booking besok");
+ok(parseManagerChatCommand("booking besok", today) === null, "booking besok stays non-deterministic");
+checks += 1;
+assertPassesToAiManager("buatkan booking minggu ini an Budi deluxe", "buatkan booking minggu ini");
+ok(parseManagerChatCommand("booking minggu ini", today)?.toolName !== "get_bookings", "booking minggu ini is not hijacked as get_bookings");
+checks += 1;
+
+{
+  const datedList = parseManagerChatCommand("daftar booking tanggal 25 desember", today);
+  ok(datedList?.toolName === "get_bookings", "daftar booking tanggal 25 desember still lists");
+  ok(datedList?.label === "manager_command:date_range", "daftar booking tanggal 25 desember uses date_range");
+  const datedArgs = JSON.parse(datedList!.rawArgs);
+  ok(datedArgs.date_from === "2026-12-25" && datedArgs.date_to === "2026-12-26", "daftar booking 25 desember range");
+}
+assertPassesToAiManager("buatkan booking tanggal 25 desember an Hasyim deluxe", "buatkan booking 25 desember");
+assertPassesToAiManager("buatkan daftar booking hari ini an Hasyim deluxe", "buatkan daftar booking hari ini");
+assertPassesToAiManager("buat booking terbaru untuk Budi deluxe", "buat booking terbaru");
+ok(parseManagerChatCommand("check-in besok", today)?.label === "manager_command:checkin_besok", "check-in besok still lists");
+checks += 1;
+assertPassesToAiManager("buatkan booking check-in besok an Budi deluxe", "buatkan booking check-in besok");
+
 // ── Fake DB / context ───────────────────────────────────────────────────────
 const rooms = [
   { id: "rt-single", name: "Single", base_rate: 157500, extrabed_rate: 0, extrabed_capacity: 0, capacity: 1 },
