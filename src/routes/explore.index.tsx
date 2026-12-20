@@ -87,7 +87,7 @@ export const Route = createFileRoute("/explore/")({
             description: desc,
             twitterTitle: seo.twitterTitle || title,
             twitterDescription: seo.twitterDescription || desc,
-            ogImageUrl: ogRaw ? buildStorageImageUrl(ogRaw, { width: 1200, quality: 60 }) : "",
+            ogImageUrl: ogRaw ? buildStorageImageUrl(ogRaw, { width: 1200, height: 630, quality: 60 }) : "",
           },
           EXPLORE_SEO,
         ),

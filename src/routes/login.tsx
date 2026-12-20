@@ -19,10 +19,12 @@ import {
 import { oauthReturnLocation, wasOAuthReturnOnLoad } from "@/public/components/staff-oauth-return";
 import { isNativeAdminApp, startNativeGoogleSignIn } from "@/lib/native-admin";
 import { checkSession } from "@/lib/staff-auth-cleanup";
+import { canonicalHeadTags } from "@/public/lib/public-seo";
 
 export const Route = createFileRoute("/login")({
   head: () => ({
     meta: [{ title: "Staff sign in — Pomah Guesthouse" }, { name: "robots", content: "noindex" }],
+    links: canonicalHeadTags("/login").links,
   }),
   validateSearch: (s: Record<string, unknown>) => ({
     next: typeof s.next === "string" ? s.next : undefined,

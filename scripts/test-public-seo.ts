@@ -29,6 +29,7 @@ import { buildGuideTextLinks } from "../src/public/components/guide-links";
 import { rewritePublicHref } from "../src/public/lib/public-href";
 import {
   canonicalHeadTags,
+  resolveLandingDescription,
   canonicalUrlForPath,
   collectSitemapPaths,
   EXPLORE_SEO,
@@ -1352,5 +1353,10 @@ assert.ok(widoSql.includes("00000000-0000-0000-0000-000000000001"));
 assert.match(widoSql, /label = 'Nasi Ayam Bu Wido'/);
 assert.match(widoSql, /IS DISTINCT FROM/);
 assert.doesNotMatch(widoSql, /Pamularsih|2C8C|priceRange|telephone|aggregateRating|openingHoursSpecification/);
+
+assert.equal(resolveLandingDescription(" Saved custom description ", "Custom page"), "Saved custom description");
+assert.match(resolveLandingDescription(null, "Penginapan keluarga"), /^Penginapan keluarga\./);
+assert.ok(resolveLandingDescription("", "Pomah Guesthouse").length >= 50);
+assert.ok(resolveRoomPublicSeo({ name: "Kamar baru" }).description.length >= 50);
 
 console.log("test-public-seo: ok");

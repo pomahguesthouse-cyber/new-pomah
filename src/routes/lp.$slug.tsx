@@ -43,7 +43,7 @@ import {
   type LPFilteredReviewsSection,
   previewSeoLandingPage,
 } from "@/admin/modules/seo/landing-page.functions";
-import { canonicalHeadTags, canonicalUrlForPath, isUnoptimizedSharePng, shareOgImageTags } from "@/public/lib/public-seo";
+import { canonicalHeadTags, canonicalUrlForPath, isUnoptimizedSharePng, resolveLandingDescription, shareOgImageTags } from "@/public/lib/public-seo";
 import {
   approvedLandingForSlug,
   CODE_ONLY_LANDING_SLUGS,
@@ -217,7 +217,7 @@ export const Route = createFileRoute("/lp/$slug")({
     const approvedPage = approvedLandingForSlug(p.slug);
     const approved = approvedPage !== null;
     const title = approvedPage ? approvedPage.title : stripPublicHotWaterClaim(p.meta_title || p.title);
-    const description = approvedPage ? approvedPage.meta : stripPublicHotWaterClaim(p.meta_description || "");
+    const description = approvedPage ? approvedPage.meta : resolveLandingDescription(stripPublicHotWaterClaim(p.meta_description || ""), title);
     const canonical = canonicalHeadTags(`/lp/${p.slug || ""}`);
     const property = loaderData?.property as { homepage_config?: unknown; whatsapp_number?: string | null; email?: string | null } | undefined;
     const heroImage = approved
@@ -242,11 +242,18 @@ export const Route = createFileRoute("/lp/$slug")({
         { name: "description", content: description },
         { property: "og:title", content: title },
         { property: "og:description", content: description },
+        { property: "og:type", content: "website" },
+        { name: "twitter:card", content: "summary_large_image" },
+        { name: "twitter:title", content: title },
+        { name: "twitter:description", content: description },
         ...canonical.meta,
         ...(isUnoptimizedSharePng(p.og_image_url)
           ? shareOgImageTags()
           : p.og_image_url
-            ? [{ property: "og:image", content: p.og_image_url }]
+            ? [
+                { property: "og:image", content: buildStorageImageUrl(p.og_image_url, { width: 1200, height: 630, quality: 60 }) },
+                { name: "twitter:image", content: buildStorageImageUrl(p.og_image_url, { width: 1200, height: 630, quality: 60 }) },
+              ]
             : []),
         ...extras.meta,
       ],

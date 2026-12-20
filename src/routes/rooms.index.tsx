@@ -7,7 +7,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { PomahFooter } from "@/public/components/public-shell";
 import { buildStorageImageUrl } from "@/lib/storage-image";
 import { formatRupiah } from "@/public/content/approved-seo";
-import { canonicalHeadTags, publicSeoMeta, ROOMS_INDEX_PATH } from "@/public/lib/public-seo";
+import { canonicalHeadTags, preferredOgImage, publicSeoMeta, ROOMS_INDEX_PATH } from "@/public/lib/public-seo";
 
 type ListedRoom = {
   id: string;
@@ -40,12 +40,18 @@ export const Route = createFileRoute("/rooms/")({
     const { getPublicSiteData } = await import("@/public/functions/public.functions");
     return getPublicSiteData();
   },
-  head: () => {
+  head: ({ loaderData }) => {
     const canonical = canonicalHeadTags(ROOMS_INDEX_PATH);
+    const cover = loaderData?.roomTypes?.find((room) => preferredOgImage(room.hero_image_url))?.hero_image_url;
     return {
       meta: [
         ...publicSeoMeta(
-          { title: ROOMS_SEO.title, description: ROOMS_SEO.description, robots: "index, follow" },
+          {
+            title: ROOMS_SEO.title,
+            description: ROOMS_SEO.description,
+            robots: "index, follow",
+            ogImageUrl: cover ? buildStorageImageUrl(cover, { width: 1200, height: 630, quality: 60 }) : "",
+          },
           { title: ROOMS_SEO.title, description: ROOMS_SEO.description },
         ),
         ...canonical.meta,

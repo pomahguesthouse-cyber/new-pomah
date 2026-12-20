@@ -33,3 +33,10 @@
 
 - [x] Izinkan perubahan jumlah tamu, tanggal, dan kamar dengan harga dari data tepercaya serta validasi kapasitas/bentrok.
 - [x] Regresi manager, booking, kapasitas, invoice dan model AI lulus; migrasi diterapkan dan izin eksekusi diverifikasi. Lint exit 0, build OK. Tidak mengubah booking asli; simpan langsung sebagai manager belum diuji (akun pemeriksa tidak memiliki role tim).
+
+# Approved SEO review
+
+- [x] Verify stale findings and preserve the confirmed primary domain pomahguesthouse.com; existing descriptive H1, accessible social links and lodging/room/breadcrumb schemas verified.
+- [x] Complete missing metadata fallbacks and page-specific social previews, and add login canonical without changing sign-in behavior.
+- [x] Link/re-authorize Google Search Console; domain ownership and existing sitemap submission verified (23 URLs, zero reported errors).
+- [x] Four SEO suites and seven-page browser checks passed; lint exit 0 (warnings), build OK. Five findings recorded fixed; robots/sitemap warnings remain because the scanner expects the Lovable hostname rather than the owner's confirmed custom domain. Publish still needed for source changes.

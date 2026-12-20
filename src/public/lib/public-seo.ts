@@ -216,7 +216,7 @@ export function resolveRoomPublicSeo(room: RoomSeoSource): {
     withoutHotWaterClaim(room.meta_description),
     approved?.meta,
     withoutHotWaterClaim(room.description),
-    `${name} di Pomah Guesthouse Semarang.`,
+    `${name} di Pomah Guesthouse Semarang. Lihat fasilitas, kapasitas tamu, foto kamar, dan pilihan tanggal menginap sebelum memesan.`,
   ), room.today_rate ?? room.base_rate);
   return {
     h1: firstNonEmpty(roomSeoField(room.seo_h1), approved?.h1, name),
@@ -230,6 +230,12 @@ export function resolveRoomPublicSeo(room: RoomSeoSource): {
 
 /** Room listing page (also the "Kamar" breadcrumb item). */
 export const ROOMS_INDEX_PATH = "/rooms";
+
+/** Deskripsi cadangan untuk landing tanpa teks SEO tersimpan. */
+export function resolveLandingDescription(stored: string | null | undefined, title: string): string {
+  const description = (stored ?? "").trim();
+  return description || `${title.trim() || "Pomah Guesthouse Semarang"}. Temukan pilihan kamar, fasilitas penginapan, dan informasi lokasi Pomah Guesthouse untuk merencanakan kunjungan Anda.`;
+}
 
 /** Apex host. Canonicals, Open Graph, sitemap, and robots must use this origin. */
 export const CANONICAL_ORIGIN = "https://pomahguesthouse.com";
