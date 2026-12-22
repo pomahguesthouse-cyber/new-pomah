@@ -12,6 +12,7 @@ const ALLOWED_METHODS = "POST, DELETE, OPTIONS";
 
 export function isIdleStreamRequest(request: Request): boolean {
   if (request.method !== "GET") return false;
+  if (new URL(request.url).pathname !== "/mcp") return false;
   // Tanpa token, biarkan handler asli membalas 401 agar klien tetap bisa
   // menemukan alur login.
   return Boolean(request.headers.get("authorization"));

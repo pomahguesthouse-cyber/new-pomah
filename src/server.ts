@@ -3,6 +3,7 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { runWithCfContext } from "./lib/cf-context";
+import { isIdleStreamRequest, streamNotOfferedResponse } from "./lib/mcp/stateless-stream-guard";
 import { resolveSeoRedirect } from "./public/lib/seo-redirects.server";
 import {
   cdnHeaderNames,
@@ -170,6 +171,10 @@ function seoRedirectResponse(location: string, reason: string): Response {
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
+    // Tolak stream GET sebelum masuk ke route generator. Dengan demikian route
+    // tetap dikelola SDK dan build bersih tidak menolak file yang ditulis manual.
+    if (isIdleStreamRequest(request)) return streamNotOfferedResponse();
+
     // Host canonicalization (www / http → https://pomahguesthouse.com),
     // trailing-slash 301s, and legacy indexed paths. /api is skipped so
     // webhooks are never redirected. localhost and *.lovable.app are skipped

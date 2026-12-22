@@ -561,8 +561,8 @@ export async function processStoredMutation(params: {
         const paid = Number(booking.paid_amount ?? 0);
         const total = Number(booking.total_amount ?? 0);
         const outstanding = total - paid;
-        let amount = outstanding > 0 && mutationCoversAmount(Number(mutation.amount), outstanding) ? outstanding : null;
-        let kind = amount != null ? bookingKind(paid, total, amount) : null;
+        const amount = outstanding > 0 && mutationCoversAmount(Number(mutation.amount), outstanding) ? outstanding : null;
+        const kind = amount != null ? bookingKind(paid, total, amount) : null;
         if (amount == null && paid === 0 && total > 0) {
           // DP: mutasi menutup sebagian tagihan (bukan sisa penuh).
           const maybeDp = Number(mutation.amount) <= total && Number(mutation.amount) > 0;

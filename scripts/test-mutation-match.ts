@@ -52,7 +52,7 @@ function fakeDb(bookings: any[], opts: { migrated?: boolean } = {}) {
     }
     const f: Array<(r: any) => boolean> = [];
     let lim = Infinity;
-    let insSelect: string | null = null;
+    const insSelect: string | null = null;
     const q: any = {};
     const rows = () => t[name].filter((r) => f.every((fn) => fn(r))).slice(0, lim);
     const shapeRow = (r: any) =>

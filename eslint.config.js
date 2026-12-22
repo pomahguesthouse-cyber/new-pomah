@@ -11,6 +11,7 @@ export default tseslint.config(
       "dist",
       ".output",
       ".vinxi",
+      ".oj-cache",
       // Generated files — regenerated wholesale, so linting them only produces
       // noise no one can act on (supabase/types.ts alone accounted for ~3.7k errors).
       "src/routeTree.gen.ts",
