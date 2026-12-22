@@ -747,12 +747,55 @@ export async function awaitNotifyNewBooking(
  * terlewat). Dipanggil fire-and-forget oleh cron `expire-bookings`.
  * Dedupe per booking id sehingga satu booking hanya memicu satu notif.
  */
+/** Penutup notifikasi booking kedaluwarsa. Tamu yang sudah transfer tidak boleh disebut "tanpa pembayaran". */
+export function expiredBookingClosingNote(paymentSignalled: boolean): string {
+  return paymentSignalled
+    ? "⚠️ Tamu sudah mengirim bukti / menyatakan sudah transfer sebelum batas waktu, tetapi pembayarannya belum dicatat. " +
+        "Cek mutasi rekening dulu. Bila dana masuk, aktifkan kembali booking ini dan jangan menagih tamu lagi."
+    : "Batas waktu pembayaran (1 jam) terlewat tanpa pembayaran. Kamar otomatis kembali tersedia. " +
+        "Follow up tamu bila masih berminat.";
+}
+
+/** Baca saja: adakah lampiran bukti / pernyataan transfer dari tamu sejak booking dibuat. */
+async function guestSignalledPaymentSince(
+  db: Db,
+  guestId: string | null,
+  phone: string | null,
+  since: string | null,
+): Promise<boolean> {
+  try {
+    const { guestSignalledPayment } = await import("./guest-retention.service");
+    const digits = String(phone ?? "").replace(/\D/g, "");
+    let threads = (db as any).from("whatsapp_threads").select("id").limit(3);
+    if (guestId && digits) threads = threads.or(`guest_id.eq.${guestId},phone.eq.${digits},canonical_phone.eq.${digits}`);
+    else if (guestId) threads = threads.eq("guest_id", guestId);
+    else if (digits) threads = threads.or(`phone.eq.${digits},canonical_phone.eq.${digits}`);
+    else return false;
+    const { data: rows } = await threads;
+    const ids = ((rows ?? []) as Array<{ id: string }>).map((r) => r.id);
+    if (ids.length === 0) return false;
+    let inbound = (db as any)
+      .from("whatsapp_messages")
+      .select("body, metadata")
+      .in("thread_id", ids)
+      .eq("direction", "in")
+      .order("sent_at", { ascending: false })
+      .limit(40);
+    if (since) inbound = inbound.gte("sent_at", since);
+    const { data: msgs } = await inbound;
+    return guestSignalledPayment((msgs ?? []) as Array<{ body: string | null; metadata: Record<string, unknown> | null }>);
+  } catch (e) {
+    console.warn("[ManagerNotifier] cek sinyal pembayaran gagal:", e instanceof Error ? e.message : e);
+    return false;
+  }
+}
+
 export async function notifyBookingExpired(db: Db, bookingId: string): Promise<void> {
   try {
     const { data: booking, error } = await db
       .from("bookings")
       .select(
-        "id, reference_code, check_in, check_out, nights, total_amount, source, guests(full_name, phone), booking_rooms(room_type_id, room_types(name))",
+        "id, reference_code, check_in, check_out, nights, total_amount, source, created_at, guest_id, guests(full_name, phone), booking_rooms(room_type_id, room_types(name))",
       )
       .eq("id", bookingId)
       .maybeSingle();
@@ -766,6 +809,12 @@ export async function notifyBookingExpired(db: Db, bookingId: string): Promise<v
     const guestName = b.guests?.full_name ?? "Tamu";
     const guestPhone = b.guests?.phone ? ` (${b.guests.phone})` : "";
     const roomName = summarizeBookingRooms(b.booking_rooms);
+    const paymentSignalled = await guestSignalledPaymentSince(
+      db,
+      b.guest_id ?? null,
+      b.guests?.phone ?? null,
+      b.created_at ?? null,
+    );
     const message =
       "⌛ BOOKING EXPIRED\n\n" +
       `Tamu: ${guestName}${guestPhone}\n` +
@@ -775,8 +824,7 @@ export async function notifyBookingExpired(db: Db, bookingId: string): Promise<v
       `Total: ${formatRupiah(b.total_amount)}\n` +
       `Sumber: ${sourceLabel(b.source)}\n\n` +
       `Kode Booking:\n${b.reference_code ?? b.id}\n\n` +
-      "Batas waktu pembayaran (1 jam) terlewat tanpa pembayaran. Kamar otomatis kembali tersedia. " +
-      "Follow up tamu bila masih berminat.";
+      expiredBookingClosingNote(paymentSignalled);
 
     const waToken = await getWaToken(db);
     const managers = (await getActiveManagers(db)).filter((m) => !!m.phone);

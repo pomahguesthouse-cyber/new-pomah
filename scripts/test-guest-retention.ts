@@ -37,6 +37,7 @@ import {
   type ReminderBooking,
   type RetentionMessage,
 } from "../src/services/guest-retention.service";
+import { expiredBookingClosingNote } from "../src/services/manager-notifier.service";
 
 const H = 60 * 60_000;
 const M = 60_000;
@@ -454,6 +455,10 @@ for (const question of [
   assert.match(cron, /planPaymentReminder\(/);
   assert.match(cron, /payment-unrecorded:/, "staf dikabari lewat push sekali per booking");
   assert.doesNotMatch(cron, /shouldRemindPayment\(/, "cron tidak melewati pemeriksaan bukti transfer");
+
+  assert.match(expiredBookingClosingNote(false), /tanpa pembayaran/);
+  assert.doesNotMatch(expiredBookingClosingNote(true), /tanpa pembayaran|Follow up tamu/);
+  assert.match(expiredBookingClosingNote(true), /Cek mutasi rekening/);
 
   const full = buildPaymentReminderMessage(booking({ expires_at: "2026-12-07T05:35:00Z" }));
   assert.match(full, /PG-ABCDE/);

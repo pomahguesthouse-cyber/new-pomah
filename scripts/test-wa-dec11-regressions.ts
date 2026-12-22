@@ -6,7 +6,7 @@ import { buildPropertyFaqReply, isCheckoutKeyTopic, isKeyReturnQuestion, KEY_RET
 import { frontOfficeAgent } from "../src/ai/agents/front-office.agent";
 import type { AgentContext } from "../src/ai/agents/types";
 import { planGuestArrivalTurn } from "../src/services/wa-autoreply/arrival-time-request";
-import { isGuestCompletedPaymentStatement, isGuestPaymentQuestion, COMPLETED_PAYMENT_PROOF_REQUEST } from "../src/ai/state-machine/booking-inline-answers";
+import { isGuestCompletedPaymentStatement, isGuestPaymentQuestion, COMPLETED_PAYMENT_PROOF_REQUEST, COMPLETED_PAYMENT_PROOF_RECEIVED, completedPaymentStatementReply } from "../src/ai/state-machine/booking-inline-answers";
 import { planPaymentProofGuestReply, PAYMENT_PROOF_ACK_REPLY } from "../src/services/wa-inbound-media";
 import { notifyStaffAction } from "../src/services/manager-notifier.service";
 import { looksLikeBookingInquiry, looksLikeAvailabilityQuestion, shouldUseDeterministicAvailability } from "../src/services/wa-autoreply/message-parsers";
@@ -204,6 +204,12 @@ for (const message of ["bisa dp dulu kak?", "harus fullpay atau dp?", "berapa dp
 for (const message of ["belum bayar dp kak", "tadi belum transfer", "nanti aku bayar dp", "sudah makan kak"]) {
   assert.equal(isGuestCompletedPaymentStatement(message), false, message);
 }
+// 22 Des 2026: "Ini sudah aku tf kak" setelah lampiran bukti tidak boleh meminta bukti lagi.
+assert.equal(isGuestCompletedPaymentStatement("Ini sudah aku tf kak"), true);
+assert.equal(completedPaymentStatementReply(false), COMPLETED_PAYMENT_PROOF_REQUEST);
+assert.equal(completedPaymentStatementReply(true), COMPLETED_PAYMENT_PROOF_RECEIVED);
+assert.match(COMPLETED_PAYMENT_PROOF_RECEIVED, /sudah kami terima/);
+assert.doesNotMatch(COMPLETED_PAYMENT_PROOF_RECEIVED, /boleh dikirim|kirim(?:kan)? foto|terverifikasi|lunas/i);
 assert.match(COMPLETED_PAYMENT_PROOF_REQUEST, /foto bukti transfer/);
 assert.doesNotMatch(COMPLETED_PAYMENT_PROOF_REQUEST, /sudah (?:terverifikasi|diterima)|50%|lunas/i);
 assert.equal(

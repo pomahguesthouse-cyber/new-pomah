@@ -79,7 +79,7 @@ import {
 } from "@/services/payment-proof-confirm";
 import type { PaymentProofOcrInput } from "@/services/payment-proof-match";
 import { buildPropertyFaqReply, ensureLocationCorrection, isCheckoutKeyTopic } from "@/services/property-faq";
-import { isGuestCompletedPaymentStatement, COMPLETED_PAYMENT_PROOF_REQUEST } from "@/ai/state-machine/booking-inline-answers";
+import { isGuestCompletedPaymentStatement, completedPaymentStatementReply, PAYMENT_PROOF_RECENT_MS } from "@/ai/state-machine/booking-inline-answers";
 import {
   offeredRoomFromReply,
   pendingFromStaffDeferral,
@@ -1859,15 +1859,36 @@ export async function executeAutoreplyForPhone(
 
   const bookingActive = !!bookingState?.state && bookingState.state !== "IDLE";
   if (!reply && !isManager && isGuestCompletedPaymentStatement(lastMessage)) {
-    adoptReply(COMPLETED_PAYMENT_PROOF_REQUEST);
+    // Lampiran bukti yang sudah dikirim tidak boleh diminta ulang.
+    let proofAlreadySent = false;
+    if (c.thread_id) {
+      try {
+        const { data: proofRows } = await (supabaseAdmin as any)
+          .from("whatsapp_messages")
+          .select("id")
+          .eq("thread_id", c.thread_id)
+          .eq("direction", "in")
+          .filter("metadata->>payment_proof_candidate", "eq", "true")
+          .gte("sent_at", new Date(Date.now() - PAYMENT_PROOF_RECENT_MS).toISOString())
+          .limit(1);
+        proofAlreadySent = (proofRows ?? []).length > 0;
+      } catch (e) {
+        console.warn("[Autoreply] cek lampiran bukti gagal:", e instanceof Error ? e.message : e);
+      }
+    }
+    adoptReply(completedPaymentStatementReply(proofAlreadySent));
     orchResult = {
       agentKey: "finance", intent: "payment", routingConfidence: 1,
-      escalated: false, toolsUsed: ["payment-statement-proof-request"], fastPath: true,
+      escalated: false,
+      toolsUsed: [proofAlreadySent ? "payment-statement-proof-received" : "payment-statement-proof-request"],
+      fastPath: true,
     };
     const { notifyStaffAction } = await import("@/services/manager-notifier.service");
     staffNotifyTasks.push(notifyStaffAction(supabaseAdmin, {
       dedupeKey: `payment-statement:${c.thread_id ?? phone}:${queueEntryId ?? lastMessage}`,
-      message: `Tamu ${phone} menyatakan sudah membayar: ${lastMessage}\nBukti transfer diminta; pembayaran belum diverifikasi.`,
+      message: proofAlreadySent
+        ? `Tamu ${phone} menyatakan sudah membayar: ${lastMessage}\nBukti transfer sudah dikirim sebelumnya; mohon cek dan catat pembayarannya.`
+        : `Tamu ${phone} menyatakan sudah membayar: ${lastMessage}\nBukti transfer diminta; pembayaran belum diverifikasi.`,
       url: "/admin/whatsapp", relatedId: c.thread_id ?? null,
     }).then(() => undefined));
   }

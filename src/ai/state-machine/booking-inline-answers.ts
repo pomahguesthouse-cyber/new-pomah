@@ -56,6 +56,17 @@ export function isGuestCompletedPaymentStatement(message: string): boolean {
 export const COMPLETED_PAYMENT_PROOF_REQUEST =
   "Baik Kak, terima kasih. Boleh dikirimkan foto bukti transfernya di chat ini? Kami cek terlebih dahulu ya, Kak 🙏";
 
+/** Tamu sudah mengirim lampiran bukti: jangan diminta lagi, jangan mengklaim terverifikasi. */
+export const COMPLETED_PAYMENT_PROOF_RECEIVED =
+  "Baik Kak, terima kasih 🙏 Bukti transfernya sudah kami terima dan sedang kami cek. Begitu selesai dicek, langsung kami kabari di chat ini ya.";
+
+/** Jendela lampiran bukti yang masih dianggap milik pembayaran yang sama. */
+export const PAYMENT_PROOF_RECENT_MS = 24 * 60 * 60 * 1000;
+
+export function completedPaymentStatementReply(proofAlreadySent: boolean): string {
+  return proofAlreadySent ? COMPLETED_PAYMENT_PROOF_RECEIVED : COMPLETED_PAYMENT_PROOF_REQUEST;
+}
+
 const NIGHT_WORDS: Record<string, number> = {
   satu: 1,
   dua: 2,
