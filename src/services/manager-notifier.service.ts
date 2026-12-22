@@ -756,24 +756,28 @@ export function expiredBookingClosingNote(paymentSignalled: boolean): string {
         "Follow up tamu bila masih berminat.";
 }
 
-/** Baca saja: adakah lampiran bukti / pernyataan transfer dari tamu sejak booking dibuat. */
-async function guestSignalledPaymentSince(
+/**
+ * Baca saja: adakah lampiran bukti / pernyataan transfer dari tamu sejak
+ * booking dibuat. `unknown` membuat cron menahan booking (fail closed).
+ */
+export async function checkGuestPaymentSignalSince(
   db: Db,
   guestId: string | null,
   phone: string | null,
   since: string | null,
-): Promise<boolean> {
+): Promise<"none" | "signalled" | "unknown"> {
   try {
-    const { guestSignalledPayment } = await import("./guest-retention.service");
     const digits = String(phone ?? "").replace(/\D/g, "");
+    if (!guestId && !digits) return "none";
+    const { guestSignalledPayment } = await import("./guest-retention.service");
     let threads = (db as any).from("whatsapp_threads").select("id").limit(3);
     if (guestId && digits) threads = threads.or(`guest_id.eq.${guestId},phone.eq.${digits},canonical_phone.eq.${digits}`);
     else if (guestId) threads = threads.eq("guest_id", guestId);
-    else if (digits) threads = threads.or(`phone.eq.${digits},canonical_phone.eq.${digits}`);
-    else return false;
-    const { data: rows } = await threads;
+    else threads = threads.or(`phone.eq.${digits},canonical_phone.eq.${digits}`);
+    const { data: rows, error: threadError } = await threads;
+    if (threadError) throw new Error(threadError.message);
     const ids = ((rows ?? []) as Array<{ id: string }>).map((r) => r.id);
-    if (ids.length === 0) return false;
+    if (ids.length === 0) return "none";
     let inbound = (db as any)
       .from("whatsapp_messages")
       .select("body, metadata")
@@ -782,11 +786,14 @@ async function guestSignalledPaymentSince(
       .order("sent_at", { ascending: false })
       .limit(40);
     if (since) inbound = inbound.gte("sent_at", since);
-    const { data: msgs } = await inbound;
-    return guestSignalledPayment((msgs ?? []) as Array<{ body: string | null; metadata: Record<string, unknown> | null }>);
+    const { data: msgs, error: messageError } = await inbound;
+    if (messageError) throw new Error(messageError.message);
+    return guestSignalledPayment((msgs ?? []) as Array<{ body: string | null; metadata: Record<string, unknown> | null }>)
+      ? "signalled"
+      : "none";
   } catch (e) {
     console.warn("[ManagerNotifier] cek sinyal pembayaran gagal:", e instanceof Error ? e.message : e);
-    return false;
+    return "unknown";
   }
 }
 
@@ -809,7 +816,7 @@ export async function notifyBookingExpired(db: Db, bookingId: string): Promise<v
     const guestName = b.guests?.full_name ?? "Tamu";
     const guestPhone = b.guests?.phone ? ` (${b.guests.phone})` : "";
     const roomName = summarizeBookingRooms(b.booking_rooms);
-    const paymentSignalled = await guestSignalledPaymentSince(
+    const paymentSignal = await checkGuestPaymentSignalSince(
       db,
       b.guest_id ?? null,
       b.guests?.phone ?? null,
@@ -824,7 +831,7 @@ export async function notifyBookingExpired(db: Db, bookingId: string): Promise<v
       `Total: ${formatRupiah(b.total_amount)}\n` +
       `Sumber: ${sourceLabel(b.source)}\n\n` +
       `Kode Booking:\n${b.reference_code ?? b.id}\n\n` +
-      expiredBookingClosingNote(paymentSignalled);
+      expiredBookingClosingNote(paymentSignal === "signalled");
 
     const waToken = await getWaToken(db);
     const managers = (await getActiveManagers(db)).filter((m) => !!m.phone);

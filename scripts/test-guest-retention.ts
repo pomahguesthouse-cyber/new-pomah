@@ -37,7 +37,7 @@ import {
   type ReminderBooking,
   type RetentionMessage,
 } from "../src/services/guest-retention.service";
-import { expiredBookingClosingNote } from "../src/services/manager-notifier.service";
+import { checkGuestPaymentSignalSince, expiredBookingClosingNote } from "../src/services/manager-notifier.service";
 
 const H = 60 * 60_000;
 const M = 60_000;
@@ -451,6 +451,8 @@ for (const question of [
   assert.match(staffAlert, /Fadia Ayu/);
   assert.match(staffAlert, /PG-ABCDE/);
   assert.match(staffAlert, /12\.35 WIB/);
+  assert.match(staffAlert, /ditahan sampai staf menandai lunas atau membatalkan/);
+  assert.doesNotMatch(staffAlert, /batal otomatis/);
   const cron = readFileSync("src/routes/api.cron.guest-retention.ts", "utf8");
   assert.match(cron, /planPaymentReminder\(/);
   assert.match(cron, /payment-unrecorded:/, "staf dikabari lewat push sekali per booking");
@@ -459,6 +461,21 @@ for (const question of [
   assert.match(expiredBookingClosingNote(false), /tanpa pembayaran/);
   assert.doesNotMatch(expiredBookingClosingNote(true), /tanpa pembayaran|Follow up tamu/);
   assert.match(expiredBookingClosingNote(true), /Cek mutasi rekening/);
+  assert.equal(await checkGuestPaymentSignalSince(null as never, null, null, null), "none");
+  const brokenDb = {
+    from: (_table: string) => ({
+      select: (_columns: string) => ({
+        limit: (_count: number) => ({
+          eq: (_column: string, _value: string) => Promise.resolve({ data: null, error: { message: "database down" } }),
+        }),
+      }),
+    }),
+  };
+  assert.equal(
+    await checkGuestPaymentSignalSince(brokenDb as never, "guest-id", null, null),
+    "unknown",
+    "database yang gagal dibaca harus menahan booking",
+  );
 
   const full = buildPaymentReminderMessage(booking({ expires_at: "2026-12-07T05:35:00Z" }));
   assert.match(full, /PG-ABCDE/);

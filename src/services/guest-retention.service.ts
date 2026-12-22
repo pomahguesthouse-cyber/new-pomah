@@ -560,8 +560,8 @@ export function buildUnrecordedPaymentStaffAlert(b: ReminderBooking, guestName?:
     `⚠️ PEMBAYARAN BELUM DICATAT\n\n` +
     `${name} sudah mengirim bukti / menyatakan sudah transfer untuk booking ${code}, ` +
     `tetapi statusnya masih belum dibayar.\n` +
-    `Booking batal otomatis pukul ${clockWIB(String(b.expires_at))}. ` +
-    `Mohon cek mutasi rekening dan tandai pembayarannya.`
+    `Batas pembayaran pukul ${clockWIB(String(b.expires_at))}. ` +
+    `Booking akan ditahan sampai staf menandai lunas atau membatalkan. Mohon cek mutasi rekening dan catat pembayarannya.`
   );
 }
 

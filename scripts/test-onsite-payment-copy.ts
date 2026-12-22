@@ -233,6 +233,16 @@ const base = {
 };
 assert.equal(shouldExpireUnpaidBooking({ ...base, payment_method: "transfer" }, NOW), true);
 assert.equal(shouldExpireUnpaidBooking({ ...base, payment_method: null }, NOW), true);
+assert.equal(
+  shouldExpireUnpaidBooking({ ...base, payment_method: "transfer" }, NOW, "signalled"),
+  false,
+  "bukti/pernyataan transfer menahan booking untuk dicek staf",
+);
+assert.equal(
+  shouldExpireUnpaidBooking({ ...base, payment_method: "transfer" }, NOW, "unknown"),
+  false,
+  "kegagalan membaca bukti tidak boleh membatalkan booking",
+);
 assert.equal(shouldExpireUnpaidBooking({ ...base, payment_method: "onsite" }, NOW), false);
 assert.equal(shouldExpireUnpaidBooking({ ...base, payment_method: "cash" }, NOW), false);
 assert.equal(
@@ -278,6 +288,9 @@ assert.match(pdf, /invoiceTransactionStatusLabel\(booking\)/);
 const cron = readFileSync("src/routes/api.cron.expire-bookings.ts", "utf8");
 assert.match(cron, /shouldExpireUnpaidBooking/);
 assert.match(cron, /expires_at", "is", null/);
+assert.match(cron, /checkGuestPaymentSignalSince/);
+assert.match(cron, /shouldExpireUnpaidBooking\(row, nowMs, signal\)/);
+assert.match(cron, /payment-review-hold:/);
 
 const recovery = readFileSync("src/services/invoice-recovery.service.ts", "utf8");
 assert.match(recovery, /generateAndSendInvoiceNotification/);

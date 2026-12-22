@@ -17,6 +17,8 @@ export function computeBookingExpiryIso(now = Date.now()): string {
  * dan sudah lewat expires_at. Bayar di tempat (termasuk payment_method
  * "Bayar di tempat saat check-in") dan expires_at kosong dilewati.
  */
+export type PaymentSignalStatus = "none" | "signalled" | "unknown";
+
 export function shouldExpireUnpaidBooking(
   row: {
     status?: string | null;
@@ -25,6 +27,7 @@ export function shouldExpireUnpaidBooking(
     expires_at?: string | null;
   },
   now = Date.now(),
+  paymentSignal: PaymentSignalStatus = "none",
 ): boolean {
   if (String(row.status ?? "") !== "pending") return false;
   if (String(row.payment_status ?? "") !== "unpaid") return false;
@@ -32,5 +35,8 @@ export function shouldExpireUnpaidBooking(
   if (!row.expires_at) return false;
   const deadline = Date.parse(row.expires_at);
   if (!Number.isFinite(deadline)) return false;
+  // Bukti yang sudah masuk, atau hasil pemeriksaan yang tidak pasti, wajib
+  // ditahan agar kamar tidak lepas sebelum staf mengambil keputusan.
+  if (paymentSignal !== "none") return false;
   return deadline < now;
 }
