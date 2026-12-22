@@ -17,15 +17,19 @@ type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
 };
 
-let serverEntryPromise: Promise<ServerEntry> | undefined;
+// Simpan hanya modul yang SUDAH selesai dimuat, bukan Promise-nya. Di
+// Cloudflare Workers, Promise milik request pertama tidak boleh ditunggu
+// oleh pengunjung berikutnya: bila request pertama berakhir lebih dulu,
+// pengunjung lain menggantung sampai runtime membatalkan request-nya.
+let serverEntry: ServerEntry | undefined;
 
 async function getServerEntry(): Promise<ServerEntry> {
-  if (!serverEntryPromise) {
-    serverEntryPromise = import("@tanstack/react-start/server-entry").then(
-      (m) => (m as { default?: ServerEntry }).default ?? (m as unknown as ServerEntry),
-    );
-  }
-  return serverEntryPromise;
+  if (serverEntry) return serverEntry;
+  // Lokal untuk request ini. Runtime tetap memuat modul hanya satu kali.
+  const loaded = await import("@tanstack/react-start/server-entry");
+  const resolved = (loaded as { default?: ServerEntry }).default ?? (loaded as unknown as ServerEntry);
+  serverEntry = resolved;
+  return resolved;
 }
 
 function brandedErrorResponse(): Response {

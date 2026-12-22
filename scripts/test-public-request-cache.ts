@@ -285,6 +285,14 @@ for (const file of sources) {
   assert.doesNotMatch(src, /Promise<[^;\n]*>\s*\|\s*null\s*=\s*null/);
   assert.doesNotMatch(src, /Map<[^>\n]*Promise/);
 }
+// Titik masuk server dilewati setiap pengunjung: tidak boleh ada Promise
+// tingkat modul yang dibagi antar request, termasuk Promise dynamic import.
+for (const file of ["src/server.ts", "src/services/meta-image-transcode.ts"]) {
+  const src = readFileSync(file, "utf8");
+  assert.doesNotMatch(src, /^(?:let|var|const)\s+\w+\s*:\s*Promise</m, `${file} shares a module-level Promise`);
+  assert.doesNotMatch(src, /^(?:let|var)\s+\w*[Pp]romise\w*\b/m, `${file} shares a module-level Promise`);
+}
+assert.match(readFileSync("src/server.ts", "utf8"), /if \(serverEntry\) return serverEntry;/);
 assert.match(readFileSync("src/public/lib/public-property.server.ts", "utf8"), /loadResolved\(/);
 assert.match(readFileSync("src/public/functions/public.functions.ts", "utf8"), /loadResolved\(/);
 assert.match(readFileSync("src/public/functions/google-reviews.functions.ts", "utf8"), /loadResolved\(/);

@@ -17,3 +17,6 @@
 
 - Manager operational booking edits use the service-role-only atomic manager_edit_booking RPC after caller-role verification; retained rooms use stored rates/extra beds, new rooms use database catalog rates with zero extra beds, and total is recalculated only for changed dates/rooms so form prices cannot override billing.
 - A staff-silence bypass carries its pause end through every later pause gate (`effectivePauseForTurn`); only longer pauses such as admin handoff still silence the turn, otherwise the bypassed reply is dropped before sending.
+
+- Module-level caches reachable from request handlers store only finished values, never an in-flight Promise (dynamic imports included); a Promise shared across requests can hang later visitors on Cloudflare Workers.
+- `src/routes/mcp.ts` is hand-owned (generator banner removed) and wraps the MCP handler so authenticated GET stream requests get 405; the stateless transport's idle stream is cancelled by Workers as a hung request.

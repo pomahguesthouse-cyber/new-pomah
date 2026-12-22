@@ -94,6 +94,7 @@
     "test:auth-return": "tsx scripts/test-auth-return.ts",
     "test:city-guide": "tsx scripts/test-city-guide.ts",
     "test:public-request-cache": "tsx scripts/test-public-request-cache.ts",
+    "test:mcp-stream-guard": "tsx scripts/test-mcp-stream-guard.ts",
     "test:city-guide-labels": "tsx scripts/test-city-guide-location-labels.ts",
     "test:room-spec-label": "tsx scripts/test-room-spec-label.ts",
     "test:promo-content": "tsx scripts/test-promo-content.ts",

@@ -14,9 +14,13 @@ type ImageDataLike = { data: Uint8ClampedArray; width: number; height: number };
 type DecodeFn = (input: ArrayBuffer) => Promise<ImageDataLike>;
 type EncodeFn = (image: ImageDataLike, options?: { quality?: number }) => Promise<ArrayBuffer>;
 
-let codecsPromise: Promise<{ decode: DecodeFn; encode: EncodeFn } | null> | null = null;
+type Codecs = { decode: DecodeFn; encode: EncodeFn };
 
-async function loadCodecs(): Promise<{ decode: DecodeFn; encode: EncodeFn } | null> {
+// Hanya hasil yang sudah selesai yang disimpan antar request; Promise
+// in-flight tidak boleh dibagi ke request lain di Cloudflare Workers.
+let loadedCodecs: { value: Codecs | null } | null = null;
+
+async function loadCodecs(): Promise<Codecs | null> {
   try {
     const { createRequire } = await import("node:module");
     const { readFileSync } = await import("node:fs");
@@ -37,9 +41,11 @@ async function loadCodecs(): Promise<{ decode: DecodeFn; encode: EncodeFn } | nu
   }
 }
 
-function codecs(): Promise<{ decode: DecodeFn; encode: EncodeFn } | null> {
-  if (!codecsPromise) codecsPromise = loadCodecs();
-  return codecsPromise;
+async function codecs(): Promise<Codecs | null> {
+  if (loadedCodecs) return loadedCodecs.value;
+  const value = await loadCodecs();
+  loadedCodecs = { value };
+  return value;
 }
 
 export async function transcodeWebpToJpeg(bytes: Uint8Array): Promise<Uint8Array | null> {
