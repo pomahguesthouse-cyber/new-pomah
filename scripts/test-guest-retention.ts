@@ -13,6 +13,9 @@ import {
   buildDemandAlertMessage,
   buildLeadFollowupMessage,
   buildPaymentReminderMessage,
+  buildUnrecordedPaymentStaffAlert,
+  guestSignalledPayment,
+  planPaymentReminder,
   buildWaitlistOpenMessage,
   buildWaitlistTag,
   countDemandByNight,
@@ -430,6 +433,27 @@ for (const question of [
     "bayar di tempat",
   );
   assert.equal(shouldRemindPayment(booking({ expires_at: null }), NOW, false), false);
+
+  // Insiden 22 Des 2026 (PG-QQ75C): bukti transfer masuk 15.33, pengingat tetap terkirim 16.10.
+  const proof = [{ body: "[Tamu mengirim lampiran bukti transfer pembayaran]", metadata: { payment_proof_candidate: true } }];
+  assert.equal(guestSignalledPayment(proof), true, "lampiran bukti transfer");
+  assert.equal(guestSignalledPayment([{ body: "Ini sudah aku tf kak", metadata: {} }]), true);
+  assert.equal(guestSignalledPayment([{ body: "sudah DP ya kak", metadata: null }]), true);
+  assert.equal(guestSignalledPayment([{ body: "Nanti jam 4 kurang aku sampe ya kak", metadata: {} }]), false);
+  assert.equal(guestSignalledPayment([{ body: "nanti aku transfer ya kak", metadata: {} }]), false);
+  assert.equal(guestSignalledPayment([{ body: "no reknya masih sama kak?", metadata: {} }]), false);
+  assert.equal(planPaymentReminder(booking(), NOW, false, false), "remind");
+  assert.equal(planPaymentReminder(booking(), NOW, false, true), "staff_check", "sudah transfer → staf, bukan tamu");
+  assert.equal(planPaymentReminder(booking(), NOW, true, true), "skip");
+  assert.equal(planPaymentReminder(booking({ payment_status: "paid" }), NOW, false, true), "skip");
+  const staffAlert = buildUnrecordedPaymentStaffAlert(booking({ expires_at: "2026-12-07T05:35:00Z" }), "Fadia Ayu");
+  assert.match(staffAlert, /Fadia Ayu/);
+  assert.match(staffAlert, /PG-ABCDE/);
+  assert.match(staffAlert, /12\.35 WIB/);
+  const cron = readFileSync("src/routes/api.cron.guest-retention.ts", "utf8");
+  assert.match(cron, /planPaymentReminder\(/);
+  assert.match(cron, /payment-unrecorded:/, "staf dikabari lewat push sekali per booking");
+  assert.doesNotMatch(cron, /shouldRemindPayment\(/, "cron tidak melewati pemeriksaan bukti transfer");
 
   const full = buildPaymentReminderMessage(booking({ expires_at: "2026-12-07T05:35:00Z" }));
   assert.match(full, /PG-ABCDE/);

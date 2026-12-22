@@ -17,6 +17,7 @@ import {
   buildPaymentProofStaffNotice,
   claimPaymentProofStaffNotice,
   classifyMetaMediaLookupFailure,
+  inboundMediaResumeDue,
   inboundStoragePath,
   isPaymentProofCandidate,
   needsInboundMediaBackfill,
@@ -767,6 +768,78 @@ function storageClient(failBucket = false) {
   assert.match(summary, /SUMMARY_REFRESH_ACTIVE_WINDOW_MS = 14 \* 24 \* 60 \* 60 \* 1000/);
   const server = fs.readFileSync("src/server.ts", "utf8");
   assert.match(server, /\/api\/cron\/wa-summary-refresh/);
+}
+
+// ─── Insiden 22 Des 2026: file tersimpan, job mati sebelum OCR ──────────────
+{
+  const now = new Date("2026-12-22T08:35:23.000Z");
+  const sentAt = "2026-12-22T08:33:12.000Z";
+  const stuck = {
+    meta_media_id: "meta-img",
+    media_type: "image",
+    mime_type: "image/jpeg",
+    payment_proof_candidate: true,
+    media_download_status: "stored",
+    storage_path: "6285600946514/2026-12/c1.jpg",
+  };
+  assert.equal(inboundMediaResumeDue(stuck, now), true, "tersimpan tanpa OCR → dilanjutkan");
+  assert.equal(
+    inboundMediaResumeDue({ ...stuck, media_stored_at: "2026-12-22T08:35:00.000Z" }, now),
+    false,
+    "job mungkin masih berjalan",
+  );
+  assert.equal(inboundMediaResumeDue({ ...stuck, media_attempts: 3 }, now), false, "percobaan dibatasi");
+  assert.equal(
+    inboundMediaResumeDue({ ...stuck, ocr_status: "ok", payment_proof_notified: true }, now),
+    false,
+    "sudah selesai",
+  );
+  assert.equal(inboundMediaResumeDue({ ...stuck, payment_proof_candidate: false }, now), false);
+  assert.equal(
+    selectInboundMediaSweep([{ id: "stuck", sentAt, metadata: stuck }], now, { days: 30, limit: 5, maxAttempts: 3 }).length,
+    1,
+    "sweeper memilih bukti yang terhenti",
+  );
+
+  const h = harness({ awaiting: true, bookingRef: "PG-QQ75C" });
+  h.meta.set("msg-stuck", { ...stuck });
+  let read = 0;
+  let uploads = 0;
+  let applied = 0;
+  const result = await processInboundMedia(
+    imageInput({ messageId: "msg-stuck", sentAt, now }),
+    {
+      ...h.deps,
+      upload: async () => {
+        uploads += 1;
+        return { ok: true };
+      },
+      readStored: async (path) => {
+        read += 1;
+        assert.equal(path, stuck.storage_path);
+        return JPEG;
+      },
+      autoApply: async () => {
+        applied += 1;
+        return { status: "waiting_mutation" };
+      },
+    },
+  );
+  assert.equal(read, 1, "memakai file yang sudah tersimpan");
+  assert.equal(h.downloads(), 0, "tidak mengunduh ulang dari Meta");
+  assert.equal(uploads, 0, "tidak mengunggah ulang");
+  assert.equal(result.ocrStatus, "ok");
+  assert.equal(result.storagePath, stuck.storage_path);
+  assert.equal(applied, 1, "pencatatan pembayaran otomatis dijalankan");
+  assert.equal(h.notices.length, 1, "staf dikabari");
+  assert.equal(h.notices[0]?.bookingRef, "PG-QQ75C");
+  const after = h.meta.get("msg-stuck") ?? {};
+  assert.equal(after.payment_proof_notified, true);
+  assert.equal(after.media_attempts, 1);
+  assert.equal(inboundMediaResumeDue(after, new Date(now.getTime() + 5 * 60_000)), false, "tidak diulang");
+
+  const inbox = fs.readFileSync("src/services/whatsapp-meta-inbox.service.ts", "utf8");
+  assert.match(inbox, /stored && !inboundMediaResumeDue\(row\.metadata\)/, "retry webhook tidak menganggap bukti beres");
 }
 
 console.log("test-wa-inbound-media: OK");

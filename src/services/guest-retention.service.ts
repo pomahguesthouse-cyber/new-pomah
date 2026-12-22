@@ -18,6 +18,7 @@
 import { formatStayEcho } from "@/lib/id-date";
 import { isClearThanks } from "@/ai/router/message-gates";
 import { allowsDeposit, isOnsitePaymentMethod, requiredDepositAmount } from "@/lib/deposit-policy";
+import { isGuestCompletedPaymentStatement } from "@/ai/state-machine/booking-inline-answers";
 
 const HOUR = 60 * 60_000;
 const MINUTE = 60_000;
@@ -517,6 +518,51 @@ export function shouldRemindPayment(
   if (!Number.isFinite(deadline)) return false;
   const remaining = deadline - nowMs;
   return remaining <= PAYMENT_REMINDER_BEFORE_MS && remaining > PAYMENT_REMINDER_MIN_REMAINING_MS;
+}
+
+export interface PaymentSignalMessage {
+  body: string | null;
+  metadata: Record<string, unknown> | null;
+}
+
+/**
+ * Tamu sudah mengirim lampiran bukti transfer atau menyatakan sudah transfer
+ * sejak booking dibuat. Pesan yang dikirim harus pesan MASUK setelah booking dibuat.
+ */
+export function guestSignalledPayment(messages: PaymentSignalMessage[]): boolean {
+  return messages.some(
+    (m) =>
+      m.metadata?.payment_proof_candidate === true ||
+      isGuestCompletedPaymentStatement(String(m.body ?? "")),
+  );
+}
+
+export type PaymentReminderPlan = "remind" | "staff_check" | "skip";
+
+/**
+ * Tamu yang sudah mengirim bukti / menyatakan transfer tidak diingatkan lagi:
+ * yang belum beres adalah pencatatan di sisi kami, jadi staf yang dikabari.
+ */
+export function planPaymentReminder(
+  b: ReminderBooking,
+  nowMs: number,
+  alreadyReminded: boolean,
+  signalledPayment: boolean,
+): PaymentReminderPlan {
+  if (!shouldRemindPayment(b, nowMs, alreadyReminded)) return "skip";
+  return signalledPayment ? "staff_check" : "remind";
+}
+
+export function buildUnrecordedPaymentStaffAlert(b: ReminderBooking, guestName?: string | null): string {
+  const code = b.reference_code ?? "tanpa kode";
+  const name = (guestName ?? "").trim() || "Tamu";
+  return (
+    `⚠️ PEMBAYARAN BELUM DICATAT\n\n` +
+    `${name} sudah mengirim bukti / menyatakan sudah transfer untuk booking ${code}, ` +
+    `tetapi statusnya masih belum dibayar.\n` +
+    `Booking batal otomatis pukul ${clockWIB(String(b.expires_at))}. ` +
+    `Mohon cek mutasi rekening dan tandai pembayarannya.`
+  );
 }
 
 function nightsBetween(ci: string | null, co: string | null): number | null {

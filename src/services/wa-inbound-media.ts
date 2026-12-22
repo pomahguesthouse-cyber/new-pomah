@@ -330,6 +330,42 @@ export function inboundMediaStatusEligible(
   return false;
 }
 
+/** Jeda sebelum job yang terhenti dianggap mati (OCR dibatasi 30 dtk). */
+export const INBOUND_MEDIA_RESUME_GRACE_MS = 60_000;
+
+/** Unduh, OCR, dan keputusan notifikasi staf sudah tercatat semua. */
+export function inboundMediaJobComplete(
+  metadata: Record<string, unknown> | null | undefined,
+): boolean {
+  return (
+    metadata?.media_download_status === "stored" &&
+    typeof metadata.storage_path === "string" &&
+    !!metadata.storage_path &&
+    typeof metadata.ocr_status === "string" &&
+    typeof metadata.payment_proof_notified === "boolean"
+  );
+}
+
+/**
+ * Bukti transfer yang filenya sudah tersimpan tetapi job-nya terhenti sebelum
+ * OCR/notifikasi staf selesai. Tanpa ini bukti dianggap beres, pembayaran tidak
+ * pernah tercatat, dan tamu tetap menerima pengingat pembayaran.
+ */
+export function inboundMediaResumeDue(
+  metadata: Record<string, unknown> | null | undefined,
+  now: Date = new Date(),
+  maxAttempts: number = INBOUND_MEDIA_MAX_ATTEMPTS,
+): boolean {
+  if (metadata?.payment_proof_candidate !== true) return false;
+  if (metadata.media_download_status !== "stored") return false;
+  if (typeof metadata.storage_path !== "string" || !metadata.storage_path.trim()) return false;
+  if (inboundMediaJobComplete(metadata)) return false;
+  if (mediaAttemptCount(metadata) >= maxAttempts) return false;
+  const storedAt = typeof metadata.media_stored_at === "string" ? Date.parse(metadata.media_stored_at) : NaN;
+  if (Number.isFinite(storedAt) && now.getTime() - storedAt < INBOUND_MEDIA_RESUME_GRACE_MS) return false;
+  return true;
+}
+
 export function planPaymentProofGuestReply(input: {
   body?: string | null;
   mediaType?: string | null;
@@ -605,6 +641,8 @@ export interface InboundMediaDeps {
     mime: string,
   ) => Promise<{ ok: true } | { ok: false; reason: string }>;
   readMetadata?: (messageId: string) => Promise<Record<string, unknown> | null>;
+  /** Baca ulang file yang sudah tersimpan saat melanjutkan job yang terhenti. */
+  readStored?: (path: string) => Promise<Uint8Array | null>;
   saveMetadata: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   analyze?: (dataUri: string, phone: string, messageId: string) => Promise<PaymentProofResult>;
   loadPaymentContext?: (phone: string) => Promise<AwaitingPaymentContext>;
@@ -661,15 +699,9 @@ export async function processInboundMedia(
   let existing: Record<string, unknown> | null = null;
   try {
     existing = asRecord(await deps.readMetadata?.(input.messageId));
-    if (
-      existing?.media_download_status === "stored" &&
-      typeof existing.storage_path === "string" &&
-      existing.storage_path &&
-      typeof existing.ocr_status === "string" &&
-      (existing.payment_proof_notified === true || existing.payment_proof_notified === false)
-    ) {
+    if (existing && inboundMediaJobComplete(existing)) {
       return empty({
-        storagePath: existing.storage_path,
+        storagePath: String(existing.storage_path),
         mediaDownloadStatus: "stored",
         mediaSize: typeof existing.media_size === "number" ? existing.media_size : null,
         ocrStatus: existing.ocr_status === "ok" || existing.ocr_status === "failed" ? existing.ocr_status : "skipped",
@@ -678,7 +710,36 @@ export async function processInboundMedia(
       });
     }
 
-    const fetched = await deps.download(input.media.mediaId);
+    // Lanjutkan job yang terhenti setelah file tersimpan: pakai file itu,
+    // jangan mengunduh ulang dari Meta. Percobaan dihitung supaya tidak berulang tanpa batas.
+    const jobNow = input.now ?? new Date();
+    let resumed: { path: string; bytes: Uint8Array; mime: string } | null = null;
+    if (existing && inboundMediaResumeDue(existing, jobNow) && typeof existing.storage_path === "string") {
+      await deps.saveMetadata(input.messageId, {
+        media_attempts: mediaAttemptCount(existing) + 1,
+        media_stored_at: jobNow.toISOString(),
+      });
+      let storedBytes: Uint8Array | null = null;
+      try {
+        storedBytes = deps.readStored ? await deps.readStored(existing.storage_path) : null;
+      } catch (e) {
+        console.warn("[wa-inbound] baca ulang file tersimpan gagal:", e instanceof Error ? e.message : e);
+      }
+      if (storedBytes && storedBytes.byteLength > 0) {
+        resumed = {
+          path: existing.storage_path,
+          bytes: storedBytes,
+          mime:
+            canonicalMime(typeof existing.mime_type === "string" ? existing.mime_type : null) ||
+            canonicalMime(input.media.mimeType) ||
+            "image/jpeg",
+        };
+      }
+    }
+
+    const fetched: MetaMediaFetchResult = resumed
+      ? { ok: true, bytes: resumed.bytes, mime: resumed.mime, size: resumed.bytes.byteLength }
+      : await deps.download(input.media.mediaId);
     if (!fetched.ok) {
       const status = mediaDownloadStatus(false, fetched.reason);
       const ocrReason = fetched.reason || "download_failed";
@@ -705,14 +766,18 @@ export async function processInboundMedia(
     }
 
     const mime = canonicalMime(fetched.mime) || canonicalMime(input.media.mimeType) || "application/octet-stream";
-    const path = inboundStoragePath({
-      phone: input.phone,
-      messageId: input.messageId,
-      mimeType: mime,
-      fileName: input.media.fileName,
-      at: input.at,
-    });
-    const uploaded = await deps.upload(path, fetched.bytes, mime);
+    const path =
+      resumed?.path ??
+      inboundStoragePath({
+        phone: input.phone,
+        messageId: input.messageId,
+        mimeType: mime,
+        fileName: input.media.fileName,
+        at: input.at,
+      });
+    const uploaded: { ok: true } | { ok: false; reason: string } = resumed
+      ? { ok: true }
+      : await deps.upload(path, fetched.bytes, mime);
     const downloadStatus = uploaded.ok ? "stored" : mediaDownloadStatus(false, uploaded.reason);
     if (!uploaded.ok && uploaded.reason === "bucket_missing") {
       console.warn(
@@ -726,7 +791,9 @@ export async function processInboundMedia(
 
     await deps.saveMetadata(input.messageId, {
       storage_bucket: WA_INBOUND_BUCKET,
-      ...(uploaded.ok ? { storage_path: path, media_size: fetched.size } : {}),
+      ...(uploaded.ok
+        ? { storage_path: path, media_size: fetched.size, media_stored_at: jobNow.toISOString() }
+        : {}),
       media_download_status: downloadStatus,
       mime_type: mime,
       ...(input.media.fileName ? { file_name: input.media.fileName } : {}),
@@ -927,6 +994,18 @@ export function needsInboundMediaBackfill(
   return sent >= now.getTime() - windowMs;
 }
 
+function resumeWithinWindow(
+  row: { sentAt: string; metadata: Record<string, unknown> | null },
+  now: Date,
+  days: number,
+  maxAttempts: number,
+): boolean {
+  if (!inboundMediaResumeDue(row.metadata, now, maxAttempts)) return false;
+  const sent = Date.parse(row.sentAt);
+  if (!Number.isFinite(sent)) return false;
+  return sent >= now.getTime() - Math.max(1, days) * 24 * 60 * 60 * 1000;
+}
+
 export interface InboundMediaSweepOptions {
   now?: Date;
   days?: number;
@@ -949,6 +1028,10 @@ export function selectInboundMediaSweep<T extends { sentAt: string; metadata: Re
   const selected: T[] = [];
   for (const row of rows) {
     if (selected.length >= limit) break;
+    if (resumeWithinWindow(row, now, days, maxAttempts)) {
+      selected.push(row);
+      continue;
+    }
     if (!needsInboundMediaBackfill(row, now, days)) continue;
     if (!inboundMediaStatusEligible(row.metadata, maxAttempts)) continue;
     selected.push(row);
@@ -991,6 +1074,9 @@ type StorageAdmin = {
         body: Uint8Array | Buffer,
         options: { contentType: string; upsert: boolean },
       ) => Promise<{ error: { message?: string } | null }>;
+      download?: (
+        path: string,
+      ) => Promise<{ data: Blob | null; error: { message?: string } | null }>;
     };
   };
   from: (table: string) => any;
@@ -1113,6 +1199,13 @@ export async function runInboundMediaJob(
         .eq("id", messageId)
         .maybeSingle();
       return asRecord(data?.metadata);
+    },
+    readStored: async (path) => {
+      const bucket = admin.storage?.from(WA_INBOUND_BUCKET);
+      if (!bucket?.download) return null;
+      const { data, error } = await bucket.download(path);
+      if (error || !data) return null;
+      return new Uint8Array(await data.arrayBuffer());
     },
     saveMetadata: (messageId, patch) => saveMessageMetadata(admin as never, { messageId, metadata: patch }),
     analyze: (dataUri, phone, messageId) => modules.analyzePaymentProof(admin, dataUri, phone, messageId),

@@ -15,6 +15,7 @@ import { saveInboundMessage, saveMessageMetadata } from "@/repositories/message.
 import { classifyMessageIntent } from "@/webhook/intent-classifier";
 import { queueUpsert, resolveQueueTiming } from "@/services/queue.service";
 import {
+  inboundMediaResumeDue,
   isPaymentProofCandidate,
   PAYMENT_PROOF_PLACEHOLDER,
   runInboundMediaJob,
@@ -251,8 +252,11 @@ async function awaitInboundMedia(
   if (!media) return;
   const row = await readInboundMessageRow(admin, messageId);
   if (row.ok) {
-    if (typeof row.metadata.storage_path === "string" && row.metadata.storage_path.trim()) return;
-    if (row.metadata.media_download_status === "stored") return;
+    const stored =
+      (typeof row.metadata.storage_path === "string" && !!row.metadata.storage_path.trim()) ||
+      row.metadata.media_download_status === "stored";
+    // File tersimpan tetapi OCR/notifikasi belum selesai: lanjutkan, jangan dianggap beres.
+    if (stored && !inboundMediaResumeDue(row.metadata)) return;
   }
   const sentAt = row.sentAt;
   const run = options?.runMedia ?? ((db, input) => runInboundMediaJob(db as never, input));

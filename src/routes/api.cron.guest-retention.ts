@@ -18,6 +18,7 @@ import {
   buildDemandAlertMessage,
   buildLeadFollowupMessage,
   buildPaymentReminderMessage,
+  buildUnrecordedPaymentStaffAlert,
   buildWaitlistOpenMessage,
   countDemandByNight,
   isQuietHourWIB,
@@ -26,8 +27,10 @@ import {
   planDemandAlerts,
   planLeadFollowup,
   planWaitlist,
-  shouldRemindPayment,
+  guestSignalledPayment,
+  planPaymentReminder,
   type AskedStay,
+  type PaymentSignalMessage,
   type ReminderBooking,
   type RetentionMessage,
   type RoomTypeAvailability,
@@ -135,7 +138,7 @@ async function runPaymentReminders(nowMs: number): Promise<number> {
   const { data, error } = await db
     .from("bookings")
     .select(
-      "id, reference_code, status, payment_status, payment_method, expires_at, check_in, check_out, total_amount, guest_id",
+      "id, reference_code, status, payment_status, payment_method, expires_at, check_in, check_out, total_amount, guest_id, created_at",
     )
     .eq("status", "pending")
     .eq("payment_status", "unpaid")
@@ -145,9 +148,11 @@ async function runPaymentReminders(nowMs: number): Promise<number> {
   if (error) throw new Error(`bookings: ${error.message}`);
 
   let sent = 0;
-  for (const b of (data ?? []) as Array<ReminderBooking & { guest_id: string | null }>) {
+  for (const b of (data ?? []) as Array<
+    ReminderBooking & { guest_id: string | null; created_at: string | null }
+  >) {
     const { data: guest } = b.guest_id
-      ? await db.from("guests").select("phone").eq("id", b.guest_id).maybeSingle()
+      ? await db.from("guests").select("phone, full_name").eq("id", b.guest_id).maybeSingle()
       : { data: null };
     const thread = await threadForGuest(b.guest_id, guest?.phone ?? null);
     // Tanpa thread berarti tamu belum pernah chat: pesan bebas pasti ditolak Meta.
@@ -161,7 +166,30 @@ async function runPaymentReminders(nowMs: number): Promise<number> {
       .filter("metadata->>agent", "eq", PAYMENT_REMINDER_AGENT)
       .filter("metadata->>booking_id", "eq", b.id)
       .limit(1);
-    if (!shouldRemindPayment(b, nowMs, (prior ?? []).length > 0)) continue;
+    // Bukti transfer / pernyataan "sudah transfer" sejak booking dibuat:
+    // jangan tagih tamu lagi, kabari staf lewat push agar pembayarannya dicatat.
+    let inbound = db
+      .from("whatsapp_messages")
+      .select("body, metadata")
+      .eq("thread_id", thread.id)
+      .eq("direction", "in")
+      .order("sent_at", { ascending: false })
+      .limit(40);
+    if (b.created_at) inbound = inbound.gte("sent_at", b.created_at);
+    const { data: since } = await inbound;
+    const signalled = guestSignalledPayment((since ?? []) as PaymentSignalMessage[]);
+
+    const plan = planPaymentReminder(b, nowMs, (prior ?? []).length > 0, signalled);
+    if (plan === "skip") continue;
+    if (plan === "staff_check") {
+      await notifyStaffAction(db, {
+        dedupeKey: `payment-unrecorded:${b.id}`,
+        message: buildUnrecordedPaymentStaffAlert(b, guest?.full_name ?? null),
+        url: `/admin/whatsapp?thread=${thread.id}`,
+        relatedId: b.id,
+      });
+      continue;
+    }
 
     const ok = await recordThenSend({
       threadId: thread.id,
