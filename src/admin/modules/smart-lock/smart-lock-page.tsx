@@ -2,7 +2,9 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { Lock, Loader2, Trash2, Plus, Info } from "lucide-react";
+import { format } from "date-fns";
+import { id as idLocale } from "date-fns/locale";
+import { Lock, Loader2, Trash2, Plus, Info, RefreshCw, Calendar as CalendarIcon } from "lucide-react";
 import {
   listLockCodes,
   createLockCode,
@@ -20,6 +22,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Calendar } from "@/components/ui/calendar";
 
 // Daftar lock per kamar/lokasi (device_id dari Tuya). Tambahkan saat ada lock baru.
 const DEVICES: { id: string; label: string }[] = [
@@ -27,7 +32,17 @@ const DEVICES: { id: string; label: string }[] = [
   { id: "a3e2c91f203295f5281mug", label: "Family Room" },
 ];
 
-const toEpoch = (local: string) => Math.floor(new Date(local).getTime() / 1000);
+const randomPin = () => String(Math.floor(100000 + Math.random() * 900000)); // 6 digit
+
+function combine(date: Date | undefined, time: string): number | null {
+  if (!date || !time) return null;
+  const [h, m] = time.split(":").map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+  const d = new Date(date);
+  d.setHours(h, m, 0, 0);
+  return Math.floor(d.getTime() / 1000);
+}
+
 const fmt = (epoch: number) =>
   new Date(epoch * 1000).toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
 
@@ -38,13 +53,68 @@ function statusOf(c: { effective_time: number; invalid_time: number }) {
   return { label: "Aktif", cls: "bg-emerald-500/15 text-emerald-600" };
 }
 
+/** Date + time picker berkalender untuk satu field. */
+function DateTimeField({
+  label,
+  date,
+  time,
+  onDate,
+  onTime,
+}: {
+  label: string;
+  date: Date | undefined;
+  time: string;
+  onDate: (d: Date | undefined) => void;
+  onTime: (t: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="space-y-1.5">
+      <Label>{label}</Label>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button type="button" variant="outline" className="w-full justify-start font-normal">
+            <CalendarIcon className="w-4 h-4 mr-2 shrink-0 opacity-70" />
+            {date ? format(date, "d MMM yyyy", { locale: idLocale }) : "Pilih tanggal"}
+            {date && time ? ` · ${time}` : ""}
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-auto p-0" align="start">
+          <Calendar mode="single" selected={date} onSelect={onDate} initialFocus />
+          <div className="flex items-center gap-2 border-t p-3">
+            <Label htmlFor={`time-${label}`} className="text-xs text-muted-foreground">
+              Jam
+            </Label>
+            <Input
+              id={`time-${label}`}
+              type="time"
+              value={time}
+              onChange={(e) => onTime(e.target.value)}
+              className="h-8"
+            />
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
 export function SmartLockPage() {
   const qc = useQueryClient();
   const [deviceId, setDeviceId] = useState(DEVICES[0].id);
   const [guest, setGuest] = useState("");
-  const [pin, setPin] = useState("");
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
+
+  // PIN: mode otomatis vs manual
+  const [pinMode, setPinMode] = useState<"auto" | "manual">("auto");
+  const [autoPin, setAutoPin] = useState(randomPin);
+  const [manualPin, setManualPin] = useState("");
+  const pin = pinMode === "auto" ? autoPin : manualPin;
+
+  // Tanggal & jam (kalender)
+  const [startDate, setStartDate] = useState<Date | undefined>(new Date());
+  const [startTime, setStartTime] = useState("14:00");
+  const [endDate, setEndDate] = useState<Date | undefined>();
+  const [endTime, setEndTime] = useState("12:00");
 
   const deviceLabel = DEVICES.find((d) => d.id === deviceId)?.label ?? "";
 
@@ -58,22 +128,20 @@ export function SmartLockPage() {
   });
 
   const createMut = useMutation({
-    mutationFn: () =>
-      createFn({
-        data: {
-          deviceId,
-          name: `${deviceLabel} · ${guest || "Tamu"}`,
-          pin,
-          start: toEpoch(start),
-          end: toEpoch(end),
-        },
-      }),
+    mutationFn: () => {
+      const start = combine(startDate, startTime);
+      const end = combine(endDate, endTime);
+      if (!start || !end) throw new Error("Lengkapi tanggal & jam mulai dan berakhir.");
+      return createFn({
+        data: { deviceId, name: `${deviceLabel} · ${guest || "Tamu"}`, pin, start, end },
+      });
+    },
     onSuccess: () => {
-      toast.success("PIN dibuat & dikirim ke lock.");
+      toast.success(`PIN ${pin} dibuat & dikirim ke lock.`);
       setGuest("");
-      setPin("");
-      setStart("");
-      setEnd("");
+      setManualPin("");
+      setAutoPin(randomPin());
+      setEndDate(undefined);
       qc.invalidateQueries({ queryKey: ["lock-codes", deviceId] });
     },
     onError: (e: Error) => toast.error(`Gagal membuat PIN: ${e.message}`),
@@ -81,14 +149,21 @@ export function SmartLockPage() {
 
   const deleteMut = useMutation({
     mutationFn: (passwordId: number) => deleteFn({ data: { deviceId, passwordId } }),
-    onSuccess: () => {
-      toast.success("PIN dihapus dari lock.");
+    onSuccess: (res: any) => {
+      if (res?.alreadyExpired) toast.info("Kode sudah kedaluwarsa — otomatis nonaktif di lock.");
+      else toast.success("PIN dihapus dari lock.");
       qc.invalidateQueries({ queryKey: ["lock-codes", deviceId] });
     },
     onError: (e: Error) => toast.error(`Gagal menghapus: ${e.message}`),
   });
 
-  const canSubmit = pin && start && end && !createMut.isPending;
+  const pinValid = /^\d{4,10}$/.test(pin);
+  const canSubmit = pinValid && startDate && startTime && endDate && endTime && !createMut.isPending;
+
+  // Kode kedaluwarsa sudah otomatis nonaktif di lock & tidak bisa dihapus via Tuya — sembunyikan.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const activeCodes = codes.filter((c) => !c.invalid_time || c.invalid_time >= nowSec);
+  const expiredCount = codes.length - activeCodes.length;
 
   return (
     <div className="p-4 md:p-6 space-y-5">
@@ -109,7 +184,7 @@ export function SmartLockPage() {
         </span>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[360px_1fr]">
+      <div className="grid gap-5 lg:grid-cols-[380px_1fr]">
         <Card className="p-5">
           <h2 className="text-base font-semibold mb-1">PIN baru</h2>
           <p className="text-xs text-muted-foreground mb-4">Kode langsung aktif di lock terpilih.</p>
@@ -135,24 +210,58 @@ export function SmartLockPage() {
                 </SelectContent>
               </Select>
             </div>
+
             <div className="space-y-1.5">
               <Label htmlFor="guest">Nama tamu / karyawan</Label>
               <Input id="guest" value={guest} onChange={(e) => setGuest(e.target.value)} placeholder="mis. Budi — Kamar 3" />
             </div>
+
+            {/* Pilihan PIN: otomatis vs pilih sendiri */}
             <div className="space-y-1.5">
-              <Label htmlFor="pin">PIN (4–10 digit)</Label>
-              <Input id="pin" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="mis. 4821" />
+              <Label>Kode PIN</Label>
+              <ToggleGroup
+                type="single"
+                value={pinMode}
+                onValueChange={(v) => v && setPinMode(v as "auto" | "manual")}
+                className="justify-start"
+              >
+                <ToggleGroupItem value="auto" className="px-3">Otomatis</ToggleGroupItem>
+                <ToggleGroupItem value="manual" className="px-3">Pilih sendiri</ToggleGroupItem>
+              </ToggleGroup>
+
+              {pinMode === "auto" ? (
+                <div className="flex items-center gap-2">
+                  <Input value={autoPin} readOnly className="font-mono tracking-widest" />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={() => setAutoPin(randomPin())}
+                    aria-label="Buat ulang kode"
+                    title="Buat ulang kode"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                  </Button>
+                </div>
+              ) : (
+                <Input
+                  inputMode="numeric"
+                  value={manualPin}
+                  onChange={(e) => setManualPin(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                  placeholder="4–10 digit, mis. 4821"
+                  className="font-mono tracking-widest"
+                />
+              )}
+              {!pinValid && (
+                <p className="text-xs text-muted-foreground">PIN harus 4–10 digit angka.</p>
+              )}
             </div>
+
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="start">Mulai</Label>
-                <Input id="start" type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="end">Berakhir</Label>
-                <Input id="end" type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
-              </div>
+              <DateTimeField label="Mulai" date={startDate} time={startTime} onDate={setStartDate} onTime={setStartTime} />
+              <DateTimeField label="Berakhir" date={endDate} time={endTime} onDate={setEndDate} onTime={setEndTime} />
             </div>
+
             <Button type="submit" className="w-full" disabled={!canSubmit}>
               {createMut.isPending ? (
                 <>
@@ -177,11 +286,11 @@ export function SmartLockPage() {
             </div>
           ) : isError ? (
             <p className="text-sm text-destructive">{(error as Error).message}</p>
-          ) : codes.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">Belum ada kode di lock ini.</p>
+          ) : activeCodes.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">Belum ada kode aktif di lock ini.</p>
           ) : (
             <ul className="space-y-2">
-              {codes.map((c) => {
+              {activeCodes.map((c) => {
                 const st = statusOf(c);
                 return (
                   <li key={c.id} className="flex items-center justify-between gap-3 rounded-lg border p-3">
@@ -207,6 +316,11 @@ export function SmartLockPage() {
                 );
               })}
             </ul>
+          )}
+          {expiredCount > 0 && (
+            <p className="mt-3 text-xs text-muted-foreground">
+              {expiredCount} kode kedaluwarsa disembunyikan — sudah otomatis nonaktif di lock.
+            </p>
           )}
         </Card>
       </div>
