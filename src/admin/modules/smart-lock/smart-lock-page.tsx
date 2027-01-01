@@ -32,7 +32,7 @@ const DEVICES: { id: string; label: string }[] = [
   { id: "a3e2c91f203295f5281mug", label: "Family Room" },
 ];
 
-const randomPin = () => String(Math.floor(100000 + Math.random() * 900000)); // 6 digit
+const randomPin = () => String(Math.floor(1000000 + Math.random() * 9000000)); // 7 digit (lock WiFi)
 
 function combine(date: Date | undefined, time: string): number | null {
   if (!date || !time) return null;
@@ -157,7 +157,7 @@ export function SmartLockPage() {
     onError: (e: Error) => toast.error(`Gagal menghapus: ${e.message}`),
   });
 
-  const pinValid = /^\d{4,10}$/.test(pin);
+  const pinValid = /^\d{7}$/.test(pin);
   const canSubmit = pinValid && startDate && startTime && endDate && endTime && !createMut.isPending;
 
   // Kode kedaluwarsa sudah otomatis nonaktif di lock & tidak bisa dihapus via Tuya — sembunyikan.
@@ -247,13 +247,13 @@ export function SmartLockPage() {
                 <Input
                   inputMode="numeric"
                   value={manualPin}
-                  onChange={(e) => setManualPin(e.target.value.replace(/\D/g, "").slice(0, 10))}
-                  placeholder="4–10 digit, mis. 4821"
+                  onChange={(e) => setManualPin(e.target.value.replace(/\D/g, "").slice(0, 7))}
+                  placeholder="7 digit, mis. 2306794"
                   className="font-mono tracking-widest"
                 />
               )}
               {!pinValid && (
-                <p className="text-xs text-muted-foreground">PIN harus 4–10 digit angka.</p>
+                <p className="text-xs text-muted-foreground">PIN harus tepat 7 digit angka (lock WiFi).</p>
               )}
             </div>
 

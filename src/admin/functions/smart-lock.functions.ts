@@ -122,7 +122,7 @@ export const listLockCodes = createServerFn({ method: "POST" })
 const createInput = z.object({
   deviceId: z.string().trim().min(1).max(64),
   name: z.string().trim().max(60).default("Tamu"),
-  pin: z.string().trim().regex(/^\d{4,10}$/, "PIN harus 4–10 digit angka"),
+  pin: z.string().trim().regex(/^\d{7}$/, "PIN lock WiFi harus tepat 7 digit angka"),
   start: z.number().int().positive(), // epoch detik
   end: z.number().int().positive(),
 });
@@ -152,7 +152,6 @@ export const createLockCode = createServerFn({ method: "POST" })
         password_type: "ticket",
         effective_time: data.start,
         invalid_time: data.end,
-        time_zone: "Asia/Jakarta",
         ticket_id: ticket.ticket_id,
       },
     );
