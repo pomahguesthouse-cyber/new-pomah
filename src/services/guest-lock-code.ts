@@ -61,16 +61,23 @@ export async function issueAndSendGuestLockCode(params: {
   supabase: SupabaseClient;
   bookingId: string;
   deps?: {
-    send?: (phone: string, body: string) => Promise<{ ok: boolean; error?: string | null }>;
+    send?: (
+      phone: string,
+      body: string,
+      opts?: { fileUrl?: string; filename?: string },
+    ) => Promise<{ ok: boolean; error?: string | null }>;
   };
 }): Promise<LockCodeOutcome> {
   const db = params.supabase as any;
-  const send = params.deps?.send ?? ((phone: string, body: string) => sendGuestWhatsApp(phone, body));
+  const send =
+    params.deps?.send ??
+    ((phone: string, body: string, opts?: { fileUrl?: string; filename?: string }) =>
+      sendGuestWhatsApp(phone, body, opts));
 
   const { data: b, error } = await db
     .from("bookings")
     .select(
-      "id, reference_code, check_in, check_in_time, check_out, check_out_time, room_id, status, guests ( full_name, phone )",
+      "id, reference_code, check_in, check_in_time, check_out, check_out_time, room_id, status, guests ( full_name, phone ), properties ( public_domain )",
     )
     .eq("id", params.bookingId)
     .single();
@@ -112,7 +119,18 @@ export async function issueAndSendGuestLockCode(params: {
   }
 
   const body = buildLockCodeMessage({ guestName: guest?.full_name, deviceLabel: lock.label, pin, start, end });
-  const res = await send(phone, body);
+
+  // Video tutorial cara memasukkan kode (GIF → MP4, di public/). Dikirim sebagai
+  // media WhatsApp dengan kode sebagai caption. Bila domain tidak diketahui, kirim teks saja.
+  const domain = String((b.properties as any)?.public_domain ?? "pomahguesthouse.com").trim();
+  const base = (domain.startsWith("http") ? domain : `https://${domain}`).replace(/\/+$/, "");
+  const media = base
+    ? { fileUrl: `${base}/smartlock-tutorial.mp4`, filename: "cara-pakai-kode.mp4" }
+    : undefined;
+
+  let res = await send(phone, body, media);
+  // Bila kirim dengan media gagal (mis. URL video tak terjangkau), ulang tanpa media agar kode tetap sampai.
+  if (!res.ok && media) res = await send(phone, body);
   if (!res.ok) return { status: "failed", reason: res.error ?? "kirim WhatsApp gagal" };
   return { status: "sent", pin, deviceLabel: lock.label };
 }
