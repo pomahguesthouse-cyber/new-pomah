@@ -141,17 +141,19 @@ export const createLockCode = createServerFn({ method: "POST" })
     );
     const realKey = decryptTicketKey(ticket.ticket_key);
     const encrypted = encryptPassword(data.pin, realKey);
+    // Create memakai path TUNGGAL `temp-password` (list & delete memakai jamak `temp-passwords`).
     return await tuyaFetch(
       "POST",
-      `/v1.0/devices/${data.deviceId}/door-lock/temp-passwords`,
+      `/v1.0/devices/${data.deviceId}/door-lock/temp-password`,
       token,
       {
         name: data.name,
         password: encrypted,
         password_type: "ticket",
-        ticket_id: ticket.ticket_id,
         effective_time: data.start,
         invalid_time: data.end,
+        time_zone: "Asia/Jakarta",
+        ticket_id: ticket.ticket_id,
       },
     );
   });
