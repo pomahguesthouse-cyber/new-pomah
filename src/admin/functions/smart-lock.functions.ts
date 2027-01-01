@@ -82,15 +82,20 @@ async function getToken(): Promise<string> {
 const aesAlgo = (key: Buffer) =>
   key.length === 16 ? "aes-128-ecb" : key.length === 24 ? "aes-192-ecb" : "aes-256-ecb";
 
-function decryptTicketKey(ticketKeyHex: string): Buffer {
+// Dekripsi ticket_key (hex) memakai Access Secret, PKCS7, hasil dibaca sebagai string UTF-8.
+// String itulah kunci sebenarnya (umumnya 16 karakter → AES-128) untuk enkripsi PIN.
+function decryptTicketKey(ticketKeyHex: string): string {
   const key = Buffer.from(ACCESS_SECRET(), "utf8");
   const d = createDecipheriv(aesAlgo(key), key, null);
-  d.setAutoPadding(false);
-  return Buffer.concat([d.update(Buffer.from(ticketKeyHex, "hex")), d.final()]);
+  d.setAutoPadding(true);
+  const out = Buffer.concat([d.update(Buffer.from(ticketKeyHex, "hex")), d.final()]);
+  return out.toString("utf8");
 }
 
-function encryptPassword(pin: string, realKey: Buffer): string {
-  const c = createCipheriv(aesAlgo(realKey), realKey, null);
+// Enkripsi PIN dengan kunci hasil dekripsi (byte UTF-8 dari string), ECB + PKCS7, output hex uppercase.
+function encryptPassword(pin: string, keyStr: string): string {
+  const key = Buffer.from(keyStr, "utf8");
+  const c = createCipheriv(aesAlgo(key), key, null);
   c.setAutoPadding(true);
   return Buffer.concat([c.update(pin, "utf8"), c.final()]).toString("hex").toUpperCase();
 }
