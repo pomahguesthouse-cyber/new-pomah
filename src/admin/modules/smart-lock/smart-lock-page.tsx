@@ -149,8 +149,9 @@ export function SmartLockPage() {
 
   const deleteMut = useMutation({
     mutationFn: (passwordId: number) => deleteFn({ data: { deviceId, passwordId } }),
-    onSuccess: () => {
-      toast.success("PIN dihapus dari lock.");
+    onSuccess: (res: any) => {
+      if (res?.alreadyExpired) toast.info("Kode sudah kedaluwarsa — otomatis nonaktif di lock.");
+      else toast.success("PIN dihapus dari lock.");
       qc.invalidateQueries({ queryKey: ["lock-codes", deviceId] });
     },
     onError: (e: Error) => toast.error(`Gagal menghapus: ${e.message}`),
@@ -158,6 +159,11 @@ export function SmartLockPage() {
 
   const pinValid = /^\d{4,10}$/.test(pin);
   const canSubmit = pinValid && startDate && startTime && endDate && endTime && !createMut.isPending;
+
+  // Kode kedaluwarsa sudah otomatis nonaktif di lock & tidak bisa dihapus via Tuya — sembunyikan.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const activeCodes = codes.filter((c) => !c.invalid_time || c.invalid_time >= nowSec);
+  const expiredCount = codes.length - activeCodes.length;
 
   return (
     <div className="p-4 md:p-6 space-y-5">
@@ -280,11 +286,11 @@ export function SmartLockPage() {
             </div>
           ) : isError ? (
             <p className="text-sm text-destructive">{(error as Error).message}</p>
-          ) : codes.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">Belum ada kode di lock ini.</p>
+          ) : activeCodes.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">Belum ada kode aktif di lock ini.</p>
           ) : (
             <ul className="space-y-2">
-              {codes.map((c) => {
+              {activeCodes.map((c) => {
                 const st = statusOf(c);
                 return (
                   <li key={c.id} className="flex items-center justify-between gap-3 rounded-lg border p-3">
@@ -310,6 +316,11 @@ export function SmartLockPage() {
                 );
               })}
             </ul>
+          )}
+          {expiredCount > 0 && (
+            <p className="mt-3 text-xs text-muted-foreground">
+              {expiredCount} kode kedaluwarsa disembunyikan — sudah otomatis nonaktif di lock.
+            </p>
           )}
         </Card>
       </div>

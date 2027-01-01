@@ -62,7 +62,11 @@ async function tuyaFetch(
     body: bodyStr === "" ? undefined : bodyStr,
   });
   const j = await res.json();
-  if (!j.success) throw new Error(`Tuya ${path}: ${j.code ?? ""} ${j.msg ?? "gagal"}`);
+  if (!j.success) {
+    const err = new Error(`Tuya ${path}: ${j.code ?? ""} ${j.msg ?? "gagal"}`);
+    (err as any).tuyaCode = j.code;
+    throw err;
+  }
   return j.result;
 }
 
@@ -163,9 +167,16 @@ export const deleteLockCode = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     assertConfigured();
     const token = await getToken();
-    return await tuyaFetch(
-      "DELETE",
-      `/v1.0/devices/${data.deviceId}/door-lock/temp-passwords/${data.passwordId}`,
-      token,
-    );
+    try {
+      const result = await tuyaFetch(
+        "DELETE",
+        `/v1.0/devices/${data.deviceId}/door-lock/temp-passwords/${data.passwordId}`,
+        token,
+      );
+      return { removed: true, result };
+    } catch (e) {
+      // 2304 = password sudah kedaluwarsa: sudah nonaktif di lock, anggap beres.
+      if ((e as any)?.tuyaCode === 2304) return { removed: false, alreadyExpired: true };
+      throw e;
+    }
   });
