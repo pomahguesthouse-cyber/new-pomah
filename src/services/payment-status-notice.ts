@@ -20,6 +20,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendGuestWhatsApp } from "./guest-whatsapp.service";
 import { resolveOrCreateNotificationThread } from "./invoice-notification.service";
 import { toMetaRecipient } from "./whatsapp-meta.service";
+import { issueAndSendGuestLockCode } from "./guest-lock-code";
 
 export type PaymentStatusValue = "unpaid" | "partial" | "paid" | string | null | undefined;
 
@@ -129,6 +130,16 @@ export async function notifyPaymentStatusChange(params: {
     const effective: "paid" | "partial" = status === "paid" && paid >= total ? "paid" : "partial";
     if (status === "paid" && effective === "partial") {
       return { status: "skipped", reason: "status lunas tetapi nominal < total — perlu dicek staf" };
+    }
+
+    // LUNAS: terbitkan & kirim kode smart lock (hanya kamar ber-lock; idempoten).
+    // Dibungkus try/catch agar kegagalan di sini tidak pernah menghalangi notifikasi pembayaran.
+    if (effective === "paid") {
+      try {
+        await issueAndSendGuestLockCode({ supabase: params.supabase, bookingId: b.id });
+      } catch (e) {
+        console.warn("[lock-code] gagal menerbitkan kode lock:", (e as Error)?.message ?? e);
+      }
     }
     const guest = b.guests as { id?: string; full_name?: string; phone?: string } | null;
     const phone = toMetaRecipient(String(guest?.phone ?? ""));
