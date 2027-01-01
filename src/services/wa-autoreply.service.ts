@@ -193,6 +193,7 @@ import {
 } from "@/services/wa-autoreply/identity";
 import { parseManagerModeSwitch } from "@/services/manager-chat/confirm";
 import { hasExplicitAvailabilityInquiry, isRoomServiceMessage, planActiveRoomServiceRequest, planUnbookedAmenityReply } from "@/services/wa-autoreply/room-service-request";
+import { answerWalkInArrivalQuestion, isWalkInArrivalQuestion } from "@/services/wa-autoreply/walk-in-arrival";
 
 export {
   isConfiguredAdminPhone,
@@ -2618,6 +2619,54 @@ export async function executeAutoreplyForPhone(
       }
     } catch (e) {
       console.warn("[Autoreply] large-group availability failed (falling back to AI):", e);
+    }
+  }
+
+  // Walk-in sebelum daftar kamar: "Bisa langsung datang tdk ya" jangan
+  // dijawab ulang dengan "Mau pilih kamar yang mana" (31 Des 2026).
+  if (
+    !reply &&
+    !isManager &&
+    !availabilityBlocked &&
+    !multiPendingInbound &&
+    !wantsMedia &&
+    lastMessage &&
+    isWalkInArrivalQuestion(lastMessage)
+  ) {
+    try {
+      const walkIn = await answerWalkInArrivalQuestion({
+        message: lastMessage,
+        today: todayWIB(),
+        rooms: rooms ?? [],
+        slots: ((bookingState as { slots?: Record<string, unknown> } | null)?.slots ?? null),
+        summary: (chatSummaryJson ?? null) as { check_in?: unknown; check_out?: unknown } | null,
+        runAvailability: (dates) =>
+          checkRoomAvailability(
+            { check_in: dates.checkIn, check_out: dates.checkOut },
+            {
+              supabasePublic: supabasePublic as any,
+              supabaseAdmin: supabaseAdmin as any,
+              rooms: rooms ?? [],
+              property: p,
+              today: todayWIB(),
+              origin,
+            } as any,
+          ),
+      });
+      if (walkIn && !repeatsLastBotReply(walkIn.reply, rollingMessages)) {
+        adoptReply(walkIn.reply);
+        orchResult = {
+          agentKey: "front-office",
+          intent: walkIn.intent,
+          routingConfidence: 1,
+          escalated: false,
+          toolsUsed: ["walk-in-arrival", "check_room_availability"],
+          fastPath: true,
+        };
+        console.info(`[Autoreply] Walk-in arrival reply (${walkIn.intent}) for ${phone.slice(-6)}`);
+      }
+    } catch (e) {
+      console.warn("[Autoreply] walk-in arrival fast-path failed (falling back):", e);
     }
   }
 

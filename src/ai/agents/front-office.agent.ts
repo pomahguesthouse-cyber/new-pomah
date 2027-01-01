@@ -767,6 +767,16 @@ function buildGuestPromptParts(s: Scaffold, ctx: AgentContext): GuestPromptParts
       "JANGAN kirim teks penundaan ('Mohon tunggu', 'akan proses') — langsung panggil tool. " +
       "PENTING: di mode tamu, Front Office TIDAK memiliki tool `create_booking`. Booking final hanya boleh dibuat oleh state machine setelah tamu eksplisit konfirmasi ringkasan."),
 
+    when(g.booking, "WALK-IN / BISA LANGSUNG DATANG: Bila tamu BERTANYA apakah bisa langsung datang, " +
+      "walk-in, atau datang sekarang tanpa booking, itu BUKAN pertanyaan cara booking dan BUKAN " +
+      "'harus datang ke tempat?'. JANGAN jawab 'Booking bisa langsung via WhatsApp, tidak perlu datang ke tempat'. " +
+      "WAJIB cek ketersediaan live dengan `check_room_availability` untuk tanggal yang sudah diketahui. " +
+      "Jika kamar yang relevan masih tersedia, jawab bisa datang langsung dan sarankan booking lewat WhatsApp dulu " +
+      "supaya kamar aman. Jika tanggal belum jelas, tanyakan tanggal secukupnya. Jika kamar penuh atau " +
+      "ketersediaan tidak bisa dipastikan, JANGAN menjanjikan bisa datang; sampaikan dengan jelas dan tawarkan " +
+      "alternatif yang ada di hasil tool. Setelah menjawab di tengah booking, lanjutkan data yang masih kurang " +
+      "tanpa mengulang data yang sudah dikonfirmasi."),
+
     when(g.booking, "TAMU OTW / DATANG LANGSUNG (WAJIB — JANGAN MENOLAK): Bila tamu bilang 'saya otw', " +
       "'sudah di jalan', 'baru sampai dari luar kota', 'mau langsung datang', atau 'mau check-in " +
       "sekarang', itu adalah SINYAL PALING SIAP untuk booking — bukan alasan menolak. " +
@@ -866,7 +876,8 @@ function buildGuestPromptParts(s: Scaffold, ctx: AgentContext): GuestPromptParts
 
     "CARA / METODE BOOKING (FAQ): Bila tamu bertanya 'booking online gapapa kak?', 'harus datang ke tempat?', 'gimana cara bookingnya?', 'bisa booking dari sini?', atau variasi serupa tentang METODE booking, JAWAB LANGSUNG dengan teks (tanpa tool call): '" +
       bookingMethodGuestText() +
-      "' Lalu tawarkan: 'Mau saya bantu cek tanggalnya sekarang, Kak?'. JANGAN mengarahkan tamu untuk datang ke lokasi hanya untuk membuat reservasi. Tamu boleh bayar di tempat saat check-in atau transfer (1–2 malam transfer lunas, 3+ malam boleh DP 50%).",
+      "' Lalu tawarkan: 'Mau saya bantu cek tanggalnya sekarang, Kak?'. JANGAN mengarahkan tamu untuk datang ke lokasi hanya untuk membuat reservasi. Tamu boleh bayar di tempat saat check-in atau transfer (1–2 malam transfer lunas, 3+ malam boleh DP 50%). " +
+      "Pertanyaan 'bisa langsung datang?', 'walk-in?', atau 'boleh datang sekarang?' BUKAN metode booking — jangan pakai FAQ ini.",
 
     botPaymentRuleText(),
 

@@ -655,8 +655,10 @@ export function buildPropertyFaqReply(input: PropertyFaqInput): PropertyFaqReply
   }
 
   // — Cara / metode booking — (bukan permintaan booking itu sendiri) —
+  // "Bisa langsung datang?" adalah walk-in, bukan "harus datang ke tempat?".
   if (
     BOOKING_METHOD_RE.test(raw) &&
+    !/\b(?:walk[\s-]?in|langsung\s+datang|datang\s+langsung)\b/i.test(raw) &&
     !hasStayDateSignal(raw) &&
     !AVAILABILITY_OR_PRICE_RE.test(raw) &&
     findMentionedRooms(raw, rooms).length === 0

@@ -26,6 +26,11 @@ import {
 } from "./flexible-slot-extractor";
 import { buildPaymentPolicyAnswer, isGuestPaymentQuestion } from "./booking-inline-answers";
 import {
+  answerWalkInArrivalQuestion,
+  isWalkInArrivalQuestion,
+} from "@/services/wa-autoreply/walk-in-arrival";
+import { checkRoomAvailability } from "@/tools/availability.tool";
+import {
   bookingSummaryLead,
   formatEmailSummaryLine,
   formatGuestNameForSummary,
@@ -2361,6 +2366,37 @@ export async function processBookingState(
     });
     if (location?.intent === "location_question" && location.reply) {
       return { handled: true, reply: location.reply };
+    }
+  }
+
+  // Walk-in di tengah booking: jawab dari stok live, jangan serahkan ke LLM
+  // (insiden 31 Des 2026 — FAQ cara booking menelan "bisa langsung datang").
+  if (
+    !context.bookingCode &&
+    isWalkInArrivalQuestion(message) &&
+    (isDataEntryState(state) || state === "AWAITING_ALTERNATIVE_ROOM_TYPE" || state === "ROOM_SELECTED")
+  ) {
+    const continuation =
+      state === "CONFIRMING_BOOKING"
+        ? "Kalau data booking sudah sesuai, balas Ya ya Kak."
+        : state === "AWAITING_ALTERNATIVE_ROOM_TYPE"
+          ? `Silakan pilih tipe kamar yang tersedia: ${(context.availableAlternatives ?? []).map((alt) => alt.name).join(", ") || "yang masih ada"}.`
+          : buildMissingDataReply(context);
+    const walkIn = await answerWalkInArrivalQuestion({
+      message,
+      today: ctx.today || todayWIB(),
+      rooms: ctx.rooms ?? [],
+      context,
+      continuation,
+      runAvailability: (dates) =>
+        checkRoomAvailability(
+          { check_in: dates.checkIn, check_out: dates.checkOut },
+          ctx,
+        ),
+    });
+    if (walkIn) {
+      await updateBookingState(supabase, phone, state, context);
+      return { handled: true, reply: walkIn.reply };
     }
   }
 
