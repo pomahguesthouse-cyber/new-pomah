@@ -39,7 +39,6 @@ import { Route as AdminFacilityKbRouteImport } from './routes/admin/facility-kb'
 import { Route as AdminFinanceRouteImport } from './routes/admin/finance'
 import { Route as AdminHandoffRouteImport } from './routes/admin/handoff'
 import { Route as AdminHealthRouteImport } from './routes/admin/health'
-import { Route as AdminSmartLockRouteImport } from './routes/admin/smart-lock'
 import { Route as AdminMediaRouteImport } from './routes/admin/media'
 import { Route as AdminNotificationsRouteImport } from './routes/admin/notifications'
 import { Route as AdminPagesRouteImport } from './routes/admin/pages'
@@ -48,6 +47,7 @@ import { Route as AdminRoomsRouteImport } from './routes/admin/rooms'
 import { Route as AdminRoutingDebugRouteImport } from './routes/admin/routing-debug'
 import { Route as AdminSeoRouteImport } from './routes/admin/seo'
 import { Route as AdminSettingsRouteImport } from './routes/admin/settings'
+import { Route as AdminSmartLockRouteImport } from './routes/admin/smart-lock'
 import { Route as AdminTrainingRouteImport } from './routes/admin/training'
 import { Route as AdminTrainingSuggestionsRouteImport } from './routes/admin/training-suggestions'
 import { Route as AdminWalkthroughRouteImport } from './routes/admin/walkthrough'
@@ -239,11 +239,6 @@ const AdminHealthRoute = AdminHealthRouteImport.update({
   path: '/health',
   getParentRoute: () => AdminRoute,
 } as any)
-const AdminSmartLockRoute = AdminSmartLockRouteImport.update({
-  id: '/smart-lock',
-  path: '/smart-lock',
-  getParentRoute: () => AdminRoute,
-} as any)
 const AdminMediaRoute = AdminMediaRouteImport.update({
   id: '/media',
   path: '/media',
@@ -282,6 +277,11 @@ const AdminSeoRoute = AdminSeoRouteImport.update({
 const AdminSettingsRoute = AdminSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminSmartLockRoute = AdminSmartLockRouteImport.update({
+  id: '/smart-lock',
+  path: '/smart-lock',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminTrainingRoute = AdminTrainingRouteImport.update({
@@ -515,7 +515,6 @@ export interface FileRoutesByFullPath {
   '/admin/finance': typeof AdminFinanceRoute
   '/admin/handoff': typeof AdminHandoffRoute
   '/admin/health': typeof AdminHealthRoute
-  '/admin/smart-lock': typeof AdminSmartLockRoute
   '/admin/media': typeof AdminMediaRoute
   '/admin/notifications': typeof AdminNotificationsRoute
   '/admin/pages': typeof AdminPagesRoute
@@ -524,6 +523,7 @@ export interface FileRoutesByFullPath {
   '/admin/routing-debug': typeof AdminRoutingDebugRoute
   '/admin/seo': typeof AdminSeoRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/smart-lock': typeof AdminSmartLockRoute
   '/admin/training': typeof AdminTrainingRoute
   '/admin/training-suggestions': typeof AdminTrainingSuggestionsRoute
   '/admin/walkthrough': typeof AdminWalkthroughRoute
@@ -592,7 +592,6 @@ export interface FileRoutesByTo {
   '/admin/finance': typeof AdminFinanceRoute
   '/admin/handoff': typeof AdminHandoffRoute
   '/admin/health': typeof AdminHealthRoute
-  '/admin/smart-lock': typeof AdminSmartLockRoute
   '/admin/media': typeof AdminMediaRoute
   '/admin/notifications': typeof AdminNotificationsRoute
   '/admin/pages': typeof AdminPagesRoute
@@ -601,6 +600,7 @@ export interface FileRoutesByTo {
   '/admin/routing-debug': typeof AdminRoutingDebugRoute
   '/admin/seo': typeof AdminSeoRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/smart-lock': typeof AdminSmartLockRoute
   '/admin/training': typeof AdminTrainingRoute
   '/admin/training-suggestions': typeof AdminTrainingSuggestionsRoute
   '/admin/walkthrough': typeof AdminWalkthroughRoute
@@ -672,7 +672,6 @@ export interface FileRoutesById {
   '/admin/finance': typeof AdminFinanceRoute
   '/admin/handoff': typeof AdminHandoffRoute
   '/admin/health': typeof AdminHealthRoute
-  '/admin/smart-lock': typeof AdminSmartLockRoute
   '/admin/media': typeof AdminMediaRoute
   '/admin/notifications': typeof AdminNotificationsRoute
   '/admin/pages': typeof AdminPagesRoute
@@ -681,6 +680,7 @@ export interface FileRoutesById {
   '/admin/routing-debug': typeof AdminRoutingDebugRoute
   '/admin/seo': typeof AdminSeoRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/smart-lock': typeof AdminSmartLockRoute
   '/admin/training': typeof AdminTrainingRoute
   '/admin/training-suggestions': typeof AdminTrainingSuggestionsRoute
   '/admin/walkthrough': typeof AdminWalkthroughRoute
@@ -753,7 +753,6 @@ export interface FileRouteTypes {
     | '/admin/finance'
     | '/admin/handoff'
     | '/admin/health'
-    | '/admin/smart-lock'
     | '/admin/media'
     | '/admin/notifications'
     | '/admin/pages'
@@ -762,6 +761,7 @@ export interface FileRouteTypes {
     | '/admin/routing-debug'
     | '/admin/seo'
     | '/admin/settings'
+    | '/admin/smart-lock'
     | '/admin/training'
     | '/admin/training-suggestions'
     | '/admin/walkthrough'
@@ -830,7 +830,6 @@ export interface FileRouteTypes {
     | '/admin/finance'
     | '/admin/handoff'
     | '/admin/health'
-    | '/admin/smart-lock'
     | '/admin/media'
     | '/admin/notifications'
     | '/admin/pages'
@@ -839,6 +838,7 @@ export interface FileRouteTypes {
     | '/admin/routing-debug'
     | '/admin/seo'
     | '/admin/settings'
+    | '/admin/smart-lock'
     | '/admin/training'
     | '/admin/training-suggestions'
     | '/admin/walkthrough'
@@ -909,7 +909,6 @@ export interface FileRouteTypes {
     | '/admin/finance'
     | '/admin/handoff'
     | '/admin/health'
-    | '/admin/smart-lock'
     | '/admin/media'
     | '/admin/notifications'
     | '/admin/pages'
@@ -918,6 +917,7 @@ export interface FileRouteTypes {
     | '/admin/routing-debug'
     | '/admin/seo'
     | '/admin/settings'
+    | '/admin/smart-lock'
     | '/admin/training'
     | '/admin/training-suggestions'
     | '/admin/walkthrough'
@@ -1216,13 +1216,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminHealthRouteImport
       parentRoute: typeof AdminRoute
     }
-    '/admin/smart-lock': {
-      id: '/admin/smart-lock'
-      path: '/smart-lock'
-      fullPath: '/admin/smart-lock'
-      preLoaderRoute: typeof AdminSmartLockRouteImport
-      parentRoute: typeof AdminRoute
-    }
     '/admin/media': {
       id: '/admin/media'
       path: '/media'
@@ -1277,6 +1270,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/admin/settings'
       preLoaderRoute: typeof AdminSettingsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/smart-lock': {
+      id: '/admin/smart-lock'
+      path: '/smart-lock'
+      fullPath: '/admin/smart-lock'
+      preLoaderRoute: typeof AdminSmartLockRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/training': {
@@ -1564,7 +1564,6 @@ interface AdminRouteChildren {
   AdminFinanceRoute: typeof AdminFinanceRoute
   AdminHandoffRoute: typeof AdminHandoffRoute
   AdminHealthRoute: typeof AdminHealthRoute
-  AdminSmartLockRoute: typeof AdminSmartLockRoute
   AdminMediaRoute: typeof AdminMediaRoute
   AdminNotificationsRoute: typeof AdminNotificationsRoute
   AdminPagesRoute: typeof AdminPagesRoute
@@ -1573,6 +1572,7 @@ interface AdminRouteChildren {
   AdminRoutingDebugRoute: typeof AdminRoutingDebugRoute
   AdminSeoRoute: typeof AdminSeoRoute
   AdminSettingsRoute: typeof AdminSettingsRoute
+  AdminSmartLockRoute: typeof AdminSmartLockRoute
   AdminTrainingRoute: typeof AdminTrainingRoute
   AdminTrainingSuggestionsRoute: typeof AdminTrainingSuggestionsRoute
   AdminWalkthroughRoute: typeof AdminWalkthroughRoute
@@ -1598,7 +1598,6 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminFinanceRoute: AdminFinanceRoute,
   AdminHandoffRoute: AdminHandoffRoute,
   AdminHealthRoute: AdminHealthRoute,
-  AdminSmartLockRoute: AdminSmartLockRoute,
   AdminMediaRoute: AdminMediaRoute,
   AdminNotificationsRoute: AdminNotificationsRoute,
   AdminPagesRoute: AdminPagesRoute,
@@ -1607,6 +1606,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminRoutingDebugRoute: AdminRoutingDebugRoute,
   AdminSeoRoute: AdminSeoRoute,
   AdminSettingsRoute: AdminSettingsRoute,
+  AdminSmartLockRoute: AdminSmartLockRoute,
   AdminTrainingRoute: AdminTrainingRoute,
   AdminTrainingSuggestionsRoute: AdminTrainingSuggestionsRoute,
   AdminWalkthroughRoute: AdminWalkthroughRoute,
