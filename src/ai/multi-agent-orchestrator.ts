@@ -9,6 +9,12 @@ import {
 } from "@/ai/state-machine/room-selection";
 import { formatRoomQuoteText } from "@/services/pricing/price-quote";
 import { formatAvailabilityForGuestCount } from "@/services/wa-autoreply/availability-formatters";
+import {
+  answerWalkInArrivalQuestion,
+  isWalkInArrivalQuestion,
+  rewriteAvailabilityDraftForWalkIn,
+} from "@/services/wa-autoreply/walk-in-arrival";
+import { checkRoomAvailability } from "@/tools/availability.tool";
 /**
  * Multi-Agent Orchestrator.
  *
@@ -156,11 +162,22 @@ function guestPartyFromAvailabilityTool(data: Record<string, any>): {
   return { adults, children, total };
 }
 
-function formatToolDraftReply(toolName: string, output: string): string | null {
+export function formatToolDraftReply(
+  toolName: string,
+  output: string,
+  guestMessage?: string,
+): string | null {
   try {
     const data = JSON.parse(output) as Record<string, any>;
-    if (typeof data.reply_to_guest === "string" && data.reply_to_guest.trim()) {
-      return data.reply_to_guest.trim();
+    const fallback =
+      typeof data.reply_to_guest === "string" && data.reply_to_guest.trim()
+        ? data.reply_to_guest.trim()
+        : null;
+    if (guestMessage && isWalkInArrivalQuestion(guestMessage) && toolName === "check_room_availability") {
+      return rewriteAvailabilityDraftForWalkIn(guestMessage, toolName, output, fallback);
+    }
+    if (fallback) {
+      return fallback;
     }
 
     if (toolName === "check_room_availability" && Array.isArray(data.kamar)) {
@@ -568,6 +585,7 @@ async function runAgent(
   const trimmed = [...conversationMsgs];
   while (trimmed.length && trimmed[trimmed.length - 1].direction !== "in") trimmed.pop();
   const history = trimmed.length ? trimmed : conversationMsgs;
+  const lastGuestMessage = [...history].reverse().find((m) => m.direction === "in")?.body ?? "";
 
   // Build message array — DUA system message terpisah (audit token 26 Agu 2026):
   //
@@ -888,7 +906,7 @@ async function runAgent(
         };
       }
 
-      const draft = formatToolDraftReply(toolName, output);
+      const draft = formatToolDraftReply(toolName, output, lastGuestMessage);
       if (draft) lastToolDraftReply = draft;
 
       // Loop heuristic: jika tool yang sama mengembalikan need_dates: true
@@ -1263,6 +1281,42 @@ export async function runMultiAgentOrchestration(input: MultiAgentInput): Promis
       }
     } catch (e) {
       console.warn("[MultiAgent] room selection path gagal (lanjut ke AI):", e);
+    }
+  }
+
+  // Walk-in saat IDLE: jawab dari ketersediaan live sebelum LLM. Timeout
+  // setelah tool tidak boleh hanya mengirim daftar kamar (31 Des 2026).
+  if (
+    stateRecord.state === "IDLE" &&
+    !input.agentCtx.activeBooking?.referenceCode &&
+    isWalkInArrivalQuestion(lastUserMsg)
+  ) {
+    try {
+      const walkIn = await answerWalkInArrivalQuestion({
+        message: lastUserMsg,
+        today: input.toolCtx.today || todayWIB(),
+        rooms: input.toolCtx.rooms ?? [],
+        slots: (stateRecord.slots ?? {}) as Record<string, unknown>,
+        summary: input.agentCtx.chatSummaryJson ?? null,
+        runAvailability: (dates) =>
+          checkRoomAvailability(
+            { check_in: dates.checkIn, check_out: dates.checkOut },
+            input.toolCtx,
+          ),
+      });
+      if (walkIn) {
+        return {
+          status: "reply",
+          reply: walkIn.reply,
+          toolsUsed: ["walk-in-arrival", "check_room_availability"],
+          agentKey: "front-office",
+          intent: "booking_inquiry",
+          routingConfidence: 1.0,
+          escalated: false,
+        };
+      }
+    } catch (e) {
+      console.warn("[MultiAgent] walk-in arrival path gagal (lanjut ke AI):", e);
     }
   }
 

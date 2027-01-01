@@ -90,6 +90,8 @@ assert.ok(!/Rp\s?\d/.test(otaBed), "fast-path OTA tidak boleh menyebut tarif ext
 // Cara booking
 assert.ok(hits("booking online gapapa kak?", "faq_booking_method").toLowerCase().includes("whatsapp"));
 assert.ok(hits("harus datang ke tempat ya?", "faq_booking_method").length > 0);
+fallsThrough("Bisa langsung datang tdk ya", "walk-in dicek dari ketersediaan live, bukan FAQ cara booking");
+fallsThrough("Apakah bisa langsung datang tdk ya", "walk-in di tengah booking bukan FAQ cara booking");
 
 // Nego yang tidak berlanjut harus ditutup sopan, bukan membuka ulang booking.
 const negotiationClosed = hits(
