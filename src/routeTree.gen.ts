@@ -39,6 +39,7 @@ import { Route as AdminFacilityKbRouteImport } from './routes/admin/facility-kb'
 import { Route as AdminFinanceRouteImport } from './routes/admin/finance'
 import { Route as AdminHandoffRouteImport } from './routes/admin/handoff'
 import { Route as AdminHealthRouteImport } from './routes/admin/health'
+import { Route as AdminSmartLockRouteImport } from './routes/admin/smart-lock'
 import { Route as AdminMediaRouteImport } from './routes/admin/media'
 import { Route as AdminNotificationsRouteImport } from './routes/admin/notifications'
 import { Route as AdminPagesRouteImport } from './routes/admin/pages'
@@ -236,6 +237,11 @@ const AdminHandoffRoute = AdminHandoffRouteImport.update({
 const AdminHealthRoute = AdminHealthRouteImport.update({
   id: '/health',
   path: '/health',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminSmartLockRoute = AdminSmartLockRouteImport.update({
+  id: '/smart-lock',
+  path: '/smart-lock',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminMediaRoute = AdminMediaRouteImport.update({
@@ -509,6 +515,7 @@ export interface FileRoutesByFullPath {
   '/admin/finance': typeof AdminFinanceRoute
   '/admin/handoff': typeof AdminHandoffRoute
   '/admin/health': typeof AdminHealthRoute
+  '/admin/smart-lock': typeof AdminSmartLockRoute
   '/admin/media': typeof AdminMediaRoute
   '/admin/notifications': typeof AdminNotificationsRoute
   '/admin/pages': typeof AdminPagesRoute
@@ -585,6 +592,7 @@ export interface FileRoutesByTo {
   '/admin/finance': typeof AdminFinanceRoute
   '/admin/handoff': typeof AdminHandoffRoute
   '/admin/health': typeof AdminHealthRoute
+  '/admin/smart-lock': typeof AdminSmartLockRoute
   '/admin/media': typeof AdminMediaRoute
   '/admin/notifications': typeof AdminNotificationsRoute
   '/admin/pages': typeof AdminPagesRoute
@@ -664,6 +672,7 @@ export interface FileRoutesById {
   '/admin/finance': typeof AdminFinanceRoute
   '/admin/handoff': typeof AdminHandoffRoute
   '/admin/health': typeof AdminHealthRoute
+  '/admin/smart-lock': typeof AdminSmartLockRoute
   '/admin/media': typeof AdminMediaRoute
   '/admin/notifications': typeof AdminNotificationsRoute
   '/admin/pages': typeof AdminPagesRoute
@@ -744,6 +753,7 @@ export interface FileRouteTypes {
     | '/admin/finance'
     | '/admin/handoff'
     | '/admin/health'
+    | '/admin/smart-lock'
     | '/admin/media'
     | '/admin/notifications'
     | '/admin/pages'
@@ -820,6 +830,7 @@ export interface FileRouteTypes {
     | '/admin/finance'
     | '/admin/handoff'
     | '/admin/health'
+    | '/admin/smart-lock'
     | '/admin/media'
     | '/admin/notifications'
     | '/admin/pages'
@@ -898,6 +909,7 @@ export interface FileRouteTypes {
     | '/admin/finance'
     | '/admin/handoff'
     | '/admin/health'
+    | '/admin/smart-lock'
     | '/admin/media'
     | '/admin/notifications'
     | '/admin/pages'
@@ -1202,6 +1214,13 @@ declare module '@tanstack/react-router' {
       path: '/health'
       fullPath: '/admin/health'
       preLoaderRoute: typeof AdminHealthRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/smart-lock': {
+      id: '/admin/smart-lock'
+      path: '/smart-lock'
+      fullPath: '/admin/smart-lock'
+      preLoaderRoute: typeof AdminSmartLockRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/media': {
@@ -1545,6 +1564,7 @@ interface AdminRouteChildren {
   AdminFinanceRoute: typeof AdminFinanceRoute
   AdminHandoffRoute: typeof AdminHandoffRoute
   AdminHealthRoute: typeof AdminHealthRoute
+  AdminSmartLockRoute: typeof AdminSmartLockRoute
   AdminMediaRoute: typeof AdminMediaRoute
   AdminNotificationsRoute: typeof AdminNotificationsRoute
   AdminPagesRoute: typeof AdminPagesRoute
@@ -1578,6 +1598,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminFinanceRoute: AdminFinanceRoute,
   AdminHandoffRoute: AdminHandoffRoute,
   AdminHealthRoute: AdminHealthRoute,
+  AdminSmartLockRoute: AdminSmartLockRoute,
   AdminMediaRoute: AdminMediaRoute,
   AdminNotificationsRoute: AdminNotificationsRoute,
   AdminPagesRoute: AdminPagesRoute,

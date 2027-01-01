@@ -31,6 +31,7 @@ import {
   Wallet,
  Wifi,
   GraduationCap,
+  Lock,
 } from "lucide-react";
 import {
   DndContext,
@@ -95,6 +96,7 @@ const DEFAULT_GROUPS: NavGroup[] = [
       { to: "/admin/content-manager", label: "Content Manager", icon: Newspaper },
       { to: "/admin/pricing-calendar", label: "Calendar Pricing", icon: DollarSign },
       { to: "/admin/competitor-prices", label: "PriceS Analyst", icon: TrendingUp },
+      { to: "/admin/smart-lock", label: "Smart Lock PIN", icon: Lock },
     ],
   },
   {
